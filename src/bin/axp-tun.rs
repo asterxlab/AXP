@@ -61,27 +61,51 @@ mod linux {
             return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
         };
         let address: SocketAddr = address.parse()?;
-        let (mut conn, mut socket) = match role.as_str() {
+        match role.as_str() {
             "server" => {
                 let mut cfg = tls::server(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+                let mut tunnel = attach(interface)?;
                 let listener = TcpListener::bind(address)?;
                 println!("READY {}", listener.local_addr()?);
-                (
-                    Connection::Server(ServerConnection::new(cfg)?),
-                    listener.accept()?.0,
-                )
+                loop {
+                    let (socket, _) = listener.accept()?;
+                    let conn = Connection::Server(ServerConnection::new(cfg.clone())?);
+                    if let Err(error) = session(&mut tunnel, conn, socket, role) {
+                        eprintln!("AXP-IP server session ended: {error}");
+                    }
+                }
             }
             "client" => {
                 let mut cfg = tls::client(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
-                (
-                    Connection::Client(ClientConnection::new(cfg, "axp.test".try_into()?)?),
-                    TcpStream::connect_timeout(&address, Duration::from_secs(5))?,
-                )
+                let mut tunnel = attach(interface)?;
+                loop {
+                    let conn = Connection::Client(ClientConnection::new(
+                        cfg.clone(),
+                        "axp.test".try_into()?,
+                    )?);
+                    match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+                        Ok(socket) => {
+                            if let Err(error) = session(&mut tunnel, conn, socket, role) {
+                                eprintln!("AXP-IP client session ended: {error}");
+                            }
+                        }
+                        Err(error) => eprintln!("AXP-IP connection failed: {error}"),
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
             }
-            _ => return Err("expected client or server".into()),
-        };
+            _ => Err("expected client or server".into()),
+        }
+    }
+
+    fn session(
+        tunnel: &mut File,
+        mut conn: Connection,
+        mut socket: TcpStream,
+        role: &str,
+    ) -> Result<()> {
         tls::configure(&socket)?;
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
@@ -89,14 +113,13 @@ mod linux {
         if conn.alpn_protocol() != Some(ip::ALPN) {
             return Err("AXP-IP protocol negotiation failed".into());
         }
-        let tunnel = attach(interface)?;
         match conn {
             Connection::Client(c) => pump(tunnel, StreamOwned::new(c, socket), role),
             Connection::Server(c) => pump(tunnel, StreamOwned::new(c, socket), role),
         }
     }
 
-    fn pump(mut tunnel: File, mut stream: impl Read + Write, role: &str) -> Result<()> {
+    fn pump(tunnel: &mut File, mut stream: impl Read + Write, role: &str) -> Result<()> {
         let mut buffer = [0u8; 65536];
         loop {
             let inbound = if role == "server" {
@@ -104,7 +127,7 @@ mod linux {
             } else {
                 Vec::new()
             };
-            deliver(&mut tunnel, &inbound)?;
+            deliver(tunnel, &inbound)?;
             let size = match tunnel.read(&mut buffer) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
@@ -120,7 +143,7 @@ mod linux {
             ip::send(&mut stream, outbound)?;
             if role == "client" {
                 let reply = ip::receive(&mut stream)?;
-                deliver(&mut tunnel, &reply)?;
+                deliver(tunnel, &reply)?;
                 if outbound.is_empty() && reply.is_empty() {
                     std::thread::sleep(Duration::from_millis(5));
                 }

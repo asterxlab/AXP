@@ -34,10 +34,14 @@ ip -n "$server" addr add 10.94.0.2/30 dev axp0
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
-ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
-pids+=($!)
-for i in {1..50}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
-grep '^READY' "$work/server.log"
+start_server() {
+    ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
+    server_pid=$!
+    pids+=("$server_pid")
+    for i in {1..50}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
+    grep '^READY' "$work/server.log"
+}
+start_server
 ip netns exec "$client" "$bin/axp-tun" client "$work/client" 10.93.0.2:9380 axp0 >"$work/client.log" 2>&1 &
 tunnel=$!
 pids+=("$tunnel")
@@ -51,6 +55,13 @@ ip netns exec "$server" python3 -m http.server 8080 --bind 10.94.0.2 --directory
 pids+=($!)
 ip netns exec "$client" curl --noproxy '*' --retry 4 --retry-connrefused --max-time 15 -fsS http://10.94.0.2:8080/sample -o "$work/body"
 cmp "$work/body" "$work/www/sample"
+kill "$server_pid"
+wait "$server_pid" || true
+if ip netns exec "$client" ping -c 1 -W 1 10.94.0.2; then exit 1; fi
+start_server
+ip netns exec "$client" curl --noproxy '*' --retry 4 --retry-all-errors --max-time 8 -fsS http://10.94.0.2:8080/sample -o "$work/body"
+cmp "$work/body" "$work/www/sample"
+kill -0 "$tunnel"
 rm "$work/www/sample"
 rmdir "$work/www"
 kill "$tunnel"

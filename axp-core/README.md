@@ -24,7 +24,7 @@ The AXP/0.2 payload is a synthetic probe. See the [workspace README](../README.m
 
 ## Experimental Linux IPv4 tunnel
 
-Build with `cargo build --release --locked --bins`. The axp-tun executable forwards IPv4 packets between a pair of Linux TUN devices over mutual TLS 1.3. Each endpoint uses the existing AXP identity directory and trusts its peer certificate. The TLS application protocol is axp-ip/0.1. Each message has a two-byte big-endian length followed by one IPv4 packet, up to 1400 bytes. Zero length polls for a packet. The client initiates each exchange. This early mode supports one peer per process and requires a restart after disconnect.
+Build with `cargo build --release --locked --bins`. The axp-tun executable forwards IPv4 packets between a pair of Linux TUN devices over mutual TLS 1.3. Each endpoint uses the existing AXP identity directory and trusts its peer certificate. The TLS application protocol is axp-ip/0.1. Each message has a two-byte big-endian length followed by one IPv4 packet, up to 1400 bytes. Zero length polls for a packet. The client initiates each exchange. This early mode supports one peer per process at a time. The server accepts a new session after disconnect. The client keeps its TUN device and retries one second after each failed connection or ended session, authenticating the peer again. Packets in flight can be lost.
 
 Provision axp0 at each end with ip tuntap, assign tunnel addresses on the same subnet, and set the MTU to 1400. Keep the TCP peer reachable over the underlying network. Example after exchanging public certificates and creating the interfaces:
 
