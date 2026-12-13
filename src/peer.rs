@@ -22,11 +22,22 @@ pub fn serve_controlled(
     opts: &Config,
     commands: Option<std::sync::mpsc::Receiver<String>>,
 ) -> Result<()> {
+    serve_with_ready(dir, port, opts, commands, || Ok(()))
+}
+/// Notify a service manager only after credentials load and the listener binds.
+pub fn serve_with_ready(
+    dir: &Path,
+    port: u16,
+    opts: &Config,
+    commands: Option<std::sync::mpsc::Receiver<String>>,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     opts.ensure_role(Role::Server)?;
     let config = tls::server(dir)?;
     let listener = TcpListener::bind((opts.address, port))?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
+    ready()?;
     crate::server::run(listener, config, opts, commands)
 }
 pub(crate) fn handle(

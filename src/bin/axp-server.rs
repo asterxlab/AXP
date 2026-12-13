@@ -2,6 +2,8 @@ use axp_lab::{Result, peer, tls};
 use axp_lab::{Role, cli, config::HELP};
 use std::io::{self, BufRead, Read};
 
+mod service;
+
 const COMMAND_LIMIT: usize = 128;
 
 fn read_command(input: &mut impl BufRead) -> io::Result<Option<String>> {
@@ -37,6 +39,7 @@ fn run() -> Result<()> {
     let role = Role::Server;
     match args.as_slice() {
         [cmd, options @ ..] if cmd == "config" => cli::config_command(role, options),
+        [cmd, dir, port, options @ ..] if cmd == "service" => service::run(dir, port, options),
         [cmd, dir] if cmd == "init-peer" => {
             axp_lab::tls::initialize_peer(dir.as_ref(), axp_lab::Role::Server)
         }
@@ -63,7 +66,7 @@ fn run() -> Result<()> {
                 "axp-server init <new-private-directory>\naxp-server serve <directory> <port> (0 = automatic, one session by default)"
             );
             println!(
-                "axp-server console <directory> <port> (stdin: status, stop; EOF stops)\naxp-server init-peer <new-private-directory>\n{HELP}"
+                "axp-server service <directory> <port> [options]\naxp-server console <directory> <port> (stdin: status, stop; EOF stops)\naxp-server init-peer <new-private-directory>\n{HELP}"
             );
             if args == ["--help"] {
                 Ok(())

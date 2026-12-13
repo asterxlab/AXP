@@ -46,6 +46,7 @@ def package():
         for name in NAMES:
             shutil.copy2(source / name, stage / name)
         if not WINDOWS:
+            shutil.copy2(ROOT / "axp-lab.service", stage)
             shutil.copy2(ROOT / "check-linux.sh", stage)
             (stage / "check-linux.sh").chmod(0o755)
         manifest = "".join(f"{digest(stage / name)}  {name}\n" for name in NAMES)
