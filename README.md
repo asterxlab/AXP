@@ -1,2 +1,114 @@
-# AXP
-Aster Exchange Protocol | Rust research prototype for local mutual TLS and connection recovery experiments by asterxlabs.
+![AXP — Aster Exchange Protocol, in development at asterxlabs](assets/axp-cover.png)
+
+# Aster Exchange Protocol
+
+**[AXP Lab v0.7.0](https://github.com/creyt2012/AXP/tree/v0.7.0) · Rust 2024 · Windows and Linux x86_64**
+
+AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
+
+The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both use IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
+
+[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
+
+## Quick start
+
+Use a current stable Rust toolchain with Cargo, a native C compiler and a linker. Run these commands from a terminal with Git installed.
+
+```sh
+git clone https://github.com/creyt2012/AXP.git
+cd AXP
+cargo test --workspace --locked
+cargo run --locked --release --bin axp-lab -- check
+```
+
+The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
+
+```text
+AXP Lab 0.7.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+```
+
+## Run two processes
+
+Open two terminals in the repository root. The first command creates a **new** directory containing local test certificates and private keys. Run it once. Keep the directory private and reuse it for subsequent sessions.
+
+**Terminal 1 · Server**
+
+```sh
+cargo run --locked --release --bin axp-server -- init target/axp-keys
+cargo run --locked --release --bin axp-server -- serve target/axp-keys 7443
+```
+
+Wait for `READY 127.0.0.1:7443`. If the port is in use, pass `0` to the server and use the printed port in the client command.
+
+**Terminal 2 · Client**
+
+```sh
+cargo run --locked --release --bin axp-client -- target/axp-keys 7443
+```
+
+Expect `OK 32 acknowledged probes` on the client and `CLOSED 32 probes` on the server. The server exits after one session. Run `serve` again before starting another client. Running `cargo clean` removes keys stored under `target/`.
+
+## Configuration
+
+Append `--config <file>` to the client or server command. Both accept UTF-8 files up to 8 KiB with one setting per line. Blank lines and lines starting with `#` are ignored. Unknown keys, duplicates and out-of-range values cause an error.
+
+| Setting | Default | Accepted values |
+| --- | --- | --- |
+| `lanes` | 4 | 1–4, negotiated down to the smaller peer limit |
+| `payload_bytes` | 1200 | 1–16384, client only |
+| `timeout_ms` | 5000 | 1–60000, socket reads and writes |
+| `log` | `error` | `error`, `info` for session totals, `debug` for each acknowledgement |
+
+Save this example as `client.cfg` and add `--config client.cfg` to the client command above.
+
+```ini
+lanes=2
+payload_bytes=256
+timeout_ms=5000
+log=info
+```
+
+With the default server, eight batches of two probes produce **16 acknowledgements and 4,096 payload bytes**. The totals exclude protocol headers and TLS overhead. Logs go to stderr.
+
+## Benchmarks
+
+```sh
+cargo run --locked --release --bin axp-lab -- baseline
+cargo run --locked --release --bin axp-lab -- resilience
+cargo run --locked --release --bin axp-lab -- all
+```
+
+- `baseline` compares single probes with four-lane batches at 64, 1200, 4096 and 16384 bytes.
+- `resilience` adds a 10 ms delay per batch in one scenario and drops a batch of acknowledgements in another.
+- `all` runs both sets. CSV timing fields use microseconds. Compare `p50_us`, `p95_us` and `p99_us` for latency, `acks_per_second` for completion rate and `recovery_us` for the time from a simulated drop to the next acknowledgement.
+
+These measurements include local scheduling and TLS processing. They cannot predict throughput across a real network.
+
+## Protocol and source
+
+The Lab release version and wire version evolve separately. Lab 0.7.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+
+```text
+Client                                     Server
+  |------------ OFFER (lane limit) ---------->|
+  |<----------- ACCEPT (lane count) ----------|
+  |------------ PROBE (one per lane) -------->|  repeat
+  |<----------- ACK (reverse order) ----------|  8 batches
+  |------------ FIN ------------------------->|
+  |<----------- CLOSED -----------------------|
+```
+
+| Component | Implementation |
+| --- | --- |
+| Frame encoding, session state and direction checks | [axp-core](crates/axp-core/src/) |
+| Standalone client and server | [CLI entry points](src/bin/) · [peer exchange](src/peer.rs) |
+| Test identities and mutual authentication | [TLS](src/tls.rs) |
+| Settings and measurements | [configuration](src/config.rs) · [statistics](src/stats.rs) |
+| Fault simulation and benchmarks | [Lab runner](src/main.rs) |
+| Cross-process tests | [peer tests](tests/peers.rs) |
+
+## Tiếng Việt
+
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.7.0 dùng dữ liệu mô phỏng trên cùng một máy để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+
+Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.
