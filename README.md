@@ -2,13 +2,13 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.11.0](https://github.com/creyt2012/AXP/tree/v0.11.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.12.0](https://github.com/creyt2012/AXP/tree/v0.12.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
 The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
 
-[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
+[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Resources](#process-resource-monitoring) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
 ## Quick start
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.11.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.12.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -158,6 +158,30 @@ Read the output as follows.
 
 The runner returns a nonzero exit code on session failure, an unexpected probe or byte count, a server error, or zero completed sessions. It retains running totals and a bounded queue instead of recording every probe. Use `baseline` and `resilience` for per-probe latency percentiles.
 
+## Process resource monitoring
+
+On Windows or Linux, add `--csv` and a new file path to the soak command. The parent directory must exist. Existing reports are never overwritten.
+
+```sh
+cargo run --release --locked --bin axp-lab -- soak 90 8 --csv target/resources.csv
+```
+
+The CSV covers the whole Lab process, including client workers, the server and measurement overhead. Sampling is optional. The first row is a baseline, followed by samples approximately once per second and a final row after shutdown.
+
+| Column | Meaning |
+| --- | --- |
+| `elapsed_ms` | Milliseconds from the monitoring baseline |
+| `cpu_pct` | Process CPU time divided by elapsed time since the previous sample. One fully occupied logical CPU is 100%. Values above 100% are possible. The baseline is blank. |
+| `rss_kib` | Resident memory in KiB, using the Windows working set or Linux VmRSS from /proc/self/status |
+| `threads` | Process threads observed at sample time |
+| `completed`, `failed` | Cumulative client session counts |
+| `probes`, `payload_bytes` | Cumulative acknowledged probes and bytes from successful sessions |
+| `growth_warning` | 1 after at least five consecutive increases totaling at least 8 MiB, otherwise 0 |
+
+A flat or declining memory sample resets the growth streak. A warning is a reason to inspect the workload. It cannot establish a leak. Short spikes can occur between samples. The final `RESOURCES` line reports sampled peaks and whether the warning fired at any point. CPU peak calculations skip intervals shorter than 100 ms.
+
+The sampler uses [Windows process CPU times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) and [working set counters](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters) on Windows, and the [process clock](https://man7.org/linux/man-pages/man3/clock.3.html) and [proc status](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) on Linux.
+
 ## Benchmarks
 
 ```sh
@@ -174,7 +198,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.11.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.12.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -193,12 +217,13 @@ Client                                     Server
 | Standalone client and server | [CLI entry points](src/bin/) · [peer exchange](src/peer.rs) |
 | Test identities and mutual authentication | [TLS](src/tls.rs) |
 | Settings and measurements | [configuration](src/config.rs) · [statistics](src/stats.rs) |
+| Process monitoring | [Resource sampler](src/resources/) |
 | Repeated local TLS sessions | [Soak runner](src/soak.rs) |
 | Fault simulation and benchmarks | [Lab runner](src/main.rs) |
 | Cross-process tests | [peer tests](tests/peers.rs) |
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.11.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.12.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

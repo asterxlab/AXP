@@ -10,7 +10,7 @@ rmdir "$keys"
 cleanup() {
     if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; fi
     if [ -f "$keys/server.log" ]; then cat "$keys/server.log" >&2; fi
-    rm -f "$keys/server.log" "$keys/server.cfg" "$keys/server.key" "$keys/server.cert" "$keys/client.key" "$keys/client.cert" "$keys/status" "$keys/session.cfg"
+    rm -f "$keys/resources.csv" "$keys/server.log" "$keys/server.cfg" "$keys/server.key" "$keys/server.cert" "$keys/client.key" "$keys/client.cert" "$keys/status" "$keys/session.cfg"
     rmdir "$keys"
 }
 trap cleanup EXIT
@@ -40,10 +40,14 @@ printf 'idle_ms=100\n' > "$keys/server.cfg"
 ./axp-server serve "$keys" 0 --config "$keys/server.cfg" > "$keys/status"
 grep -q '^DRAINING reason=idle active=0' "$keys/status"
 cat "$keys/status"
+./axp-lab soak 5 2 --csv "$keys/resources.csv"
+awk -F, 'NR == 1 { if ($2 != "cpu_pct" || $3 != "rss_kib") exit 1; next }
+  NF != 9 || $3 <= 0 || $4 <= 0 || $6 != 0 { exit 1 }
+  END { if (NR < 3 || $5 <= 0 || $7 != 32*$5 || $8 != 1200*$7) exit 1 }' "$keys/resources.csv"
+cat "$keys/resources.csv"
 cleanup
 trap - EXIT
 ./axp-lab check
-./axp-lab soak 5 2
 results=$(./axp-lab all)
 printf '%s\n' "$results"
 printf '%s\n' "$results" | awk -F, '

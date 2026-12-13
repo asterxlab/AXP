@@ -10,7 +10,7 @@ const INTERVAL: Duration = Duration::from_millis(250);
 
 fn parameters(args: &[String]) -> Result<(Duration, usize)> {
     let [seconds, clients] = args else {
-        return Err("use axp-lab soak <seconds> <clients>".into());
+        return Err("use axp-lab soak <seconds> <clients> [--csv <new-file>]".into());
     };
     let seconds = seconds.parse::<u64>()?;
     let clients = clients.parse::<usize>()?;
@@ -62,7 +62,14 @@ impl Report {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    let (args, csv) = match args {
+        [_, _, flag, path] if flag == "--csv" => (&args[..2], Some(path)),
+        _ => (args, None),
+    };
     let (duration, clients) = parameters(args)?;
+    let mut monitor = csv
+        .map(|path| crate::resources::Monitor::create(path))
+        .transpose()?;
     let (client, server_config) = tls::configs(false, false)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
@@ -106,16 +113,51 @@ pub fn run(args: &[String]) -> Result<()> {
         drop(tx);
         let mut report = Report::default();
         let mut last = Instant::now();
-        for (elapsed, result) in rx {
-            report.record(elapsed, result);
+        let mut monitoring_error = None;
+        loop {
+            let wait = monitor
+                .as_ref()
+                .map_or(Duration::from_secs(10), |m| m.wait());
+            match rx.recv_timeout(wait) {
+                Ok((elapsed, result)) => report.record(elapsed, result),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(m) = monitor.as_mut()
+                && m.wait().is_zero()
+            {
+                if let Err(error) = m.record(
+                    report.completed,
+                    report.failed,
+                    report.probes,
+                    report.bytes,
+                    false,
+                ) {
+                    monitoring_error = Some(error);
+                    break;
+                }
+            }
             if last.elapsed() >= Duration::from_secs(10) {
                 report.print("PROGRESS", started.elapsed());
                 last = Instant::now();
             }
         }
+        drop(rx);
         drop(stop);
         let status = service.join().map_err(|_| "soak server panicked")?;
         report.print("SOAK_RESULT", started.elapsed());
+        if let Some(error) = monitoring_error {
+            return Err(error.into());
+        }
+        if let Some(m) = monitor.as_mut() {
+            m.record(
+                report.completed,
+                report.failed,
+                report.probes,
+                report.bytes,
+                true,
+            )?;
+        }
         status?;
         if report.completed == 0 || report.failed != 0 {
             return Err("soak did not complete cleanly".into());

@@ -201,7 +201,7 @@ fn main() -> Result<()> {
         )
     {
         return Err(
-            "use axp-lab [check|all|baseline|resilience|soak <seconds> <clients>|--version]".into(),
+            "use axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--version]".into(),
         );
     }
     if mode == "--version" {
@@ -218,7 +218,7 @@ fn main() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "axp-lab [check|all|baseline|resilience|soak <seconds> <clients>|--version]\nLocal TLS echo experiments only. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
+            "axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--version]\nLocal TLS echo experiments only. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
         );
         return Ok(());
     }

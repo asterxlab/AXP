@@ -3,6 +3,7 @@ pub use axp_core::*;
 
 pub mod config;
 pub mod peer;
+mod resources;
 mod server;
 pub mod soak;
 mod stats;
