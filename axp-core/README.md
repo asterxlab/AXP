@@ -48,3 +48,16 @@ routes=192.168.74.0/24
 ```
 
 Run `sudo axp connect office.conf` in the foreground. Use Ctrl+C or run `sudo axp disconnect office.conf` in the same network namespace. Keep the profile file in place during the session. The temporary TUN and its routes are released on process exit. Route conflicts abort setup. The client retries a disconnected server with the profile routes active. Configure the server-side forwarding and return route when the destination is another host behind the server. DNS remains under system control.
+
+### Concurrent Linux tunnel clients
+
+To serve several clients on one TCP listener, provision one server TUN per client. For example, assign 10.99.1.2/30 to tun1 and 10.99.2.2/30 to tun2 with axp tun setup. Configure the clients with the corresponding .1 addresses. Keep the server key in the server identity directory and distribute its public certificate to each client.
+
+Create peers.conf with one client IPv4 address, server TUN name and client DER certificate path per line. Relative certificate paths resolve beside the manifest.
+
+```text
+10.99.1.1 tun1 alice.cert
+10.99.2.1 tun2 bob.cert
+```
+
+Start the server with `axp tun serve-peers server-identity 10.97.0.1:9380 peers.conf`. Each client connects to this same endpoint using its own identity. The server verifies the client certificate, pins its leaf certificate to a manifest entry and checks the IPv4 source. Each entry allows one active session. Replies are read from its dedicated TUN and checked against its assigned destination. Restart the server to apply manifest changes. The namespace integration test is in .github/tun-peers.sh.

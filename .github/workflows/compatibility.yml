@@ -52,6 +52,10 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: sudo bash .github/tun.sh
+      - name: Verify concurrent authenticated tunnel clients
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: sudo bash .github/tun-peers.sh
       - name: Exercise three Linux servers on isolated private links
         if: runner.os == 'Linux'
         timeout-minutes: 3

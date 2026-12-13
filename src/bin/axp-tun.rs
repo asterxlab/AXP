@@ -1,4 +1,7 @@
 #[cfg(target_os = "linux")]
+#[path = "service/tun_peers.rs"]
+mod peers;
+#[cfg(target_os = "linux")]
 #[path = "service/tun_profile.rs"]
 mod profile;
 
@@ -30,7 +33,7 @@ mod linux {
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     }
 
-    fn attach(name: &str, exclusive: bool) -> io::Result<File> {
+    pub(super) fn attach(name: &str, exclusive: bool) -> io::Result<File> {
         if name.is_empty()
             || name.len() >= 16
             || !name
@@ -95,7 +98,7 @@ mod linux {
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args == ["--help"] {
             println!(
-                "axp-tun setup TUN IPv4/PREFIX\naxp-tun client|server IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -114,6 +117,7 @@ mod linux {
         };
         let address: SocketAddr = address.parse()?;
         match role.as_str() {
+            "serve-peers" => super::peers::serve(dir.as_ref(), address, interface.as_ref()),
             "server" => {
                 let mut cfg = tls::server(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
@@ -209,7 +213,7 @@ mod linux {
         }
     }
 
-    fn deliver(tunnel: &mut File, packet: &[u8]) -> io::Result<()> {
+    pub(super) fn deliver(tunnel: &mut File, packet: &[u8]) -> io::Result<()> {
         if !packet.is_empty() && tunnel.write(packet)? != packet.len() {
             return Err(io::Error::other("short TUN packet write"));
         }

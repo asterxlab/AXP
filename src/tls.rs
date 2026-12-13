@@ -134,12 +134,27 @@ fn server_config(
     (server_cert, server_key): Identity,
     client_cert: CertificateDer<'static>,
 ) -> Result<Arc<ServerConfig>> {
+    server_with_roots((server_cert, server_key), trust(client_cert)?)
+}
+
+pub fn server_for_peers(
+    dir: &Path,
+    certs: impl Iterator<Item = Vec<u8>>,
+) -> Result<Arc<ServerConfig>> {
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        roots.add(cert.into())?;
+    }
+    server_with_roots(load(dir, "server")?, roots)
+}
+
+fn server_with_roots(
+    (server_cert, server_key): Identity,
+    roots: RootCertStore,
+) -> Result<Arc<ServerConfig>> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(trust(client_cert)?),
-        provider.clone(),
-    )
-    .build()?;
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
