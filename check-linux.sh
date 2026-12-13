@@ -31,6 +31,15 @@ wait "$pid"
 pid=
 grep -q "completed=2 failed=0 .*probes=64 payload_bytes=76800" "$keys/status"
 cat "$keys/status"
+printf 'status\nstop\n' | ./axp-server console "$keys" 0 --config "$keys/server.cfg" > "$keys/status"
+grep -q '^STATUS accepted=0 ' "$keys/status"
+grep -q '^DRAINING reason=stop active=0' "$keys/status"
+grep -q '^SUMMARY accepted=0 completed=0 failed=0 ' "$keys/status"
+cat "$keys/status"
+printf 'idle_ms=100\n' > "$keys/server.cfg"
+./axp-server serve "$keys" 0 --config "$keys/server.cfg" > "$keys/status"
+grep -q '^DRAINING reason=idle active=0' "$keys/status"
+cat "$keys/status"
 cleanup
 trap - EXIT
 ./axp-lab check

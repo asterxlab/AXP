@@ -203,3 +203,101 @@ fn stalled_peer_does_not_block_other_sessions() {
         "{summary}"
     );
 }
+
+fn console(keys: &Keys, settings: &str) -> std::process::Child {
+    let cfg = keys.0.join("server.cfg");
+    fs::write(&cfg, settings).unwrap();
+    Command::new(SERVER)
+        .arg("console")
+        .arg(&keys.0)
+        .args(["0", "--config"])
+        .arg(cfg)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn console_closes_listener_before_waiting_for_existing_connection() {
+    use std::io::Write;
+    let keys = Keys::new("drain");
+    let mut server = console(&keys, "sessions=4\nworkers=2\nidle_ms=3000");
+    let mut output = BufReader::new(server.stdout.take().unwrap()).lines();
+    let ready = output.next().unwrap().unwrap();
+    let addr = ready
+        .strip_prefix("READY ")
+        .unwrap()
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    let socket = std::net::TcpStream::connect(addr).unwrap();
+    let input = server.stdin.as_mut().unwrap();
+    loop {
+        writeln!(input, "status").unwrap();
+        let status = output.next().unwrap().unwrap();
+        assert!(status.starts_with("STATUS "));
+        if status.ends_with(" active=1") {
+            break;
+        }
+    }
+    writeln!(input, "stop").unwrap();
+    assert_eq!(
+        output.next().unwrap().unwrap(),
+        "DRAINING reason=stop active=1"
+    );
+    assert!(std::net::TcpStream::connect(addr).is_err());
+    assert!(server.try_wait().unwrap().is_none());
+    use axp_lab::{ACCEPT, ACK, CLOSED, Endpoint, FIN, OFFER, PROBE, Role, tls};
+    tls::configure(&socket).unwrap();
+    let client = rustls::ClientConnection::new(
+        tls::client(&keys.0).unwrap(),
+        "localhost".try_into().unwrap(),
+    )
+    .unwrap();
+    let mut wire = rustls::StreamOwned::new(client, socket);
+    let mut endpoint = Endpoint::new(Role::Client);
+    endpoint.send(&mut wire, OFFER, 0, 0, &[1]).unwrap();
+    endpoint.receive(&mut wire, ACCEPT, 0, 0).unwrap();
+    for seq in 0..8 {
+        endpoint.send(&mut wire, PROBE, 1, seq, b"Z").unwrap();
+        endpoint.receive(&mut wire, ACK, 1, seq).unwrap();
+    }
+    endpoint.send(&mut wire, FIN, 0, 0, &[]).unwrap();
+    endpoint.receive(&mut wire, CLOSED, 0, 0).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "CLOSED 8 probes");
+    let summary = output.next().unwrap().unwrap();
+    assert!(
+        summary.contains("accepted=1 completed=1 failed=0 peak_active=1 probes=8 payload_bytes=8")
+    );
+    assert!(summary.ends_with(" active=0"));
+    assert!(server.wait().unwrap().success());
+}
+#[test]
+fn idle_server_exits_without_using_session_budget() {
+    let keys = Keys::new("idle");
+    let mut server = console(&keys, "sessions=5\nidle_ms=50");
+    let mut output = BufReader::new(server.stdout.take().unwrap()).lines();
+    assert!(output.next().unwrap().unwrap().starts_with("READY "));
+    assert_eq!(
+        output.next().unwrap().unwrap(),
+        "DRAINING reason=idle active=0"
+    );
+    assert!(
+        output
+            .next()
+            .unwrap()
+            .unwrap()
+            .contains("accepted=0 completed=0 failed=0")
+    );
+    assert!(server.wait().unwrap().success());
+}
+#[test]
+fn console_eof_stops_cleanly() {
+    let keys = Keys::new("eof");
+    let result = console(&keys, "sessions=2\nidle_ms=3000")
+        .wait_with_output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("DRAINING reason=stop active=0"));
+}

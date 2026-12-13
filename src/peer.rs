@@ -14,11 +14,19 @@ pub fn serve(dir: &Path, port: u16) -> Result<()> {
     serve_with(dir, port, &Config::default())
 }
 pub fn serve_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
+    serve_controlled(dir, port, opts, None)
+}
+pub fn serve_controlled(
+    dir: &Path,
+    port: u16,
+    opts: &Config,
+    commands: Option<std::sync::mpsc::Receiver<String>>,
+) -> Result<()> {
     let config = tls::server(dir)?;
     let listener = TcpListener::bind((opts.address, port))?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
-    crate::server::run(listener, config, opts)
+    crate::server::run(listener, config, opts, commands)
 }
 pub(crate) fn handle(
     socket: TcpStream,

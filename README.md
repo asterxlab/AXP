@@ -2,7 +2,7 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.9.0](https://github.com/creyt2012/AXP/tree/v0.9.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.10.0](https://github.com/creyt2012/AXP/tree/v0.10.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.9.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.10.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -84,10 +84,34 @@ cargo run --locked --release --bin axp-server -- serve target/axp-keys 7443 --co
 
 Run the client command twice, sequentially or from two terminals. With default client settings, two successful sessions produce 64 acknowledged probes and 76,800 payload bytes.
 
-- Each accepted TCP connection consumes one slot, including failed handshakes. The server waits for all configured connections. The socket timeout does not limit the wait for a new connection.
+- Each accepted TCP connection consumes one slot, including failed handshakes. By default the server waits for all configured connections. The socket timeout does not limit the wait for a new connection.
 - At most `min(workers, sessions)` threads handle sessions. Other connections can wait in the TCP backlog. A failed session does not cancel the remaining ones.
 - At `log=info`, stderr reports session IDs and active counts at acceptance and completion. The final `SUMMARY` on stdout appears for multi-session runs. It includes peak concurrency, successes, failures, totals from successful sessions only, and elapsed milliseconds including idle time.
 - If any session fails, the server returns a nonzero exit code after processing the remaining connections.
+
+## Check status and stop accepting connections
+
+Use the local keys from the two-terminal example and the following settings in `server.cfg`.
+
+```ini
+sessions=100
+workers=2
+idle_ms=60000
+log=info
+```
+
+```sh
+cargo run --locked --release --bin axp-server -- console target/axp-keys 7443 --config server.cfg
+```
+
+After `READY`, type a command in the server terminal and press Enter.
+
+- `status` prints a snapshot of active and finished sessions. Probe and byte totals include only successfully completed sessions.
+- `stop` closes the listening socket, prints `DRAINING`, and allows accepted connections to finish. Closing standard input has the same effect in console mode. Use `serve` for unattended runs without stdin.
+
+The server also stops accepting connections when it reaches the session limit or spends `idle_ms` with no active sessions. The idle timer starts at startup and restarts after the last session finishes. The default of zero disables this timer. With the default single session, the listener closes as soon as the first connection is accepted.
+
+The final `SUMMARY` appears after all accepted sessions finish. A failed session still produces a nonzero exit code. The socket timeout applies to individual operations. It does not impose an overall shutdown deadline.
 
 ## Configuration
 
@@ -96,6 +120,7 @@ Append `--config <file>` to the client or server command. Both accept UTF-8 file
 | Setting | Default | Accepted values |
 | --- | --- | --- |
 | `sessions` | 1 | Server only, 1–10000 accepted connections |
+| `idle_ms` | 0 | Server only, 0–86400000 ms, 0 disables idle shutdown |
 | `workers` | 1 | Server only, 1–32 concurrent handlers |
 | `lanes` | 4 | 1–4, negotiated down to the smaller peer limit |
 | `payload_bytes` | 1200 | 1–16384, client only |
@@ -129,7 +154,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.9.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.10.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -153,6 +178,6 @@ Client                                     Server
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.9.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.10.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

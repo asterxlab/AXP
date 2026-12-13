@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-pub const HELP: &str = "Optional suffix: --config <file>\nOne key=value per line. Server only: sessions=1 (1..10000), workers=1 (1..32). Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug).";
+pub const HELP: &str = "Optional suffix: --config <file>\nOne key=value per line. Server only: sessions=1 (1..10000), workers=1 (1..32), idle_ms=0 (0 disables, max 86400000). Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug).";
 
 #[derive(Default, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum Level {
@@ -18,6 +18,7 @@ pub(crate) enum Level {
 }
 
 pub struct Config {
+    pub(crate) idle: Option<Duration>,
     pub(crate) sessions: usize,
     pub(crate) workers: usize,
     pub(crate) address: Ipv4Addr,
@@ -29,6 +30,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            idle: None,
             sessions: 1,
             workers: 1,
             address: Ipv4Addr::LOCALHOST,
@@ -81,6 +83,13 @@ impl Config {
                     .ok_or_else(invalid)
             };
             match key {
+                "idle_ms" if !client => {
+                    config.idle = if value == "0" {
+                        None
+                    } else {
+                        Some(Duration::from_millis(number(86_400_000)? as u64))
+                    }
+                }
                 "sessions" if !client => config.sessions = number(10000)?,
                 "workers" if !client => config.workers = number(32)?,
                 "bind_ip" | "server_ip" if client == (key == "server_ip") => {
@@ -112,10 +121,22 @@ mod tests {
     use super::*;
     #[test]
     fn bounded_server_options() {
-        for invalid in ["sessions=0", "sessions=10001", "workers=0", "workers=33"] {
+        for invalid in [
+            "idle_ms=86400001",
+            "idle_ms=-1",
+            "sessions=0",
+            "sessions=10001",
+            "workers=0",
+            "workers=33",
+        ] {
             assert!(Config::parse(invalid, false).is_err());
         }
-        for valid in ["sessions=10000", "workers=32"] {
+        for valid in [
+            "idle_ms=0",
+            "idle_ms=86400000",
+            "sessions=10000",
+            "workers=32",
+        ] {
             assert!(Config::parse(valid, false).is_ok());
             assert!(Config::parse(valid, true).is_err());
         }

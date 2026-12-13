@@ -7,6 +7,18 @@ fn main() -> Result<()> {
             axp_lab::tls::initialize_peer(dir.as_ref(), axp_lab::Role::Server)
         }
         [cmd, dir] if cmd == "init" => tls::initialize(dir.as_ref()),
+        [cmd, dir, port, options @ ..] if cmd == "console" => {
+            let opts = Config::from_args(options, false)?;
+            let (tx, rx) = std::sync::mpsc::sync_channel(8);
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            peer::serve_controlled(dir.as_ref(), port.parse()?, &opts, Some(rx))
+        }
         [cmd, dir, port, options @ ..] if cmd == "serve" => peer::serve_with(
             dir.as_ref(),
             port.parse()?,
@@ -16,7 +28,9 @@ fn main() -> Result<()> {
             println!(
                 "axp-server init <new-private-directory>\naxp-server serve <directory> <port> (0 = automatic, one session by default)"
             );
-            println!("axp-server init-peer <new-private-directory>\n{HELP}");
+            println!(
+                "axp-server console <directory> <port> (stdin: status, stop; EOF stops)\naxp-server init-peer <new-private-directory>\n{HELP}"
+            );
             if args == ["--help"] {
                 Ok(())
             } else {
