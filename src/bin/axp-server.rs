@@ -1,5 +1,36 @@
 use axp_lab::config::{Config, HELP};
 use axp_lab::{Result, peer, tls};
+use std::io::{self, BufRead, Read};
+
+const COMMAND_LIMIT: usize = 128;
+
+fn read_command(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    loop {
+        let mut bytes = Vec::with_capacity(COMMAND_LIMIT + 2);
+        let read = input
+            .by_ref()
+            .take((COMMAND_LIMIT + 2) as u64)
+            .read_until(b'\n', &mut bytes)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        } else if read > COMMAND_LIMIT {
+            input.skip_until(b'\n')?;
+        }
+        if bytes.len() <= COMMAND_LIMIT
+            && let Ok(line) = String::from_utf8(bytes)
+        {
+            return Ok(Some(line));
+        }
+        eprintln!("Ignoring invalid console input (UTF-8, at most {COMMAND_LIMIT} bytes)");
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
@@ -11,7 +42,8 @@ fn main() -> Result<()> {
             let opts = Config::from_args(options, false)?;
             let (tx, rx) = std::sync::mpsc::sync_channel(8);
             std::thread::spawn(move || {
-                for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+                let mut input = io::stdin().lock();
+                while let Ok(Some(line)) = read_command(&mut input) {
                     if tx.send(line).is_err() {
                         break;
                     }
@@ -37,5 +69,33 @@ fn main() -> Result<()> {
                 Err("invalid arguments".into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_and_non_utf8_lines_are_discarded_as_units() {
+        let mut data = vec![b' '; 10000];
+        data.extend_from_slice(b"stop\n\xff\nstatus\r\nstop");
+        let mut input = io::BufReader::with_capacity(7, data.as_slice());
+        assert_eq!(read_command(&mut input).unwrap().as_deref(), Some("status"));
+        assert_eq!(read_command(&mut input).unwrap().as_deref(), Some("stop"));
+        assert!(read_command(&mut input).unwrap().is_none());
+    }
+    #[test]
+    fn limit_excludes_crlf() {
+        let data = format!(
+            "{}\r\n{}\n",
+            "x".repeat(COMMAND_LIMIT),
+            "y".repeat(COMMAND_LIMIT + 1)
+        );
+        let mut input = data.as_bytes();
+        assert_eq!(
+            read_command(&mut input).unwrap().unwrap().len(),
+            COMMAND_LIMIT
+        );
+        assert!(read_command(&mut input).unwrap().is_none());
     }
 }

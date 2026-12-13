@@ -1,5 +1,17 @@
-use super::{CLOSED, HEADER_LEN, LIMIT, OFFER, ProtocolError, WIRE_VERSION};
+use super::{ACCEPT, CLOSED, FIN, HEADER_LEN, LIMIT, OFFER, ProtocolError, WIRE_VERSION};
 use std::io::{self, Read, Write};
+
+fn validate_length(kind: u8, length: usize) -> io::Result<()> {
+    let valid = match kind {
+        OFFER | ACCEPT => length == 1,
+        FIN | CLOSED => length == 0,
+        _ => length <= LIMIT,
+    };
+    if !valid {
+        return Err(ProtocolError::Length.into());
+    }
+    Ok(())
+}
 
 // Magic, version, type, lane, monotonically increasing sequence, payload length.
 // All multibyte fields use network byte order.
@@ -7,9 +19,7 @@ pub fn send(out: &mut impl Write, kind: u8, lane: u8, seq: u32, bytes: &[u8]) ->
     if !matches!(kind, OFFER..=CLOSED) {
         return Err(ProtocolError::Kind.into());
     }
-    if bytes.len() > LIMIT {
-        return Err(ProtocolError::Length.into());
-    }
+    validate_length(kind, bytes.len())?;
     let mut packet = Vec::with_capacity(bytes.len() + HEADER_LEN);
     packet.extend_from_slice(&[b'A', b'X', WIRE_VERSION, kind, lane]);
     packet.extend_from_slice(&seq.to_be_bytes());
@@ -38,9 +48,7 @@ pub fn receive(input: &mut impl Read, kind: u8, lane: u8, seq: u32) -> io::Resul
     if header[5..9] != seq.to_be_bytes() {
         return Err(ProtocolError::Sequence.into());
     }
-    if len > LIMIT {
-        return Err(ProtocolError::Length.into());
-    }
+    validate_length(kind, len)?;
     let mut data = vec![0; len];
     input.read_exact(&mut data)?;
     Ok(data)

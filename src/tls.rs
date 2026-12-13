@@ -80,28 +80,55 @@ fn initialize_roles(dir: &Path, roles: &[&str]) -> Result<()> {
         let (cert, key) = identity()?;
         for (suffix, bytes) in [("cert", cert.as_ref()), ("key", key.secret_der())] {
             use std::io::Write;
-            let mut file = fs::File::create_new(dir.join(format!("{role}.{suffix}")))?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(dir.join(format!("{role}.{suffix}")))?;
             file.write_all(bytes)?;
         }
     }
     Ok(())
 }
+const MAX_DER_BYTES: u64 = 64 * 1024;
+
+fn read_der(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let path = dir.join(name);
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{name} must be a regular file of 1..={MAX_DER_BYTES} bytes"),
+        )
+    };
+    if !path.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !(1..=MAX_DER_BYTES).contains(&metadata.len()) {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_DER_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
 fn load(dir: &Path, role: &str) -> Result<Identity> {
-    let cert = fs::read(dir.join(format!("{role}.cert")))?;
-    let key = fs::read(dir.join(format!("{role}.key")))?;
+    let cert = read_der(dir, &format!("{role}.cert"))?;
+    let key = read_der(dir, &format!("{role}.key"))?;
     Ok((cert.into(), PrivatePkcs8KeyDer::from(key).into()))
 }
 pub fn server(dir: &Path) -> Result<Arc<ServerConfig>> {
-    server_config(
-        load(dir, "server")?,
-        fs::read(dir.join("client.cert"))?.into(),
-    )
+    server_config(load(dir, "server")?, read_der(dir, "client.cert")?.into())
 }
 pub fn client(dir: &Path) -> Result<Arc<ClientConfig>> {
-    client_config(
-        load(dir, "client")?,
-        fs::read(dir.join("server.cert"))?.into(),
-    )
+    client_config(load(dir, "client")?, read_der(dir, "server.cert")?.into())
 }
 fn server_config(
     (server_cert, server_key): Identity,

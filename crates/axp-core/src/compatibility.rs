@@ -116,3 +116,37 @@ fn session_errors_are_distinct_from_transport_errors() {
     assert_eq!(eof.kind(), ErrorKind::UnexpectedEof);
     assert!(ProtocolError::from_io(&eof).is_none());
 }
+
+#[test]
+fn control_lengths_are_checked_before_reading_or_writing_payloads() {
+    for (kind, len) in [(OFFER, 0u16), (ACCEPT, 2), (FIN, 1), (CLOSED, 16384)] {
+        let mut header = *b"AX\x02\x01\x00\x00\x00\x00\x00\x00\x00";
+        header[3] = kind;
+        header[9..].copy_from_slice(&len.to_be_bytes());
+        check(
+            receive(&mut header.as_slice(), kind, 0, 0).unwrap_err(),
+            "AXP004",
+        );
+        let mut output = vec![];
+        check(
+            send(&mut output, kind, 0, 0, &vec![0; usize::from(len)]).unwrap_err(),
+            "AXP004",
+        );
+        assert!(output.is_empty());
+    }
+}
+
+#[test]
+fn corrupted_echo_terminates_the_endpoint() {
+    let mut client = Endpoint::new(Role::Client);
+    let mut out = Vec::new();
+    client.send(&mut out, OFFER, 0, 0, &[1]).unwrap();
+    let mut server = Vec::new();
+    send(&mut server, ACCEPT, 0, 0, &[1]).unwrap();
+    send(&mut server, ACK, 1, 0, b"ZY").unwrap();
+    let mut input = server.as_slice();
+    client.receive(&mut input, ACCEPT, 0, 0).unwrap();
+    client.send(&mut out, PROBE, 1, 0, b"ZZ").unwrap();
+    check(client.receive(&mut input, ACK, 1, 0).unwrap_err(), "AXP009");
+    check(client.send(&mut out, FIN, 0, 0, &[]).unwrap_err(), "AXP010");
+}

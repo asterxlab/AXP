@@ -301,3 +301,17 @@ fn console_eof_stops_cleanly() {
     assert!(result.status.success());
     assert!(String::from_utf8_lossy(&result.stdout).contains("DRAINING reason=stop active=0"));
 }
+
+#[test]
+fn invalid_identity_files_fail_before_listening() {
+    for (name, size) in [
+        ("server.cert", 0),
+        ("server.key", 65537),
+        ("client.cert", 65537),
+    ] {
+        let keys = Keys::new(&format!("invalid-{name}"));
+        fs::write(keys.0.join(name), vec![0; size]).unwrap();
+        let error = axp_lab::tls::server(&keys.0).expect_err("invalid file accepted");
+        assert!(error.to_string().contains("regular file"), "{error}");
+    }
+}

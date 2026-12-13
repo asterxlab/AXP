@@ -47,7 +47,7 @@ impl fmt::Display for ProtocolError {
                 );
             }
             Self::Kind => "unknown or unexpected frame type",
-            Self::Length => "payload exceeds frame limit",
+            Self::Length => "invalid payload length for frame type",
             Self::Lane => "unexpected or unnegotiated lane",
             Self::Sequence => "unexpected or exhausted sequence",
             Self::Direction => "unexpected frame direction",

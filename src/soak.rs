@@ -125,17 +125,16 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             if let Some(m) = monitor.as_mut()
                 && m.wait().is_zero()
-            {
-                if let Err(error) = m.record(
+                && let Err(error) = m.record(
                     report.completed,
                     report.failed,
                     report.probes,
                     report.bytes,
                     false,
-                ) {
-                    monitoring_error = Some(error);
-                    break;
-                }
+                )
+            {
+                monitoring_error = Some(error);
+                break;
             }
             if last.elapsed() >= Duration::from_secs(10) {
                 report.print("PROGRESS", started.elapsed());

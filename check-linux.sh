@@ -15,6 +15,9 @@ cleanup() {
     rmdir "$keys"
 }
 trap cleanup EXIT
+for key in "$keys/server.key" "$keys/client.key"; do
+    [ "$(stat -c %a "$key")" = 600 ]
+done
 echo "log=info" > "$keys/session.cfg"
 printf 'log=info\nsessions=2\nworkers=2\n' > "$keys/server.cfg"
 ./axp-server serve "$keys" 0 --config "$keys/server.cfg" > "$keys/status" 2>"$keys/server.log" &

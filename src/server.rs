@@ -113,10 +113,10 @@ pub(crate) fn run(
             if totals.accepted == opts.sessions {
                 break "limit";
             }
-            if let Some(rx) = &commands {
-                if stop_requested(rx, &totals, started)? {
-                    break "stop";
-                }
+            if let Some(rx) = &commands
+                && stop_requested(rx, &totals, started)?
+            {
+                break "stop";
             }
             if running.is_empty() && opts.idle.is_some_and(|limit| idle_since.elapsed() >= limit) {
                 break "idle";
