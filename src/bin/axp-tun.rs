@@ -53,6 +53,10 @@ mod linux {
 
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().skip(1).collect();
+        if args == ["--help"] {
+            println!("axp-tun client|server IDENTITY_DIR IP:PORT TUN");
+            return Ok(());
+        }
         let [role, dir, address, interface] = args.as_slice() else {
             return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
         };

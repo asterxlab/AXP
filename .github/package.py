@@ -16,6 +16,8 @@ VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 WINDOWS = os.name == "nt"
 SUFFIX = ".exe" if WINDOWS else ""
 NAMES = [f"axp-{role}{SUFFIX}" for role in ("lab", "server", "client")]
+if not WINDOWS:
+    NAMES.append("axp-tun")
 
 
 def digest(path):

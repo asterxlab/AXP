@@ -20,7 +20,7 @@ cargo test --locked --test peers
 cargo run --locked --bin axp-lab -- check
 ```
 
-The current payload is a synthetic probe. See the [workspace README](../README.md) for the wire format, certificate setup, separate client and server commands, and Linux and Windows service usage.
+The AXP/0.2 payload is a synthetic probe. See the [workspace README](../README.md) for the wire format, certificate setup, separate client and server commands, and Linux and Windows service usage.
 
 ## Experimental Linux IPv4 tunnel
 

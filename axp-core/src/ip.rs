@@ -43,3 +43,42 @@ pub fn receive(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     validate(&packet)?;
     Ok(packet)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_poll_then_a_maximum_size_packet() {
+        let mut packet = vec![0xab; MTU];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(MTU as u16).to_be_bytes());
+        let mut bytes = Vec::new();
+        send(&mut bytes, &[]).unwrap();
+        send(&mut bytes, &packet).unwrap();
+        let mut input = bytes.as_slice();
+        assert!(receive(&mut input).unwrap().is_empty());
+        assert_eq!(receive(&mut input).unwrap(), packet);
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_wire_lengths_and_ipv4_headers() {
+        assert_eq!(
+            receive(&mut &[0xff, 0xff][..]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            receive(&mut &[0, 20, 0x45][..]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        for (first, total) in [(0x65, 20), (0x44, 20), (0x46, 20), (0x45, 21)] {
+            let mut packet = [0u8; 20];
+            packet[0] = first;
+            packet[3] = total;
+            let mut out = vec![];
+            assert!(send(&mut out, &packet).is_err());
+            assert!(out.is_empty());
+        }
+    }
+}
