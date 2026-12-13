@@ -1,11 +1,11 @@
 """Run an AXP Lab endpoint or a VMess TCP client or server."""
 import argparse
 from getpass import getpass
-import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from . import config as profiles
+from .runtime import execute
 
 from .protocols import PROTOCOLS
 
@@ -29,12 +29,18 @@ def main(argv=None):
         command.add_argument("--uuid-file", type=Path)
         command.add_argument("--check", action="store_true",
                              help="validate the configuration and exit")
+    for operation in ("check", "run"):
+        command = commands.add_parser(operation, help=f"{operation} a profile")
+        command.add_argument("profile", type=Path)
+        command.add_argument("--backend", default="v2ray")
     lab = commands.add_parser("lab", help="run a native AXP Lab endpoint")
     lab.add_argument("--backend", help="path to the selected native endpoint")
     lab.add_argument("role", choices=("client", "server"))
     lab.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
+        if args.command in ("run", "check"):
+            return execute(profiles.load(args.profile), args.backend, args.command == "check")
         if args.command == "lab":
             binary = args.backend or f"axp-{args.role}"
             return subprocess.run([binary, *args.arguments]).returncode
@@ -45,11 +51,7 @@ def main(argv=None):
             config = adapter.server_config(args.bind, args.port, user_id)
         else:
             config = adapter.client_config(args.server, args.port, args.listen_port, user_id)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "config.json"
-            path.write_text(json.dumps(config), encoding="utf-8")
-            operation = "test" if args.check else "run"
-            return subprocess.run([args.backend, operation, "-config", str(path)]).returncode
+        return execute(config, args.backend, args.check)
     except (ValueError, OSError, EOFError) as error:
         parser.exit(1, f"{error}\n")
 

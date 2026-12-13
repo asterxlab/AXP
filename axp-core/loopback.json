@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "endpoints": [
+    {"name": "local", "role": "client", "protocol": "vmess", "server": "127.0.0.1",
+     "port": 10086, "listen_port": 1080, "uuid_file": "peer.uuid"},
+    {"name": "peer", "role": "server", "protocol": "vmess",
+     "port": 10086, "uuid_file": "peer.uuid"}
+  ]
+}

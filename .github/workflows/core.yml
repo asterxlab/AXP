@@ -37,4 +37,4 @@ jobs:
             $env:V2RAY_BIN = Join-Path $directory v2ray
             chmod +x $env:V2RAY_BIN
           }
-          python -m unittest -v test_vmess
+          python -m unittest discover -v

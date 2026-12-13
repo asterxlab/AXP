@@ -27,3 +27,14 @@ Use the .exe suffix on Windows. Arguments after the role are passed directly to 
 ## Verification
 
 Set V2RAY_BIN to the v2ray executable and run python -m unittest -v test_vmess. The test requires curl, starts both endpoints on loopback, downloads 128 KiB through SOCKS5 and checks the received bytes.
+
+## Multi-endpoint profiles
+
+Copy loopback.json to a private directory and create peer.uuid alongside it with a UUID shared by the example client and server. From the axp-core directory:
+
+```sh
+python -m axp_core check /path/to/loopback.json
+python -m axp_core run /path/to/loopback.json
+```
+
+Each named endpoint has its own inbound, outbound and routing rule. For a client, port selects the remote server port and listen_port selects the local SOCKS port. For a server, port selects the listener and bind defaults to 127.0.0.1. UUID file paths resolve relative to the profile. One V2Ray process serves the whole profile. Run python -m unittest discover -v for both the profile and individual endpoint tests.
