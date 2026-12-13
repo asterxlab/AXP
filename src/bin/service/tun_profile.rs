@@ -8,7 +8,7 @@ use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
-fn network(value: &str) -> Result<(u32, u32)> {
+pub(super) fn network(value: &str) -> Result<(u32, u32)> {
     let (address, prefix) = value.split_once('/').ok_or("expected IPv4/prefix")?;
     let address = u32::from(address.parse::<Ipv4Addr>()?);
     let prefix: u32 = prefix.parse()?;
@@ -54,6 +54,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         .unwrap()
         .join(fields.remove("identity").ok_or("missing identity")?);
     let routes = fields.remove("routes").ok_or("missing routes")?;
+    let pinned = fields.remove("server_cert_der");
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -70,7 +71,10 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         }
         networks.push(route);
     }
-    let cfg = tls::client(&dir)?;
+    let cfg = match pinned {
+        Some(cert) => tls::client_with_server_cert(&dir, crate::enrollment::decode(cert)?)?,
+        None => tls::client(&dir)?,
+    };
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
     for route in networks {

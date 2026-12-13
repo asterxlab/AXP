@@ -127,6 +127,9 @@ fn load(dir: &Path, role: &str) -> Result<Identity> {
 pub fn server(dir: &Path) -> Result<Arc<ServerConfig>> {
     server_config(load(dir, "server")?, read_der(dir, "client.cert")?.into())
 }
+pub fn client_with_server_cert(dir: &Path, cert: Vec<u8>) -> Result<Arc<ClientConfig>> {
+    client_config(load(dir, "client")?, cert.into())
+}
 pub fn client(dir: &Path) -> Result<Arc<ClientConfig>> {
     client_config(load(dir, "client")?, read_der(dir, "server.cert")?.into())
 }

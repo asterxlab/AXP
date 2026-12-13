@@ -73,3 +73,20 @@ axp peer revoke peers.conf 10.99.1.1
 ```
 
 The certificate path resolves relative to the manifest. Keep the public DER certificate there across restarts. Add allocates a dedicated TUN and saves the peer entry before acknowledging it. Revoke closes the session and releases its managed TUN. Legacy entries using manually provisioned TUN devices retain their existing lifecycle. List reports the applied client IP, interface and live online/offline status, and flags unapplied text edits on disk. A pending edit must be reloaded or restored before another CLI mutation.
+
+### Enroll a new Linux client
+
+On the client run `axp client init-peer alice`. Send alice/client.cert to the administrator. Keep alice/client.key on the client. On the running server, after registering this public certificate with peer add, export a new bundle:
+
+```sh
+axp peer export peers.conf 10.99.1.1 10.97.0.1:9380 10.99.1.2/32 alice.bundle
+```
+
+Supply the reachable TCP endpoint and the comma-separated IPv4 networks the client should route through the tunnel. These are client routing settings. Export prints SHA-256 fingerprints for the entire bundle and the server certificate. Deliver the bundle to the client and confirm the bundle fingerprint through an independent trusted channel. The bundle fingerprint covers the server certificate, client identity, endpoint and routes.
+
+```sh
+axp import alice.bundle alice office.conf EXPECTED_BUNDLE_SHA256
+sudo axp connect office.conf
+```
+
+Import requires Linux coreutils sha256sum, checks the local identity and prints the server certificate fingerprint. It creates a new profile using axp0, the registered client IP and the bundled certificate. Keep the local identity directory at the same path. Existing profiles are preserved. Use axp disconnect office.conf from the same network namespace to close the session.

@@ -69,6 +69,7 @@ kill -0 "$download"
 kill "$first"
 wait "$first" || true
 launch 1
+first=$client_pid
 ip netns exec "${spaces[1]}" ping -c 2 -w 6 10.99.1.2
 wait "$download"
 cmp "$work/body2" "$work/www/sample"
@@ -141,3 +142,31 @@ start_server
 ping_peer 2
 if admin list | grep -q managed1; then exit 1; fi
 if ping_peer 1; then exit 1; fi
+
+# Enroll a fresh identity using only its public certificate on the server.
+kill "$first"
+wait "$first" || true
+ip netns exec "${spaces[1]}" ip tuntap del dev axp0 mode tun
+"$bin/axp" client init-peer "$work/new-client"
+cp "$work/new-client/client.cert" "$work/new-public.cert"
+admin add 10.99.1.1 enrolled1 new-public.cert 10.99.1.2/30
+receipt=$(admin export 10.99.1.1 10.97.0.1:9380 10.99.1.2/32 "$work/enroll")
+hash=$(awk '/^Bundle SHA-256:/ {print $3}' <<<"$receipt")
+test "${#hash}" = 64
+if "$bin/axp" import "$work/enroll" "$work/client2" "$work/wrong" "$hash"; then exit 1; fi
+test ! -e "$work/wrong"
+cp "$work/enroll" "$work/bad"
+echo invalid >>"$work/bad"
+if "$bin/axp" import "$work/bad" "$work/new-client" "$work/wrong" "$hash"; then exit 1; fi
+test ! -e "$work/wrong"
+"$bin/axp" import "$work/enroll" "$work/new-client" "$work/imported" "$hash"
+cp "$work/imported" "$work/unchanged"
+if "$bin/axp" import "$work/enroll" "$work/new-client" "$work/imported" "$hash"; then exit 1; fi
+cmp "$work/unchanged" "$work/imported"
+ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/imported" &
+enrolled=$!
+pids+=("$enrolled")
+for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
+ping_peer 1
+ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/imported"
+wait "$enrolled"

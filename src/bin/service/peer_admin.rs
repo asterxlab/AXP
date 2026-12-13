@@ -10,7 +10,8 @@ use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
-const HELP: &str = "axp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR\naxp peer revoke MANIFEST CLIENT_IP";
+use crate::enrollment;
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT ROUTES NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -35,6 +36,15 @@ pub fn command(args: &[String]) -> Result<()> {
     let [verb, manifest, fields @ ..] = args else {
         return Err(HELP.into());
     };
+    let (fields, output) = if verb == "export" {
+        let [ip, endpoint, routes, out] = fields else {
+            return Err(HELP.into());
+        };
+        let _ = (ip, endpoint, routes);
+        (&fields[..3], Some(out))
+    } else {
+        (fields, None)
+    };
     if fields
         .iter()
         .any(|s| s.is_empty() || s.chars().any(char::is_whitespace))
@@ -51,7 +61,15 @@ pub fn command(args: &[String]) -> Result<()> {
     let mut response = String::new();
     stream.read_to_string(&mut response)?;
     if let Some(message) = response.strip_prefix("OK\n") {
-        print!("{message}");
+        if let Some(out) = output {
+            let hash = enrollment::digest(message.as_bytes())?;
+            let cert = message.lines().last().ok_or("empty bundle")?;
+            let pin = enrollment::digest(&enrollment::decode(cert)?)?;
+            enrollment::save_new(out.as_ref(), message.as_bytes())?;
+            println!("Bundle SHA-256: {hash}\nServer certificate SHA-256: {pin}");
+        } else {
+            print!("{message}");
+        }
         Ok(())
     } else {
         Err(response.into())
@@ -118,6 +136,22 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
     }
     if disk != current.text {
         return Err("manifest has unapplied edits; reload or restore it first".into());
+    }
+    if let ["export", ip, endpoint, routes] = fields.as_slice() {
+        let ip = ip.parse()?;
+        let endpoint = endpoint.parse()?;
+        enrollment::validate(ip, endpoint, routes)?;
+        let (cert, _) = current
+            .peers
+            .iter()
+            .find(|(_, p)| p.address == ip)
+            .ok_or("unknown client IP")?;
+        let server = fs::read(dir.join("server.cert"))?;
+        return Ok(format!(
+            "AXP-ENROLL-1\n{ip}\n{endpoint}\n{routes}\n{}\n{}\n",
+            enrollment::digest(cert)?,
+            enrollment::hex(&server)
+        ));
     }
     let text = match fields.as_slice() {
         ["add", ip, interface, cert, cidr] => {

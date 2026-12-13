@@ -1,4 +1,7 @@
 #[cfg(target_os = "linux")]
+#[path = "service/enrollment.rs"]
+mod enrollment;
+#[cfg(target_os = "linux")]
 #[path = "service/tun_peers.rs"]
 mod peers;
 #[cfg(target_os = "linux")]
@@ -96,6 +99,9 @@ mod linux {
 
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|s| s == "import") {
+            return super::enrollment::import(&args[1..]);
+        }
         if args.first().is_some_and(|s| s == "peer") {
             return super::peers::command(&args[1..]);
         }
