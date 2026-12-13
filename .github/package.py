@@ -1,0 +1,80 @@
+"""Pack only the native Lab binaries and exercise a clean extraction."""
+
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+WINDOWS = os.name == "nt"
+SUFFIX = ".exe" if WINDOWS else ""
+NAMES = [f"axp-{role}{SUFFIX}" for role in ("lab", "server", "client")]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_version(binary, target):
+    actual = subprocess.check_output([binary, "--version"], text=True).strip()
+    if actual != f"axp-lab {VERSION} {target}":
+        raise ValueError(f"Unexpected binary version or architecture: {actual}")
+
+
+def package():
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    target = f"{platform.system().lower()}-{arch}"
+    if target not in {"windows-x86_64", "linux-x86_64", "linux-aarch64"}:
+        raise ValueError(f"Unsupported release target: {target}")
+    label = f"axp-lab-{VERSION}-{target}"
+    source = ROOT / "target/release"
+    verify_version(source / NAMES[0], target)
+    output = ROOT / "target/packages"
+    output.mkdir(exist_ok=True)
+    archive = output / (label + (".zip" if WINDOWS else ".tar.gz"))
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp) / label
+        stage.mkdir()
+        for name in NAMES:
+            shutil.copy2(source / name, stage / name)
+        if not WINDOWS:
+            shutil.copy2(ROOT / "check-linux.sh", stage)
+            (stage / "check-linux.sh").chmod(0o755)
+        manifest = "".join(f"{digest(stage / name)}  {name}\n" for name in NAMES)
+        (stage / "SHA256SUMS").write_bytes(manifest.encode())
+        unpacked = Path(temp) / "check"
+        if WINDOWS:
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for path in sorted(stage.iterdir()):
+                    bundle.write(path, f"{label}/{path.name}")
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(unpacked)
+        else:
+            with tarfile.open(archive, "w:gz") as bundle:
+                bundle.add(stage, arcname=label)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(unpacked, filter="data")
+        extracted = unpacked / label
+        for path in stage.iterdir():
+            if digest(path) != digest(extracted / path.name):
+                raise ValueError(f"Archive mismatch: {path.name}")
+        verify_version(extracted / NAMES[0], target)
+        for name in NAMES[1:]:
+            subprocess.run([extracted / name, "--help"], check=True, timeout=15)
+        command = [extracted / NAMES[0], "check"] if WINDOWS else ["sh", "check-linux.sh"]
+        subprocess.run(command, cwd=extracted, check=True, timeout=180)
+    archive.with_name(archive.name + ".sha256").write_bytes(
+        f"{digest(archive)}  {archive.name}\n".encode()
+    )
+
+
+if __name__ == "__main__":
+    package()

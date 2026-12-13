@@ -1,0 +1,49 @@
+name: Publish AXP Lab
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Locate successful main build for this commit
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          run_id=$(gh api "repos/$GH_REPO/actions/workflows/compatibility.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" --jq '.workflow_runs[0].id // empty')
+          test -n "$run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: Fetch tested packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.build.outputs.run_id }}
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      - name: Verify all three archives and publish the prerelease
+        working-directory: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="axp-lab-${GITHUB_REF_NAME#v}"
+          archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
+          sha256sum "${archives[@]}" > SHA256SUMS
+          for archive in "${archives[@]}"; do
+            sha256sum "$archive" | cmp - "$archive.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
+            --verify-tag --prerelease --title "AXP Lab $GITHUB_REF_NAME" \
+            --notes "Experimental mutual TLS probe runner for Windows x64 and Linux x64/ARM64. Verify the archive against SHA256SUMS before extracting. This build does not route VPN traffic."

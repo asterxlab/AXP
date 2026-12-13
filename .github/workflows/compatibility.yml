@@ -33,22 +33,25 @@ jobs:
         run: cargo +stable test --workspace --locked
       - name: Verify reconnects
         run: cargo +stable run --locked --bin axp-lab -- check
-      - name: Check out v0.14.0
+      - name: Check out v0.15.0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 7971314723e7465d1299c420e5f5fabeb329c629
+          ref: 9588f12787df449391bd37b50ca638efc5b4d8d1
           path: target/baseline
           persist-credentials: false
-      - name: Build v0.14.0 separately
+      - name: Build v0.15.0 separately
         run: cargo +stable build --locked --manifest-path target/baseline/Cargo.toml --target-dir target/previous
       - name: Test both client and server pairings
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
-      - name: Check Linux release layout and benchmarks
-        if: runner.os == 'Linux'
-        run: |
-          cargo +stable build --release --locked
-          mkdir target/package
-          cp target/release/axp-{lab,client,server} check-linux.sh target/package/
-          cd target/package
-          sha256sum axp-lab axp-client axp-server > SHA256SUMS
-          sh check-linux.sh
+      - name: Build native binaries
+        run: cargo +stable build --release --locked
+      - name: Package and test the extracted binaries
+        run: python .github/package.py
+      - name: Retain verified archive and digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.runner }}
+          path: target/packages/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
