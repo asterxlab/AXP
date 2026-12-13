@@ -34,3 +34,17 @@ axp-tun client client-identity 10.93.0.2:9380 axp0
 ```
 
 From the workspace root, run `sudo bash .github/tun.sh` after a release build for a self-contained example. The integration test creates namespaces, identities and interfaces, checks ICMP and HTTP, and checks that stopping the tunnel breaks the overlay while keeping the underlay reachable. The AXP/0.2 probe client and server continue to use their original wire format.
+
+### Managed Linux split tunnel
+
+With the server already listening and public certificates exchanged, save this client profile as office.conf. The identity directory resolves relative to the profile. Use a dedicated interface name and list destination IPv4 networks separated by commas.
+
+```ini
+interface=axp1
+identity=client-identity
+address=10.94.0.1/30
+server=10.93.0.2:9380
+routes=192.168.74.0/24
+```
+
+Run `sudo axp connect office.conf` in the foreground. Use Ctrl+C or run `sudo axp disconnect office.conf` in the same network namespace. Keep the profile file in place during the session. The temporary TUN and its routes are released on process exit. Route conflicts abort setup. The client retries a disconnected server with the profile routes active. Configure the server-side forwarding and return route when the destination is another host behind the server. DNS remains under system control.

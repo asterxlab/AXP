@@ -6,13 +6,16 @@ const HELP: &str = "Usage: axp <command> [arguments]
   client     Configure or run an AXP client
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
+  connect PROFILE     Start a Linux split tunnel in the foreground
+  disconnect PROFILE  Stop the managed tunnel
   tun        Run the IPv4 tunnel (Linux)
 
 Use axp <command> --help for component options.";
 
 fn run() -> io::Result<i32> {
     let mut args = env::args_os().skip(1);
-    let component = match args.next().as_deref().and_then(|s| s.to_str()) {
+    let verb = args.next();
+    let component = match verb.as_deref().and_then(|s| s.to_str()) {
         Some("--help" | "-h") => {
             println!("{HELP}");
             return Ok(0);
@@ -24,7 +27,7 @@ fn run() -> io::Result<i32> {
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
-        Some("tun") if cfg!(target_os = "linux") => "axp-tun",
+        Some("connect" | "disconnect" | "tun") if cfg!(target_os = "linux") => "axp-tun",
         Some("tun") => {
             eprintln!("axp tun requires Linux");
             return Ok(2);
@@ -37,6 +40,12 @@ fn run() -> io::Result<i32> {
     let path =
         env::current_exe()?.with_file_name(format!("{component}{}", env::consts::EXE_SUFFIX));
     let mut child = Command::new(&path);
+    if matches!(
+        verb.as_deref().and_then(|v| v.to_str()),
+        Some("connect" | "disconnect")
+    ) {
+        child.arg(verb.unwrap());
+    }
     child.args(args);
     #[cfg(unix)]
     let error = {

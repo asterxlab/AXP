@@ -70,3 +70,36 @@ kill "$tunnel"
 wait "$tunnel" || true
 if ip netns exec "$client" ping -c 1 -W 1 10.94.0.2; then exit 1; fi
 ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
+
+ip netns exec "$client" ip tuntap del dev axp0 mode tun
+ip -n "$server" addr add 192.168.74.1/32 dev lo
+ip -n "$client" route add default via 10.93.0.2
+before=$(ip -n "$client" route show)
+cat >"$work/profile" <<EOF
+interface=axp1
+identity=client
+address=10.94.0.1/30
+server=10.93.0.2:9380
+routes=192.168.74.1/32
+EOF
+# Fail on the second route after creating the interface and installing the first.
+ip -n "$client" route add blackhole 192.168.75.0/24
+sed 's|routes=.*|routes=192.168.74.1/32,192.168.75.0/24|' "$work/profile" >"$work/conflict"
+if ip netns exec "$client" "$bin/axp" connect "$work/conflict"; then exit 1; fi
+if ip -n "$client" link show axp1; then exit 1; fi
+ip -n "$client" route del blackhole 192.168.75.0/24
+test "$(ip -n "$client" route show)" = "$before"
+ip netns exec "$client" "$bin/axp" connect "$work/profile" &
+managed=$!
+pids+=("$managed")
+for i in {1..50}; do
+    if ip -n "$client" route get 192.168.74.1 | grep -q 'dev axp1'; then break; fi
+    sleep .1
+done
+ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
+ip -n "$client" route get 1.1.1.1 | grep 'dev underlay'
+ip netns exec "$client" ping -c 2 -w 5 192.168.74.1
+ip netns exec "$client" "$bin/axp" disconnect "$work/profile"
+wait "$managed"
+test "$(ip -n "$client" route show)" = "$before"
+rm "$work/profile" "$work/conflict"

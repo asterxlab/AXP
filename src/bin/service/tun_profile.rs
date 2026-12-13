@@ -1,0 +1,127 @@
+use axp_lab::{Result, tls};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::fd::AsRawFd;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::path::Path;
+use std::time::Duration;
+
+fn network(value: &str) -> Result<(u32, u32)> {
+    let (address, prefix) = value.split_once('/').ok_or("expected IPv4/prefix")?;
+    let address = u32::from(address.parse::<Ipv4Addr>()?);
+    let prefix: u32 = prefix.parse()?;
+    if !(1..=32).contains(&prefix) {
+        return Err("expected prefix length 1..32".into());
+    }
+    Ok((address, u32::MAX << (32 - prefix)))
+}
+
+pub fn run(command: &str, path: &Path) -> Result<()> {
+    let path = path.canonicalize()?;
+    // A kernel-owned abstract socket disappears even if the process is killed.
+    use std::os::unix::fs::MetadataExt;
+    let meta = path.metadata()?;
+    let address =
+        SocketAddr::from_abstract_name(format!("axp.profile.{}.{}", meta.dev(), meta.ino()))?;
+    if command == "disconnect" {
+        let mut control = UnixStream::connect_addr(&address)?;
+        control.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut reply = [0];
+        if control.read(&mut reply)? != 0 {
+            return Err("unexpected control reply".into());
+        }
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&path)?;
+    let mut fields = BTreeMap::new();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (key, value) = line.split_once('=').ok_or("expected key=value")?;
+        if fields.insert(key.trim(), value.trim()).is_some() {
+            return Err("duplicate profile key".into());
+        }
+    }
+    let interface = fields.remove("interface").ok_or("missing interface")?;
+    let cidr = fields.remove("address").ok_or("missing address")?;
+    let endpoint: SocketAddrV4 = fields.remove("server").ok_or("missing server")?.parse()?;
+    let dir = path
+        .parent()
+        .unwrap()
+        .join(fields.remove("identity").ok_or("missing identity")?);
+    let routes = fields.remove("routes").ok_or("missing routes")?;
+    if !fields.is_empty() {
+        return Err("unknown profile key".into());
+    }
+    let peer = u32::from(*endpoint.ip());
+    let (local, mask) = network(cidr)?;
+    if local & mask == peer & mask {
+        return Err("interface subnet overlaps server address".into());
+    }
+    let mut networks = Vec::new();
+    for route in routes.split(',').map(str::trim) {
+        let (net, mask) = network(route)?;
+        if net & mask != net || peer & mask == net {
+            return Err("misaligned route or route covers server address".into());
+        }
+        networks.push(route);
+    }
+    let cfg = tls::client(&dir)?;
+    let control = UnixListener::bind_addr(&address)?;
+    let device = super::linux::configured(interface, cidr)?;
+    for route in networks {
+        if !std::process::Command::new("ip")
+            .args(["route", "add", route, "dev", interface])
+            .status()?
+            .success()
+        {
+            return Err("could not install profile route".into());
+        }
+    }
+    let worker = std::thread::spawn(move || {
+        if let Err(e) = super::linux::client(device, cfg, endpoint.into()) {
+            eprintln!("axp connect: {e}");
+            std::process::exit(1);
+        }
+    });
+    for request in control.incoming() {
+        let request = request?;
+        if owner(&request)? {
+            // Terminate the worker and release the ephemeral TUN and its routes.
+            std::process::exit(0);
+        } else {
+            use std::io::Write;
+            let _ = (&request).write_all(b"denied");
+        }
+    }
+    drop(worker);
+    Ok(())
+}
+
+fn owner(socket: &UnixStream) -> Result<bool> {
+    #[repr(C)]
+    struct Credentials {
+        pid: i32,
+        uid: u32,
+        gid: u32,
+    }
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+        fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut Credentials, len: *mut u32)
+        -> i32;
+    }
+    let mut cred = Credentials {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<Credentials>() as u32;
+    if unsafe { getsockopt(socket.as_raw_fd(), 1, 17, &mut cred, &mut len) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(cred.uid == 0 || cred.uid == unsafe { geteuid() })
+}

@@ -1,4 +1,8 @@
 #[cfg(target_os = "linux")]
+#[path = "service/tun_profile.rs"]
+mod profile;
+
+#[cfg(target_os = "linux")]
 fn main() -> axp_lab::Result<()> {
     linux::run()
 }
@@ -52,7 +56,7 @@ mod linux {
         Ok(file)
     }
 
-    fn setup(interface: &str, cidr: &str) -> Result<()> {
+    pub(super) fn configured(interface: &str, cidr: &str) -> Result<File> {
         let (address, prefix) = cidr.split_once('/').ok_or("expected IPv4/prefix")?;
         let address: std::net::Ipv4Addr = address.parse()?;
         let prefix: u8 = prefix.parse()?;
@@ -75,6 +79,11 @@ mod linux {
                 return Err("ip failed to configure the TUN interface".into());
             }
         }
+        Ok(device)
+    }
+
+    fn setup(interface: &str, cidr: &str) -> Result<()> {
+        let device = configured(interface, cidr)?;
         // TUNSETPERSIST uses a scalar argument.
         if unsafe { ioctl(device.as_raw_fd(), 0x400454cb, 1i32) } < 0 {
             return Err(io::Error::last_os_error().into());
@@ -95,6 +104,11 @@ mod linux {
         {
             return setup(interface, cidr);
         }
+        if let [cmd, path] = args.as_slice()
+            && matches!(cmd.as_str(), "connect" | "disconnect")
+        {
+            return super::profile::run(cmd, path.as_ref());
+        }
         let [role, dir, address, interface] = args.as_slice() else {
             return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
         };
@@ -114,27 +128,33 @@ mod linux {
                     }
                 }
             }
-            "client" => {
-                let mut cfg = tls::client(dir.as_ref())?;
-                Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
-                let mut tunnel = attach(interface, false)?;
-                loop {
-                    let conn = Connection::Client(ClientConnection::new(
-                        cfg.clone(),
-                        "axp.test".try_into()?,
-                    )?);
-                    match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
-                        Ok(socket) => {
-                            if let Err(error) = session(&mut tunnel, conn, socket, role) {
-                                eprintln!("AXP-IP client session ended: {error}");
-                            }
-                        }
-                        Err(error) => eprintln!("AXP-IP connection failed: {error}"),
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-            }
+            "client" => client(
+                attach(interface, false)?,
+                tls::client(dir.as_ref())?,
+                address,
+            ),
             _ => Err("expected client or server".into()),
+        }
+    }
+
+    pub(super) fn client(
+        mut tunnel: File,
+        mut cfg: Arc<rustls::ClientConfig>,
+        address: SocketAddr,
+    ) -> Result<()> {
+        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        loop {
+            let conn =
+                Connection::Client(ClientConnection::new(cfg.clone(), "axp.test".try_into()?)?);
+            match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+                Ok(socket) => {
+                    if let Err(error) = session(&mut tunnel, conn, socket, "client") {
+                        eprintln!("AXP-IP client session ended: {error}");
+                    }
+                }
+                Err(error) => eprintln!("AXP-IP connection failed: {error}"),
+            }
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
 
