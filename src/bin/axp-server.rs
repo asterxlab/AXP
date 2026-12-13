@@ -14,7 +14,7 @@ fn main() -> Result<()> {
         ),
         _ => {
             println!(
-                "axp-server init <new-private-directory>\naxp-server serve <directory> <port> (0 = automatic, one session)"
+                "axp-server init <new-private-directory>\naxp-server serve <directory> <port> (0 = automatic, one session by default)"
             );
             println!("axp-server init-peer <new-private-directory>\n{HELP}");
             if args == ["--help"] {

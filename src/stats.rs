@@ -28,7 +28,7 @@ impl<'a> Stats<'a> {
             );
         }
     }
-    pub fn finish(self, lanes: u8) {
+    pub fn finish(self, lanes: u8) -> (u32, usize) {
         if self.config.level >= Level::Info {
             eprintln!(
                 "INFO role={} event=closed lanes={lanes} probes={} payload_bytes={} elapsed_us={}",
@@ -38,5 +38,6 @@ impl<'a> Stats<'a> {
                 self.started.elapsed().as_micros()
             );
         }
+        (self.probes, self.bytes)
     }
 }

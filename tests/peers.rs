@@ -155,3 +155,51 @@ fn peers_exchange_only_public_certificates() {
     fs::copy(client.0.join("client.cert"), server.0.join("client.cert")).unwrap();
     exchange(&server, &client, true, false);
 }
+
+#[test]
+fn stalled_peer_does_not_block_other_sessions() {
+    let keys = Keys::new("concurrent");
+    let cfg = keys.0.join("server.cfg");
+    fs::write(&cfg, "sessions=3\nworkers=2\nlog=info\ntimeout_ms=3000").unwrap();
+    let mut child = Command::new(SERVER)
+        .arg("serve")
+        .arg(&keys.0)
+        .args(["0", "--config"])
+        .arg(cfg)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("READY ")
+        .unwrap()
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    let idle = std::net::TcpStream::connect(addr).unwrap();
+    for index in 0..2 {
+        let output = Command::new(CLIENT)
+            .arg(&keys.0)
+            .arg(addr.port().to_string())
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            let _ = child.kill();
+        }
+        assert!(output.status.success(), "{index}: {output:?}");
+    }
+    drop(idle);
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    let summary = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        summary.contains(
+            "accepted=3 completed=2 failed=1 peak_active=2 probes=64 payload_bytes=76800"
+        ),
+        "{summary}"
+    );
+}

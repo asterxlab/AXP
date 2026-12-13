@@ -2,7 +2,7 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.8.0](https://github.com/creyt2012/AXP/tree/v0.8.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.9.0](https://github.com/creyt2012/AXP/tree/v0.9.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.8.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.9.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -46,7 +46,7 @@ Wait for `READY 127.0.0.1:7443`. If the port is in use, pass `0` to the server a
 cargo run --locked --release --bin axp-client -- target/axp-keys 7443
 ```
 
-Expect `OK 32 acknowledged probes` on the client and `CLOSED 32 probes` on the server. The server exits after one session. Run `serve` again before starting another client. Running `cargo clean` removes keys stored under `target/`.
+Expect `OK 32 acknowledged probes` on the client and `CLOSED 32 probes` on the server. By default, the server exits after one session. Run `serve` again before starting another client. Running `cargo clean` removes keys stored under `target/`.
 
 ## Two hosts on a private IPv4 network
 
@@ -64,7 +64,30 @@ cargo run --locked --release --bin axp-server -- serve target/server-id 7443 --c
 cargo run --locked --release --bin axp-client -- target/client-id 7443 --config client.cfg
 ~~~
 
-Use an isolated network. The server accepts one TCP connection and exits even if authentication fails.
+Use an isolated network. By default, the server accepts one TCP connection and exits even if authentication fails.
+
+## Multiple sessions and monitoring
+
+To run two clients against the same server, save the following as `server.cfg`. The example uses loopback. For a private network, keep the existing `bind_ip` setting as well.
+
+```ini
+sessions=2
+workers=2
+log=info
+```
+
+Start the server with the local keys from the quick start.
+
+```sh
+cargo run --locked --release --bin axp-server -- serve target/axp-keys 7443 --config server.cfg
+```
+
+Run the client command twice, sequentially or from two terminals. With default client settings, two successful sessions produce 64 acknowledged probes and 76,800 payload bytes.
+
+- Each accepted TCP connection consumes one slot, including failed handshakes. The server waits for all configured connections. The socket timeout does not limit the wait for a new connection.
+- At most `min(workers, sessions)` threads handle sessions. Other connections can wait in the TCP backlog. A failed session does not cancel the remaining ones.
+- At `log=info`, stderr reports session IDs and active counts at acceptance and completion. The final `SUMMARY` on stdout appears for multi-session runs. It includes peak concurrency, successes, failures, totals from successful sessions only, and elapsed milliseconds including idle time.
+- If any session fails, the server returns a nonzero exit code after processing the remaining connections.
 
 ## Configuration
 
@@ -72,6 +95,8 @@ Append `--config <file>` to the client or server command. Both accept UTF-8 file
 
 | Setting | Default | Accepted values |
 | --- | --- | --- |
+| `sessions` | 1 | Server only, 1–10000 accepted connections |
+| `workers` | 1 | Server only, 1–32 concurrent handlers |
 | `lanes` | 4 | 1–4, negotiated down to the smaller peer limit |
 | `payload_bytes` | 1200 | 1–16384, client only |
 | `timeout_ms` | 5000 | 1–60000, socket reads and writes |
@@ -104,7 +129,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.8.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.9.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -119,6 +144,7 @@ Client                                     Server
 | Component | Implementation |
 | --- | --- |
 | Frame encoding, session state and direction checks | [axp-core](crates/axp-core/src/) |
+| Session scheduling and totals | [server](src/server.rs) |
 | Standalone client and server | [CLI entry points](src/bin/) · [peer exchange](src/peer.rs) |
 | Test identities and mutual authentication | [TLS](src/tls.rs) |
 | Settings and measurements | [configuration](src/config.rs) · [statistics](src/stats.rs) |
@@ -127,6 +153,6 @@ Client                                     Server
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.8.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.9.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

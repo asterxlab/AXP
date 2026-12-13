@@ -18,7 +18,13 @@ pub fn serve_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     let listener = TcpListener::bind((opts.address, port))?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
-    let (socket, _) = listener.accept()?;
+    crate::server::run(listener, config, opts)
+}
+pub(crate) fn handle(
+    socket: TcpStream,
+    config: std::sync::Arc<rustls::ServerConfig>,
+    opts: &Config,
+) -> Result<(u32, usize)> {
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(ServerConnection::new(config)?, socket);
     let mut stats = Stats::start(opts, "server");
@@ -41,9 +47,7 @@ pub fn serve_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     endpoint.send(&mut wire, CLOSED, 0, 0, &[])?;
     wire.conn.send_close_notify();
     wire.flush()?;
-    stats.finish(lanes);
-    println!("CLOSED {} probes", BATCHES * u32::from(lanes));
-    Ok(())
+    Ok(stats.finish(lanes))
 }
 
 pub fn connect(dir: &Path, port: u16) -> Result<()> {
