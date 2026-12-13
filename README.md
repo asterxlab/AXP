@@ -301,6 +301,14 @@ cargo test --locked --test peers previous_release_interoperability -- --ignored 
 
 The regular workspace suite skips this one test because it requires the previous release. CI builds that release from its pinned commit.
 
+#### Multi-server tests
+
+Each runner starts three independent AXP server processes with separate test identities. The client pool runs four sessions per server, using 1, 2 and 4 lanes respectively. The test checks the individual totals (32, 64 and 128 acknowledged probes), payload sizes and the two-worker concurrency limit.
+
+On Linux, the client and each server have separate network namespaces connected by three private links. There is no default route or interface to the host network. On Windows, the three listeners use distinct automatically allocated loopback ports. Jobs on different runners do not connect to each other. No public listener or firewall change is required.
+
+To reproduce the loopback test on either platform, run `cargo build --release --locked` and then `python .github/multi_server.py`. The optional `--netns` mode is for disposable Linux runners with passwordless sudo for namespace setup. The AXP processes run as the original user.
+
 #### Earlier checks
 
 Lab 0.14.0 and 0.13.0 completed default loopback sessions in both client/server combinations on Linux x86_64. Both runs acknowledged all 32 probes.

@@ -45,6 +45,14 @@ jobs:
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
       - name: Build native binaries
         run: cargo +stable build --release --locked
+      - name: Exercise three Linux servers on isolated private links
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: python .github/multi_server.py --netns
+      - name: Exercise three Windows servers on loopback
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: python .github/multi_server.py
       - name: Package and test the extracted binaries
         run: python .github/package.py
       - name: Retain verified archive and digest
