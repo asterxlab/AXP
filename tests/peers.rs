@@ -338,7 +338,7 @@ fn invalid_identity_files_fail_before_listening() {
 }
 
 #[test]
-#[ignore = "requires the v0.15.0 binaries in AXP_PREVIOUS_BIN"]
+#[ignore = "requires the v0.16.0 binaries in AXP_PREVIOUS_BIN"]
 fn previous_release_interoperability() {
     let previous =
         PathBuf::from(std::env::var_os("AXP_PREVIOUS_BIN").expect("set AXP_PREVIOUS_BIN"));
@@ -348,7 +348,7 @@ fn previous_release_interoperability() {
         .output()
         .unwrap();
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).starts_with("axp-lab 0.15.0 "));
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("axp-lab 0.16.0 "));
     let keys = Keys::new("previous");
     exchange_using(
         &binary("axp-server"),

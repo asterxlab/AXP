@@ -2,7 +2,7 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.16.0](https://github.com/creyt2012/AXP/tree/v0.16.0) · Rust 2024 · Windows x64 · Linux x64 and ARM64**
+**[AXP Lab v0.20.0](https://github.com/creyt2012/AXP/tree/v0.20.0) · Rust 2024 · Windows x64 · Linux x64 and ARM64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
@@ -22,7 +22,7 @@ Download the archive for your machine and `SHA256SUMS` from [GitHub Releases](ht
 
 On Linux, place only the selected archive and the checksum file in a fresh directory, then run `sha256sum --check --ignore-missing SHA256SUMS`. Confirm that the selected filename has an `OK` result. After extracting, open the package directory and run `sh check-linux.sh`. Linux packages are built on Ubuntu 24.04 with glibc.
 
-On Windows, use `Get-FileHash .\axp-lab-0.16.0-windows-x86_64.zip -Algorithm SHA256` in PowerShell. Compare the hash with the matching line in `SHA256SUMS` before extracting. Run `.\axp-lab.exe check` from the extracted directory.
+On Windows, use `Get-FileHash .\axp-lab-0.20.0-windows-x86_64.zip -Algorithm SHA256` in PowerShell. Compare the hash with the matching line in `SHA256SUMS` before extracting. Run `.\axp-lab.exe check` from the extracted directory.
 
 For maintainers, wait for the Compatibility workflow on main to succeed. Push a matching version tag within seven days of that build. The [release workflow](.github/workflows/release.yml) retrieves the tested archives for that commit, compares their SHA-256 digests and publishes a prerelease. If the artifacts expired, run Compatibility again on the same main commit before tagging.
 
@@ -40,7 +40,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.16.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.20.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -129,6 +129,33 @@ The server also stops accepting connections when it reaches the session limit or
 
 The final `SUMMARY` appears after all accepted sessions finish. A failed session still produces a nonzero exit code. The socket timeout applies to individual operations. It does not impose an overall shutdown deadline.
 
+## Foundation profiles
+
+Both peers accept flat configuration files or named profiles. Save this example as server.cfg.
+
+~~~ini
+version=1
+log=info
+[profile lab]
+workers=2
+sessions=4
+log_format=json
+~~~
+
+Run the following commands from the extracted package directory.
+
+~~~sh
+./axp-server config list --config server.cfg
+./axp-server config check --config server.cfg --profile lab
+./axp-server config show --config server.cfg --profile lab --set sessions=6
+./axp-server config export effective.cfg --config server.cfg --profile lab
+./axp-server serve keys 7443 --config effective.cfg
+~~~
+
+Initialize the keys directory first using the instructions below. Each named profile inherits the leading settings. CLI overrides take precedence. Names accept 1?32 ASCII letters, digits, underscores or hyphens. The implicit default profile is reserved. All sections must validate for the chosen peer role. Export writes a new flat version-1 file with effective settings. Log format json writes newline-delimited events to stderr with timestamps in milliseconds, role, profile, session and event. Runtime failure events carry a code. Configuration errors before profile selection use text. Text logs remain the default.
+
+Library callers can load configuration with Profiles::load, enumerate names, resolve a profile with overrides, render its effective settings and pass the resulting Config to peer::serve_with or peer::connect_with.
+
 ## Configuration
 
 Append `--config <file>` to the client or server command. Both accept UTF-8 files up to 8 KiB with one setting per line. Blank lines and lines starting with `#` are ignored. Unknown keys, duplicates and out-of-range values cause an error.
@@ -214,7 +241,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.16.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.20.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -228,7 +255,7 @@ Client                                     Server
 
 ### AXP/0.2 wire format
 
-Run `cargo run --locked --release --bin axp-lab -- --protocol` to inspect the compiled limits. Lab 0.16.0 ships Core 0.6.1. The wire version remains 2. Each frame carries the version, and the receiver rejects mismatches without trying an older version. OFFER and ACCEPT negotiate lane counts only.
+Run `cargo run --locked --release --bin axp-lab -- --protocol` to inspect the compiled limits. Lab 0.20.0 ships Core 0.6.1. The wire version remains 2. Each frame carries the version, and the receiver rejects mismatches without trying an older version. OFFER and ACCEPT negotiate lane counts only.
 
 Frame boundaries are independent of TCP reads and TLS records. Read exactly 11 header bytes, validate the header, then read exactly the declared payload. All multibyte integers are unsigned and big-endian.
 
@@ -285,7 +312,7 @@ AXP/0.2 has no error frame. Discard an endpoint after a failed exchange. In Rust
 
 The [workflow](.github/workflows/compatibility.yml) runs on pushes to `main` and on manual dispatch. The table shows configured coverage. Open the badge for actual results by commit.
 
-| Runner | Workspace tests and reconnects | v0.15.0 peers in both directions | Linux package checks |
+| Runner | Workspace tests and reconnects | v0.16.0 peers in both directions | Linux package checks |
 | --- | --- | --- | --- |
 | Ubuntu 24.04 x86_64 | Yes | Yes | Yes |
 | Ubuntu 24.04 ARM64 | Yes | Yes | Yes |
@@ -293,7 +320,7 @@ The [workflow](.github/workflows/compatibility.yml) runs on pushes to `main` and
 
 The compatibility test launches a previous server with the current client and then swaps versions. Each session must close with all 32 probes acknowledged. It uses ephemeral loopback ports and temporary test identities. All three runners verify the extracted native packages. The Linux jobs also check the release directory layout, file permissions, console shutdown, resource CSV and benchmark output.
 
-To repeat the cross-version test locally, set `AXP_PREVIOUS_BIN` to a directory containing the v0.15.0 builds of `axp-lab`, `axp-client` and `axp-server` for your platform. Then run the following command.
+To repeat the cross-version test locally, set `AXP_PREVIOUS_BIN` to a directory containing the v0.16.0 builds of `axp-lab`, `axp-client` and `axp-server` for your platform. Then run the following command.
 
 ```sh
 cargo test --locked --test peers previous_release_interoperability -- --ignored --exact
@@ -331,6 +358,6 @@ On Windows x86_64 and Linux x86_64, a v0.12.0 client completed a default loopbac
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.16.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.20.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

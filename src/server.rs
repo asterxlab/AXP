@@ -1,6 +1,7 @@
 use crate::{
-    Result,
+    Result, Role,
     config::{Config, Level},
+    logging::error_code,
     peer,
 };
 use std::{
@@ -40,17 +41,32 @@ impl Totals {
             }
             Err(error) => {
                 self.failed += 1;
-                eprintln!("ERROR role=server session={id} error={error}");
+                if opts.json {
+                    opts.event(
+                        Role::Server,
+                        Level::Error,
+                        "session_failed",
+                        id,
+                        &[],
+                        Some(error_code(error.as_ref())),
+                    );
+                } else {
+                    eprintln!("ERROR role=server session={id} error={error}");
+                }
             }
         }
-        if opts.level >= Level::Info {
-            eprintln!(
-                "INFO role=server event=finished session={id} active={} completed={} failed={}",
-                self.active(),
-                self.completed,
-                self.failed
-            );
-        }
+        opts.event(
+            Role::Server,
+            Level::Info,
+            "finished",
+            id,
+            &[
+                ("active", self.active() as u128),
+                ("completed", self.completed as u128),
+                ("failed", self.failed as u128),
+            ],
+            None,
+        );
     }
     fn report(&self, kind: &str, started: Instant) -> io::Result<()> {
         println!(
@@ -68,13 +84,25 @@ impl Totals {
     }
 }
 
-fn stop_requested(rx: &Receiver<String>, totals: &Totals, started: Instant) -> io::Result<bool> {
+fn stop_requested(
+    opts: &Config,
+    rx: &Receiver<String>,
+    totals: &Totals,
+    started: Instant,
+) -> io::Result<bool> {
     match rx.try_recv() {
         Ok(line) => match line.trim() {
             "stop" => return Ok(true),
             "status" => totals.report("STATUS", started)?,
             "" => {}
-            _ => eprintln!("Expected status or stop"),
+            _ => opts.event(
+                Role::Server,
+                Level::Error,
+                "invalid_command",
+                0,
+                &[],
+                Some("COMMAND"),
+            ),
         },
         Err(TryRecvError::Disconnected) => return Ok(true),
         Err(TryRecvError::Empty) => {}
@@ -114,7 +142,7 @@ pub(crate) fn run(
                 break "limit";
             }
             if let Some(rx) = &commands
-                && stop_requested(rx, &totals, started)?
+                && stop_requested(opts, rx, &totals, started)?
             {
                 break "stop";
             }
@@ -128,18 +156,21 @@ pub(crate) fn run(
                         totals.accepted += 1;
                         let id = totals.accepted;
                         totals.peak = totals.peak.max(totals.active());
-                        if opts.level >= Level::Info {
-                            eprintln!(
-                                "INFO role=server event=accepted session={id} active={}",
-                                totals.active()
-                            );
-                        }
+                        opts.event(
+                            Role::Server,
+                            Level::Info,
+                            "accepted",
+                            id,
+                            &[("active", totals.active() as u128)],
+                            None,
+                        );
                         let config = config.clone();
                         if !controlled && opts.workers == 1 {
-                            totals.finish(id, peer::handle(socket, config, opts), opts);
+                            totals.finish(id, peer::handle(id, socket, config, opts), opts);
                         } else {
-                            let handle = thread::Builder::new()
-                                .spawn_scoped(scope, move || peer::handle(socket, config, opts))?;
+                            let handle = thread::Builder::new().spawn_scoped(scope, move || {
+                                peer::handle(id, socket, config, opts)
+                            })?;
                             running.push((id, handle));
                         }
                         continue;

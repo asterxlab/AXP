@@ -1,7 +1,9 @@
 //! Compatibility exports for AXP Lab users.
 pub use axp_core::*;
 
+pub mod cli;
 pub mod config;
+mod logging;
 pub mod peer;
 mod resources;
 mod server;

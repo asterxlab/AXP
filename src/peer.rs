@@ -22,6 +22,7 @@ pub fn serve_controlled(
     opts: &Config,
     commands: Option<std::sync::mpsc::Receiver<String>>,
 ) -> Result<()> {
+    opts.ensure_role(Role::Server)?;
     let config = tls::server(dir)?;
     let listener = TcpListener::bind((opts.address, port))?;
     println!("READY {}", listener.local_addr()?);
@@ -29,13 +30,14 @@ pub fn serve_controlled(
     crate::server::run(listener, config, opts, commands)
 }
 pub(crate) fn handle(
+    id: usize,
     socket: TcpStream,
     config: std::sync::Arc<rustls::ServerConfig>,
     opts: &Config,
 ) -> Result<(u32, usize)> {
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(ServerConnection::new(config)?, socket);
-    let mut stats = Stats::start(opts, "server");
+    let mut stats = Stats::start(opts, Role::Server, id);
     let mut endpoint = Endpoint::new(Role::Server);
     let offer = endpoint.receive(&mut wire, OFFER, 0, 0)?;
     let lanes = offer[0].min(opts.lanes);
@@ -62,6 +64,7 @@ pub fn connect(dir: &Path, port: u16) -> Result<()> {
     connect_with(dir, port, &Config::default())
 }
 pub fn connect_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
+    opts.ensure_role(Role::Client)?;
     if port == 0 {
         return Err("client port must be positive".into());
     }
@@ -84,7 +87,7 @@ pub(crate) fn exchange(
     let socket = TcpStream::connect_timeout(&(opts.address, port).into(), opts.timeout)?;
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(conn, socket);
-    let mut stats = Stats::start(opts, "client");
+    let mut stats = Stats::start(opts, Role::Client, 1);
     let mut endpoint = Endpoint::new(Role::Client);
     endpoint.send(&mut wire, OFFER, 0, 0, &[opts.lanes])?;
     let payload = vec![0x5a; opts.payload];

@@ -1,0 +1,117 @@
+use axp_lab::{Role, config::Profiles};
+use std::{fs, process::Command};
+
+#[test]
+fn profiles_inherit_only_defaults_and_resolve_independently() {
+    let source = "version=1\nlanes=3\nlog=info\n[profile slow]\nlanes=1\npayload_bytes=64\n[profile fast]\nlog_format=json\n";
+    let profiles = Profiles::parse(Role::Client, source).unwrap();
+    assert_eq!(
+        profiles.names().collect::<Vec<_>>(),
+        ["default", "fast", "slow"]
+    );
+    let value = profiles.resolve("slow", &["lanes=2"]).unwrap();
+    assert_eq!(value.profile(), "slow");
+    let resolved = value.render(Role::Client).unwrap();
+    assert!(resolved.contains("lanes=2\n") && resolved.contains("payload_bytes=64\n"));
+    assert!(value.render(Role::Server).is_err());
+    let fast = profiles
+        .resolve("fast", &[])
+        .unwrap()
+        .render(Role::Client)
+        .unwrap();
+    assert!(
+        fast.contains("lanes=3\n")
+            && fast.contains("payload_bytes=1200\n")
+            && fast.contains("log_format=json\n")
+    );
+    assert!(
+        profiles
+            .resolve("slow", &[])
+            .unwrap()
+            .render(Role::Client)
+            .unwrap()
+            .contains("lanes=1\n")
+    );
+}
+#[test]
+fn reject_invalid_profiles_and_ambiguous_overrides() {
+    for source in [
+        "version=2",
+        "[profile default]",
+        "[profile a]\n[profile a]",
+        "[profile aa b]",
+        "[profile a]\nversion=1",
+        "[profile a]\nworkers=2\nworkers=3",
+        "[profile unused]\nlanes=5",
+        "log_format=xml",
+        "[profile a]\npayload_bytes=10",
+    ] {
+        assert!(Profiles::parse(Role::Server, source).is_err(), "{source}");
+    }
+    assert!(Profiles::parse(Role::Server, &"#".repeat(8193)).is_err());
+    let profiles = Profiles::parse(Role::Server, "").unwrap();
+    assert!(profiles.resolve("missing", &[]).is_err());
+    for overrides in [
+        &["workers=2", "workers=3"],
+        &["version=1", "lanes=1"],
+        &["lanes=0", "log=info"],
+    ] {
+        assert!(profiles.resolve("default", overrides).is_err());
+    }
+}
+#[test]
+fn offline_commands_export_a_reusable_file_without_overwriting() {
+    let server = env!("CARGO_BIN_EXE_axp-server");
+    let dir = std::env::temp_dir().join(format!("axp-profile-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let src = dir.join("input.cfg");
+    let out = dir.join("out.cfg");
+    fs::write(&src, "sessions=2\n[profile lab]\nworkers=2\n").unwrap();
+    let run = |action: &str| {
+        let mut cmd = Command::new(server);
+        cmd.args(["config", action]);
+        if action == "export" {
+            cmd.arg(&out);
+        }
+        cmd.arg("--config")
+            .arg(&src)
+            .args(["--profile", "lab", "--set", "sessions=6"])
+            .output()
+            .unwrap()
+    };
+    assert!(run("check").status.success());
+    assert_eq!(
+        String::from_utf8(run("list").stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["default", "lab"]
+    );
+    let shown = run("show");
+    assert!(shown.status.success());
+    assert!(run("export").status.success());
+    assert!(!run("export").status.success());
+    let exported = fs::read_to_string(&out).unwrap();
+    assert_eq!(exported.as_bytes(), shown.stdout);
+    assert!(exported.contains("workers=2\n") && exported.contains("sessions=6\n"));
+    let reparsed = Profiles::load(Role::Server, &out)
+        .unwrap()
+        .resolve("default", &[])
+        .unwrap();
+    assert_eq!(reparsed.render(Role::Server).unwrap(), exported);
+    fs::remove_file(src).unwrap();
+    fs::remove_file(out).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn json_runtime_error_does_not_disclose_the_identity_path() {
+    let result = Command::new(env!("CARGO_BIN_EXE_axp-client"))
+        .args(["missing-secret-path", "7443", "--set", "log_format=json"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert!(!result.status.success());
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains(r#""code":"NOT_FOUND""#), "{log}");
+    assert!(!log.contains("missing-secret-path"));
+}

@@ -1,13 +1,9 @@
-use crate::{LANES, LIMIT, Result};
+use crate::{LANES, LIMIT, Result, Role};
 use std::net::Ipv4Addr;
-use std::{
-    collections::HashSet,
-    fs,
-    io::{self, Read},
-    time::Duration,
-};
-
-pub const HELP: &str = "Optional suffix: --config <file>\nOne key=value per line. Server only: sessions=1 (1..10000), workers=1 (1..32), idle_ms=0 (0 disables, max 86400000). Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug).";
+use std::{io, time::Duration};
+mod profiles;
+pub use profiles::Profiles;
+pub const HELP: &str = "Options: [--config <file>] [--profile <name>] [--set key=value]...\nOffline: config check|list|show [options] or config export <new-file> [options]\nOne key=value per line. Server only: sessions=1 (1..10000), workers=1 (1..32), idle_ms=0 (0 disables, max 86400000). Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug), log_format=text (text|json).";
 
 #[derive(Default, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum Level {
@@ -17,7 +13,11 @@ pub(crate) enum Level {
     Debug,
 }
 
+#[derive(Clone)]
 pub struct Config {
+    pub(crate) json: bool,
+    pub(crate) profile: String,
+    pub(crate) role: Option<Role>,
     pub(crate) idle: Option<Duration>,
     pub(crate) report_each: bool,
     pub(crate) sessions: usize,
@@ -31,6 +31,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            json: false,
+            profile: "default".into(),
+            role: None,
             idle: None,
             report_each: true,
             sessions: 1,
@@ -45,79 +48,108 @@ impl Default for Config {
 }
 impl Config {
     pub fn from_args(args: &[String], client: bool) -> Result<Self> {
-        match args {
-            [] => Ok(Self::default()),
-            [flag, path] if flag == "--config" => {
-                let mut text = String::new();
-                fs::File::open(path)?.take(8193).read_to_string(&mut text)?;
-                if text.len() > 8192 {
-                    return Err("configuration exceeds 8192 bytes".into());
-                }
-                Ok(Self::parse(&text, client)?)
-            }
-            _ => Err("expected --config <file>".into()),
-        }
+        let role = if client { Role::Client } else { Role::Server };
+        Ok(Profiles::from_args(role, args)?.1)
     }
+    #[cfg(test)]
     fn parse(text: &str, client: bool) -> io::Result<Self> {
-        let mut config = Self::default();
-        let mut seen = HashSet::new();
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let invalid = || {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid or duplicate setting at line {}", index + 1),
-                )
-            };
-            let (key, value) = line.split_once('=').ok_or_else(invalid)?;
-            let (key, value) = (key.trim(), value.trim());
-            if !seen.insert(key) {
-                return Err(invalid());
-            }
-            let number = |max: usize| {
-                value
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|n| (1..=max).contains(n))
-                    .ok_or_else(invalid)
-            };
-            match key {
-                "idle_ms" if !client => {
-                    config.idle = if value == "0" {
-                        None
-                    } else {
-                        Some(Duration::from_millis(number(86_400_000)? as u64))
-                    }
-                }
-                "sessions" if !client => config.sessions = number(10000)?,
-                "workers" if !client => config.workers = number(32)?,
-                "bind_ip" | "server_ip" if client == (key == "server_ip") => {
-                    let ip = value.parse::<Ipv4Addr>().map_err(|_| invalid())?;
-                    if !ip.is_loopback() && !ip.is_private() {
-                        return Err(invalid());
-                    }
-                    config.address = ip;
-                }
-                "lanes" => config.lanes = number(LANES.into())? as u8,
-                "payload_bytes" if client => config.payload = number(LIMIT)?,
-                "timeout_ms" => config.timeout = Duration::from_millis(number(60000)? as u64),
-                "log" => {
-                    config.level = match value {
-                        "error" => Level::Error,
-                        "info" => Level::Info,
-                        "debug" => Level::Debug,
-                        _ => return Err(invalid()),
-                    }
-                }
-                _ => return Err(invalid()),
-            }
+        let role = if client { Role::Client } else { Role::Server };
+        Profiles::parse(role, text)?.resolve("default", &[])
+    }
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+    pub(crate) fn ensure_role(&self, role: Role) -> io::Result<()> {
+        if self.role.is_some_and(|r| r != role) {
+            return Err(invalid("configuration role mismatch"));
         }
-        Ok(config)
+        Ok(())
+    }
+    fn apply(&mut self, role: Role, key: &str, value: &str, location: &str) -> io::Result<()> {
+        let client = role == Role::Client;
+        let invalid = || invalid(format!("invalid setting at {location}"));
+        let number = |max: usize| {
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=max).contains(n))
+                .ok_or_else(invalid)
+        };
+        match key {
+            "log_format" => {
+                self.json = match value {
+                    "json" => true,
+                    "text" => false,
+                    _ => return Err(invalid()),
+                }
+            }
+            "idle_ms" if !client => {
+                self.idle = if value == "0" {
+                    None
+                } else {
+                    Some(Duration::from_millis(number(86_400_000)? as u64))
+                }
+            }
+            "sessions" if !client => self.sessions = number(10000)?,
+            "workers" if !client => self.workers = number(32)?,
+            "bind_ip" | "server_ip" if client == (key == "server_ip") => {
+                let ip = value.parse::<Ipv4Addr>().map_err(|_| invalid())?;
+                if !ip.is_loopback() && !ip.is_private() {
+                    return Err(invalid());
+                }
+                self.address = ip;
+            }
+            "lanes" => self.lanes = number(LANES.into())? as u8,
+            "payload_bytes" if client => self.payload = number(LIMIT)?,
+            "timeout_ms" => self.timeout = Duration::from_millis(number(60000)? as u64),
+            "log" => {
+                self.level = match value {
+                    "error" => Level::Error,
+                    "info" => Level::Info,
+                    "debug" => Level::Debug,
+                    _ => return Err(invalid()),
+                }
+            }
+            _ => return Err(invalid()),
+        }
+
+        Ok(())
+    }
+    /// Render a standalone, versioned profile with all defaults resolved.
+    pub fn render(&self, role: Role) -> io::Result<String> {
+        self.ensure_role(role)?;
+        let level = match self.level {
+            Level::Error => "error",
+            Level::Info => "info",
+            Level::Debug => "debug",
+        };
+        let format = if self.json { "json" } else { "text" };
+        let mut out = format!(
+            "version=1\nlanes={}\ntimeout_ms={}\nlog={level}\nlog_format={format}\n",
+            self.lanes,
+            self.timeout.as_millis()
+        );
+        match role {
+            Role::Client => out.push_str(&format!(
+                "server_ip={}\npayload_bytes={}\n",
+                self.address, self.payload
+            )),
+            Role::Server => out.push_str(&format!(
+                "bind_ip={}\nsessions={}\nworkers={}\nidle_ms={}\n",
+                self.address,
+                self.sessions,
+                self.workers,
+                self.idle.unwrap_or_default().as_millis()
+            )),
+        }
+        Ok(out)
     }
 }
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

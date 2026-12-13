@@ -33,13 +33,13 @@ jobs:
         run: cargo +stable test --workspace --locked
       - name: Verify reconnects
         run: cargo +stable run --locked --bin axp-lab -- check
-      - name: Check out v0.15.0
+      - name: Check out v0.16.0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 9588f12787df449391bd37b50ca638efc5b4d8d1
+          ref: cc8161fc8f8680a2f86d0f0a8342f0a084a353e5
           path: target/baseline
           persist-credentials: false
-      - name: Build v0.15.0 separately
+      - name: Build v0.16.0 separately
         run: cargo +stable build --locked --manifest-path target/baseline/Cargo.toml --target-dir target/previous
       - name: Test both client and server pairings
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
