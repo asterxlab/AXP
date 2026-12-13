@@ -19,8 +19,6 @@ for ns in "$client" "$server"; do
     ip netns add "$ns"
     spaces+=("$ns")
     ip -n "$ns" link set lo up
-    ip netns exec "$ns" ip tuntap add dev axp0 mode tun
-    ip -n "$ns" link set axp0 mtu 1400 up
 done
 ip -n "$client" link add underlay type veth peer name other
 ip -n "$client" link set other netns "$server"
@@ -28,8 +26,12 @@ ip -n "$client" addr add 10.93.0.1/30 dev underlay
 ip -n "$server" addr add 10.93.0.2/30 dev other
 ip -n "$client" link set underlay up
 ip -n "$server" link set other up
-ip -n "$client" addr add 10.94.0.1/30 dev axp0
-ip -n "$server" addr add 10.94.0.2/30 dev axp0
+ip netns exec "$client" "$bin/axp" tun setup axp0 10.94.0.1/30
+ip netns exec "$server" "$bin/axp" tun setup axp0 10.94.0.2/30
+# Repeating setup must preserve the existing interface and its address.
+if ip netns exec "$client" "$bin/axp" tun setup axp0 10.95.0.1/30; then exit 1; fi
+if ip netns exec "$client" "$bin/axp" tun setup invalid0 10.94.0.1/33; then exit 1; fi
+if ip -n "$client" link show invalid0; then exit 1; fi
 "$bin/axp-client" init-peer "$work/client"
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"

@@ -26,7 +26,7 @@ mod linux {
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     }
 
-    fn attach(name: &str) -> io::Result<File> {
+    fn attach(name: &str, exclusive: bool) -> io::Result<File> {
         if name.is_empty()
             || name.len() >= 16
             || !name
@@ -38,7 +38,8 @@ mod linux {
         // Linux ifreq: IFNAMSIZ bytes, native-endian flags, then union padding.
         let mut request = [0u8; 40];
         request[..name.len()].copy_from_slice(name.as_bytes());
-        request[16..18].copy_from_slice(&0x1001i16.to_ne_bytes()); // IFF_TUN | IFF_NO_PI
+        let flags: u16 = 0x1001 | if exclusive { 0x8000 } else { 0 }; // TUN, NO_PI, optional TUN_EXCL
+        request[16..18].copy_from_slice(&flags.to_ne_bytes());
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -51,11 +52,48 @@ mod linux {
         Ok(file)
     }
 
+    fn setup(interface: &str, cidr: &str) -> Result<()> {
+        let (address, prefix) = cidr.split_once('/').ok_or("expected IPv4/prefix")?;
+        let address: std::net::Ipv4Addr = address.parse()?;
+        let prefix: u8 = prefix.parse()?;
+        if !(1..=32).contains(&prefix) {
+            return Err("expected IPv4 prefix length 1..32".into());
+        }
+        let cidr = format!("{address}/{prefix}");
+        let mtu = ip::MTU.to_string();
+        // The last descriptor closing deletes this new interface until persistence is enabled.
+        let device = attach(interface, true)?;
+        for args in [
+            vec!["address", "add", &cidr, "dev", interface],
+            vec!["link", "set", "dev", interface, "mtu", &mtu, "up"],
+        ] {
+            if !std::process::Command::new("ip")
+                .args(args)
+                .status()?
+                .success()
+            {
+                return Err("ip failed to configure the TUN interface".into());
+            }
+        }
+        // TUNSETPERSIST uses a scalar argument.
+        if unsafe { ioctl(device.as_raw_fd(), 0x400454cb, 1i32) } < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args == ["--help"] {
-            println!("axp-tun client|server IDENTITY_DIR IP:PORT TUN");
+            println!(
+                "axp-tun setup TUN IPv4/PREFIX\naxp-tun client|server IDENTITY_DIR IP:PORT TUN"
+            );
             return Ok(());
+        }
+        if let [command, interface, cidr] = args.as_slice()
+            && command == "setup"
+        {
+            return setup(interface, cidr);
         }
         let [role, dir, address, interface] = args.as_slice() else {
             return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
@@ -65,7 +103,7 @@ mod linux {
             "server" => {
                 let mut cfg = tls::server(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
-                let mut tunnel = attach(interface)?;
+                let mut tunnel = attach(interface, false)?;
                 let listener = TcpListener::bind(address)?;
                 println!("READY {}", listener.local_addr()?);
                 loop {
@@ -79,7 +117,7 @@ mod linux {
             "client" => {
                 let mut cfg = tls::client(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
-                let mut tunnel = attach(interface)?;
+                let mut tunnel = attach(interface, false)?;
                 loop {
                     let conn = Connection::Client(ClientConnection::new(
                         cfg.clone(),
