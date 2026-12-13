@@ -1,13 +1,19 @@
+use axp_lab::config::{Config, HELP};
 use axp_lab::{Result, peer, tls};
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, dir] if cmd == "init" => tls::initialize(dir.as_ref()),
-        [cmd, dir, port] if cmd == "serve" => peer::serve(dir.as_ref(), port.parse()?),
+        [cmd, dir, port, options @ ..] if cmd == "serve" => peer::serve_with(
+            dir.as_ref(),
+            port.parse()?,
+            &Config::from_args(options, false)?,
+        ),
         _ => {
             println!(
                 "axp-server init <new-private-directory>\naxp-server serve <directory> <port> (0 = automatic, one localhost session)"
             );
+            println!("{HELP}");
             if args == ["--help"] {
                 Ok(())
             } else {

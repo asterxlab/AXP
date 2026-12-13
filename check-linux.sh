@@ -9,11 +9,13 @@ rmdir "$keys"
 ./axp-server init "$keys"
 cleanup() {
     if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; fi
-    rm -f "$keys/server.key" "$keys/server.cert" "$keys/client.key" "$keys/client.cert" "$keys/status"
+    if [ -f "$keys/server.log" ]; then cat "$keys/server.log" >&2; fi
+    rm -f "$keys/server.log" "$keys/server.key" "$keys/server.cert" "$keys/client.key" "$keys/client.cert" "$keys/status" "$keys/session.cfg"
     rmdir "$keys"
 }
 trap cleanup EXIT
-./axp-server serve "$keys" 0 > "$keys/status" &
+echo "log=info" > "$keys/session.cfg"
+./axp-server serve "$keys" 0 --config "$keys/session.cfg" > "$keys/status" 2>"$keys/server.log" &
 pid=$!
 attempt=0
 until grep -q '^READY 127\.0\.0\.1:' "$keys/status"; do
@@ -22,7 +24,7 @@ until grep -q '^READY 127\.0\.0\.1:' "$keys/status"; do
     sleep 1
 done
 port=$(cut -d: -f2 "$keys/status")
-./axp-client "$keys" "$port"
+./axp-client "$keys" "$port" --config "$keys/session.cfg"
 wait "$pid"
 pid=
 cat "$keys/status"

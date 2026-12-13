@@ -18,8 +18,11 @@ fn trust(cert: CertificateDer<'static>) -> Result<RootCertStore> {
     Ok(roots)
 }
 pub fn configure(socket: &TcpStream) -> io::Result<()> {
+    configure_timeout(socket, Duration::from_secs(5))
+}
+pub(crate) fn configure_timeout(socket: &TcpStream, timeout: Duration) -> io::Result<()> {
     socket.set_nodelay(true)?;
-    let limit = Some(Duration::from_secs(5));
+    let limit = Some(timeout);
     socket.set_read_timeout(limit)?;
     socket.set_write_timeout(limit)
 }

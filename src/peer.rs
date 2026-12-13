@@ -7,20 +7,24 @@ use std::{
 };
 
 const BATCHES: u32 = 8;
-const SIZE: usize = 1200;
+use crate::{config::Config, stats::Stats};
 pub const PROBES: u32 = BATCHES * LANES as u32;
 
 pub fn serve(dir: &Path, port: u16) -> Result<()> {
+    serve_with(dir, port, &Config::default())
+}
+pub fn serve_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     let config = tls::server(dir)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
     let (socket, _) = listener.accept()?;
-    tls::configure(&socket)?;
+    tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(ServerConnection::new(config)?, socket);
+    let mut stats = Stats::start(opts, "server");
     let mut endpoint = Endpoint::new(Role::Server);
     let offer = endpoint.receive(&mut wire, OFFER, 0, 0)?;
-    let lanes = offer[0].min(LANES);
+    let lanes = offer[0].min(opts.lanes);
     endpoint.send(&mut wire, ACCEPT, 0, 0, &[lanes])?;
     for batch in 0..BATCHES {
         let mut probes = Vec::with_capacity(lanes.into());
@@ -30,34 +34,46 @@ pub fn serve(dir: &Path, port: u16) -> Result<()> {
         }
         for (lane, data) in probes.into_iter().rev() {
             endpoint.send(&mut wire, ACK, lane, batch, &data)?;
+            stats.ack(data.len());
         }
     }
     endpoint.receive(&mut wire, FIN, 0, 0)?;
     endpoint.send(&mut wire, CLOSED, 0, 0, &[])?;
     wire.conn.send_close_notify();
     wire.flush()?;
+    stats.finish(lanes);
     println!("CLOSED {} probes", BATCHES * u32::from(lanes));
     Ok(())
 }
 
 pub fn connect(dir: &Path, port: u16) -> Result<()> {
+    connect_with(dir, port, &Config::default())
+}
+pub fn connect_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
+    if port == 0 {
+        return Err("client port must be positive".into());
+    }
     let conn = ClientConnection::new(tls::client(dir)?, "localhost".try_into()?)?;
     let socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-    tls::configure(&socket)?;
+    tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(conn, socket);
+    let mut stats = Stats::start(opts, "client");
     let mut endpoint = Endpoint::new(Role::Client);
-    endpoint.send(&mut wire, OFFER, 0, 0, &[LANES])?;
+    endpoint.send(&mut wire, OFFER, 0, 0, &[opts.lanes])?;
+    let payload = vec![0x5a; opts.payload];
     let lanes = endpoint.receive(&mut wire, ACCEPT, 0, 0)?[0];
     for batch in 0..BATCHES {
         for lane in 1..=lanes {
-            endpoint.send(&mut wire, PROBE, lane, batch, &[0x5a; SIZE])?;
+            endpoint.send(&mut wire, PROBE, lane, batch, &payload)?;
         }
         for lane in (1..=lanes).rev() {
-            endpoint.receive(&mut wire, ACK, lane, batch)?;
+            let reply = endpoint.receive(&mut wire, ACK, lane, batch)?;
+            stats.ack(reply.len());
         }
     }
     endpoint.send(&mut wire, FIN, 0, 0, &[])?;
     endpoint.receive(&mut wire, CLOSED, 0, 0)?;
+    stats.finish(lanes);
     println!("OK {} acknowledged probes", BATCHES * u32::from(lanes));
     Ok(())
 }

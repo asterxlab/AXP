@@ -23,7 +23,14 @@ impl Keys {
 }
 impl Drop for Keys {
     fn drop(&mut self) {
-        for name in ["server.cert", "client.cert", "server.key", "client.key"] {
+        for name in [
+            "server.cert",
+            "client.cert",
+            "server.key",
+            "client.key",
+            "server.cfg",
+            "client.cfg",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -45,11 +52,22 @@ fn init_never_replaces_keys() {
     );
     assert_eq!(fs::read(key).unwrap(), before);
 }
-fn exchange(server: &Keys, client: &Keys, expected: bool) {
+fn exchange(server: &Keys, client: &Keys, expected: bool, custom: bool) {
+    let mut server_args = vec![];
+    let mut client_args = vec![];
+    if custom {
+        let a = server.0.join("server.cfg");
+        let b = client.0.join("client.cfg");
+        fs::write(&a, "lanes=2\nlog=info").unwrap();
+        fs::write(&b, "payload_bytes=256\nlog=debug").unwrap();
+        server_args.extend([PathBuf::from("--config"), a]);
+        client_args.extend([PathBuf::from("--config"), b]);
+    }
     let mut child = Command::new(SERVER)
         .arg("serve")
         .arg(&server.0)
         .arg("0")
+        .args(server_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -62,6 +80,7 @@ fn exchange(server: &Keys, client: &Keys, expected: bool) {
     let result = Command::new(CLIENT)
         .arg(&client.0)
         .arg(port)
+        .args(client_args)
         .output()
         .unwrap();
     if !result.status.success() {
@@ -70,6 +89,22 @@ fn exchange(server: &Keys, client: &Keys, expected: bool) {
     let served = child.wait_with_output().unwrap();
     assert_eq!(result.status.success(), expected, "{result:?}");
     assert_eq!(served.status.success(), expected, "{served:?}");
+    if custom {
+        for output in [&result, &served] {
+            let log = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                log.contains("lanes=2 probes=16 payload_bytes=4096 elapsed_us="),
+                "{log}"
+            );
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr)
+                .matches("event=ack")
+                .count(),
+            16
+        );
+        return;
+    }
     if expected {
         assert_eq!(
             String::from_utf8(result.stdout).unwrap().trim(),
@@ -85,9 +120,15 @@ fn exchange(server: &Keys, client: &Keys, expected: bool) {
 #[test]
 fn separate_processes_use_mutual_tls() {
     let keys = Keys::new("valid");
-    exchange(&keys, &keys, true);
+    exchange(&keys, &keys, true, false);
 }
 #[test]
 fn reject_unrelated_server() {
-    exchange(&Keys::new("unknown"), &Keys::new("other"), false);
+    exchange(&Keys::new("unknown"), &Keys::new("other"), false, false);
+}
+
+#[test]
+fn negotiated_session_reports_matching_totals() {
+    let keys = Keys::new("configured");
+    exchange(&keys, &keys, true, true);
 }
