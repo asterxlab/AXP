@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 uname -srmo
 sha256sum -c SHA256SUMS
 ./axp-lab --version
+./axp-lab --protocol
 keys=$(mktemp -d)
 rmdir "$keys"
 ./axp-server init "$keys"

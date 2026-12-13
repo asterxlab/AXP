@@ -1,6 +1,10 @@
 //! AXP/0.2 benchmark frames. Only synthetic echo traffic is supported.
 mod endpoint;
+mod error;
 mod frame;
+pub use error::ProtocolError;
+pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HEADER_LEN: usize = 11;
 mod session;
 pub use endpoint::{Endpoint, Role};
 pub use frame::{receive, send};
@@ -80,3 +84,6 @@ mod tests {
         assert!(s.observe(OFFER, 0, 0, &[2]).is_err());
     }
 }
+
+#[cfg(test)]
+mod compatibility;

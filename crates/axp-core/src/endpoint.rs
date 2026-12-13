@@ -1,5 +1,5 @@
-use crate::{ACCEPT, ACK, CLOSED, FIN, OFFER, PROBE, Session, frame};
-use std::io::{self, ErrorKind, Read, Write};
+use crate::{ACCEPT, ACK, CLOSED, FIN, OFFER, PROBE, ProtocolError, Session, frame};
+use std::io::{self, Read, Write};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Role {
@@ -23,18 +23,18 @@ impl Endpoint {
     }
     fn begin(&mut self, kind: u8, outbound: bool) -> io::Result<()> {
         if self.failed {
-            return Err(io::Error::new(ErrorKind::BrokenPipe, "AXP endpoint failed"));
+            return Err(ProtocolError::Failed.into());
         }
         self.failed = true;
+        if !matches!(kind, OFFER..=CLOSED) {
+            return Err(ProtocolError::Kind.into());
+        }
         let client_origin = (self.role == Role::Client) == outbound;
         if !matches!(
             (client_origin, kind),
             (true, OFFER | PROBE | FIN) | (false, ACCEPT | ACK | CLOSED)
         ) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "unexpected AXP direction",
-            ));
+            return Err(ProtocolError::Direction.into());
         }
         Ok(())
     }
@@ -89,7 +89,7 @@ mod tests {
                 .receive(&mut io::empty(), ACCEPT, 0, 0)
                 .unwrap_err()
                 .kind(),
-            ErrorKind::BrokenPipe
+            io::ErrorKind::BrokenPipe
         );
     }
     #[test]

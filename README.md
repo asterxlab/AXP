@@ -2,13 +2,13 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.12.0](https://github.com/creyt2012/AXP/tree/v0.12.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.13.0](https://github.com/creyt2012/AXP/tree/v0.13.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
 The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
 
-[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Resources](#process-resource-monitoring) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
+[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Wire format](#axp02-wire-format) · [Resources](#process-resource-monitoring) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
 ## Quick start
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.12.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.13.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -198,7 +198,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.12.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.13.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -209,6 +209,58 @@ Client                                     Server
   |------------ FIN ------------------------->|
   |<----------- CLOSED -----------------------|
 ```
+
+### AXP/0.2 wire format
+
+Run `cargo run --locked --release --bin axp-lab -- --protocol` to inspect the compiled limits. Lab 0.13.0 ships Core 0.6.0. The wire version remains 2. Each frame carries the version, and the receiver rejects mismatches without trying an older version. OFFER and ACCEPT negotiate lane counts only.
+
+Frame boundaries are independent of TCP reads and TLS records. Read exactly 11 header bytes, validate the header, then read exactly the declared payload. All multibyte integers are unsigned and big-endian.
+
+| Byte offset | Bytes | Field | Value |
+| --- | ---: | --- | --- |
+| 0 | 2 | Signature | ASCII `AX` (hex `41 58`) |
+| 2 | 1 | Wire version | `02` |
+| 3 | 1 | Frame type | 1–6 as defined below |
+| 4 | 1 | Lane | 0 for control, 1 through the negotiated limit for data |
+| 5 | 4 | Sequence | 0 for control, per-lane counter for data |
+| 9 | 2 | Payload length | 0–16384 bytes, excluding the header |
+| 11 | variable | Payload | Type-specific bytes |
+
+| Type | Name | Sender | Payload and ordering |
+| ---: | --- | --- | --- |
+| 1 | OFFER | Client | First frame. One byte proposing 1–4 lanes. |
+| 2 | ACCEPT | Server | One byte selecting at least one lane and at most the offered count. |
+| 3 | PROBE | Client | Synthetic bytes, each `5A` hex. The standalone client sends 1–16384 bytes. Core also accepts an empty probe. |
+| 4 | ACK | Server | Echo the outstanding probe on the same lane with the same sequence and payload. |
+| 5 | FIN | Client | Empty. All probes must have been acknowledged. |
+| 6 | CLOSED | Server | Empty. Final response to FIN. |
+
+Each lane starts at sequence zero. An ACK advances only that lane by one. A second probe on a busy lane is invalid. Sequence `0xffffffff` is reserved to prevent wraparound. A new connection starts a fresh dialogue. Reverse ACK order and eight batches describe the standalone peer workload, not a requirement of the Core state machine.
+
+For example, `41 58 02 01 00 00 00 00 00 00 01 04` offers four lanes. [Byte-level tests](crates/axp-core/src/compatibility.rs) cover all six types, byte order and malformed headers.
+
+### Local protocol errors
+
+AXP/0.2 has no error frame. Discard an endpoint after a failed exchange. In Rust, use `ProtocolError::from_io(&error)` and `.code()` to classify [Core diagnostics](crates/axp-core/src/error.rs). Transport errors, including a truncated read, retain their original I/O errors.
+
+| Code | Meaning |
+| --- | --- |
+| AXP001 | Invalid signature |
+| AXP002 | Unsupported wire version |
+| AXP003 | Unknown or unexpected frame type |
+| AXP004 | Payload exceeds the size limit |
+| AXP005 | Unexpected or unnegotiated lane |
+| AXP006 | Unexpected or exhausted sequence |
+| AXP007 | Frame direction conflicts with the endpoint role |
+| AXP008 | Invalid state transition, including invalid lane negotiation |
+| AXP009 | Invalid synthetic payload or mismatched ACK length |
+| AXP010 | Reuse of an endpoint after failure |
+
+### Compatibility checks
+
+On Windows x86_64 and Linux x86_64, a v0.12.0 client completed a default loopback session with a v0.13.0 server and vice versa. Each of the four runs acknowledged 32 probes. These checks cover the local mutual TLS workload only.
+
+### Source map
 
 | Component | Implementation |
 | --- | --- |
@@ -224,6 +276,6 @@ Client                                     Server
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.12.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.13.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

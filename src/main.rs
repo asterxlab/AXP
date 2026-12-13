@@ -191,6 +191,17 @@ fn check() -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("all");
+    if mode == "--protocol" && args.len() == 1 {
+        println!(
+            "AXP/0.{} core={} header_bytes={} max_payload={} max_lanes={}",
+            axp_lab::WIRE_VERSION,
+            axp_lab::CORE_VERSION,
+            axp_lab::HEADER_LEN,
+            LIMIT,
+            LANES
+        );
+        return Ok(());
+    }
     if mode == "soak" {
         return axp_lab::soak::run(&args[1..]);
     }
@@ -201,7 +212,7 @@ fn main() -> Result<()> {
         )
     {
         return Err(
-            "use axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--version]".into(),
+            "use axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]".into(),
         );
     }
     if mode == "--version" {
@@ -218,7 +229,7 @@ fn main() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--version]\nLocal TLS echo experiments only. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
+            "axp-lab [check|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]\nLocal TLS echo experiments only. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
         );
         return Ok(());
     }
