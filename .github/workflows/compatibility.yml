@@ -48,6 +48,10 @@ jobs:
       - name: Test native service lifecycle
         timeout-minutes: 3
         run: python .github/service.py
+      - name: Verify AXP-IP with ping and HTTP through two TUN interfaces
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: sudo bash .github/tun.sh
       - name: Exercise three Linux servers on isolated private links
         if: runner.os == 'Linux'
         timeout-minutes: 3

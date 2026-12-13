@@ -1,0 +1,133 @@
+#[cfg(target_os = "linux")]
+fn main() -> axp_lab::Result<()> {
+    linux::run()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("axp-tun requires Linux TUN");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use axp_core::ip;
+    use axp_lab::{Result, tls};
+    use rustls::{ClientConnection, Connection, ServerConnection, StreamOwned};
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+    }
+
+    fn attach(name: &str) -> io::Result<File> {
+        if name.is_empty()
+            || name.len() >= 16
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err(io::Error::other("invalid TUN name"));
+        }
+        // Linux ifreq: IFNAMSIZ bytes, native-endian flags, then union padding.
+        let mut request = [0u8; 40];
+        request[..name.len()].copy_from_slice(name.as_bytes());
+        request[16..18].copy_from_slice(&0x1001i16.to_ne_bytes()); // IFF_TUN | IFF_NO_PI
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(0x800)
+            .open("/dev/net/tun")?;
+        // TUNSETIFF reads and writes the supplied ifreq during this call.
+        if unsafe { ioctl(file.as_raw_fd(), 0x400454ca, request.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(file)
+    }
+
+    pub fn run() -> Result<()> {
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        let [role, dir, address, interface] = args.as_slice() else {
+            return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
+        };
+        let address: SocketAddr = address.parse()?;
+        let (mut conn, mut socket) = match role.as_str() {
+            "server" => {
+                let mut cfg = tls::server(dir.as_ref())?;
+                Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+                let listener = TcpListener::bind(address)?;
+                println!("READY {}", listener.local_addr()?);
+                (
+                    Connection::Server(ServerConnection::new(cfg)?),
+                    listener.accept()?.0,
+                )
+            }
+            "client" => {
+                let mut cfg = tls::client(dir.as_ref())?;
+                Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+                (
+                    Connection::Client(ClientConnection::new(cfg, "axp.test".try_into()?)?),
+                    TcpStream::connect_timeout(&address, Duration::from_secs(5))?,
+                )
+            }
+            _ => return Err("expected client or server".into()),
+        };
+        tls::configure(&socket)?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut socket)?;
+        }
+        if conn.alpn_protocol() != Some(ip::ALPN) {
+            return Err("AXP-IP protocol negotiation failed".into());
+        }
+        let tunnel = attach(interface)?;
+        match conn {
+            Connection::Client(c) => pump(tunnel, StreamOwned::new(c, socket), role),
+            Connection::Server(c) => pump(tunnel, StreamOwned::new(c, socket), role),
+        }
+    }
+
+    fn pump(mut tunnel: File, mut stream: impl Read + Write, role: &str) -> Result<()> {
+        let mut buffer = [0u8; 65536];
+        loop {
+            let inbound = if role == "server" {
+                ip::receive(&mut stream)?
+            } else {
+                Vec::new()
+            };
+            deliver(&mut tunnel, &inbound)?;
+            let size = match tunnel.read(&mut buffer) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(e) => return Err(e.into()),
+            };
+            // An IPv4-only link may also receive locally generated IPv6 traffic.
+            let packet = &buffer[..size];
+            let outbound = if packet.first().is_some_and(|b| b >> 4 != 4) {
+                &[]
+            } else {
+                packet
+            };
+            ip::send(&mut stream, outbound)?;
+            if role == "client" {
+                let reply = ip::receive(&mut stream)?;
+                deliver(&mut tunnel, &reply)?;
+                if outbound.is_empty() && reply.is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    fn deliver(tunnel: &mut File, packet: &[u8]) -> io::Result<()> {
+        if !packet.is_empty() && tunnel.write(packet)? != packet.len() {
+            return Err(io::Error::other("short TUN packet write"));
+        }
+        Ok(())
+    }
+}

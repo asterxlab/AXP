@@ -6,7 +6,7 @@
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
-The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
+The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). The separate [experimental Linux tunnel](axp-core/README.md#experimental-linux-ipv4-tunnel) carries IPv4 packets over mutually authenticated TLS.
 
 [Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Wire format](#axp02-wire-format) · [Resources](#process-resource-monitoring) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 

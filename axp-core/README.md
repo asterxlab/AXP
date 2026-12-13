@@ -21,3 +21,16 @@ cargo run --locked --bin axp-lab -- check
 ```
 
 The current payload is a synthetic probe. See the [workspace README](../README.md) for the wire format, certificate setup, separate client and server commands, and Linux and Windows service usage.
+
+## Experimental Linux IPv4 tunnel
+
+Build with `cargo build --release --locked --bins`. The axp-tun executable forwards IPv4 packets between a pair of Linux TUN devices over mutual TLS 1.3. Each endpoint uses the existing AXP identity directory and trusts its peer certificate. The TLS application protocol is axp-ip/0.1. Each message has a two-byte big-endian length followed by one IPv4 packet, up to 1400 bytes. Zero length polls for a packet. The client initiates each exchange. This early mode supports one peer per process and requires a restart after disconnect.
+
+Provision axp0 at each end with ip tuntap, assign tunnel addresses on the same subnet, and set the MTU to 1400. Keep the TCP peer reachable over the underlying network. Example after exchanging public certificates and creating the interfaces:
+
+```sh
+axp-tun server server-identity 10.93.0.2:9380 axp0
+axp-tun client client-identity 10.93.0.2:9380 axp0
+```
+
+From the workspace root, run `sudo bash .github/tun.sh` after a release build for a self-contained example. The integration test creates namespaces, identities and interfaces, checks ICMP and HTTP, and checks that stopping the tunnel breaks the overlay while keeping the underlay reachable. The AXP/0.2 probe client and server continue to use their original wire format.
