@@ -19,6 +19,7 @@ pub(crate) enum Level {
 
 pub struct Config {
     pub(crate) idle: Option<Duration>,
+    pub(crate) report_each: bool,
     pub(crate) sessions: usize,
     pub(crate) workers: usize,
     pub(crate) address: Ipv4Addr,
@@ -31,6 +32,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             idle: None,
+            report_each: true,
             sessions: 1,
             workers: 1,
             address: Ipv4Addr::LOCALHOST,

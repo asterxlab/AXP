@@ -43,6 +43,7 @@ cat "$keys/status"
 cleanup
 trap - EXIT
 ./axp-lab check
+./axp-lab soak 5 2
 results=$(./axp-lab all)
 printf '%s\n' "$results"
 printf '%s\n' "$results" | awk -F, '

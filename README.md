@@ -2,13 +2,13 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.10.0](https://github.com/creyt2012/AXP/tree/v0.10.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.11.0](https://github.com/creyt2012/AXP/tree/v0.11.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
 The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
 
-[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
+[Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
 ## Quick start
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.10.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.11.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -138,6 +138,26 @@ log=info
 
 With the default server, eight batches of two probes produce **16 acknowledgements and 4,096 payload bytes**. The totals exclude protocol headers and TLS overhead. Logs go to stderr.
 
+## Soak testing
+
+To exercise the server for two minutes with eight concurrent clients, run the following command from the repository root.
+
+```sh
+cargo run --release --locked --bin axp-lab -- soak 120 8
+```
+
+The arguments are duration in seconds (1–86400) and number of client workers (1–16). The runner creates temporary TLS identities and binds an internal server to a random loopback port. No separate server, config file or stored keys are required.
+
+Each worker opens a fresh TCP connection, negotiates TLS, exchanges 32 synthetic probes of 1,200 bytes each, and closes the session. Workers wait at least 250 ms between session starts and never overlap their own sessions. Slower connections reduce the launch rate. At the deadline, workers stop starting sessions and finish outstanding work.
+
+Read the output as follows.
+
+- `PROGRESS` reports cumulative results about every ten seconds as sessions finish.
+- `SUMMARY` reports server totals, including peak concurrent sessions.
+- `SOAK_RESULT` reports client totals. Compare completed sessions, probe counts and payload bytes with the server. Each successful session adds 38,400 payload bytes, excluding headers and TLS overhead. The `mean_us` and `max_us` fields measure successful whole sessions, including connection setup, in microseconds.
+
+The runner returns a nonzero exit code on session failure, an unexpected probe or byte count, a server error, or zero completed sessions. It retains running totals and a bounded queue instead of recording every probe. Use `baseline` and `resilience` for per-probe latency percentiles.
+
 ## Benchmarks
 
 ```sh
@@ -154,7 +174,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.10.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.11.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -173,11 +193,12 @@ Client                                     Server
 | Standalone client and server | [CLI entry points](src/bin/) · [peer exchange](src/peer.rs) |
 | Test identities and mutual authentication | [TLS](src/tls.rs) |
 | Settings and measurements | [configuration](src/config.rs) · [statistics](src/stats.rs) |
+| Repeated local TLS sessions | [Soak runner](src/soak.rs) |
 | Fault simulation and benchmarks | [Lab runner](src/main.rs) |
 | Cross-process tests | [peer tests](tests/peers.rs) |
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.10.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.11.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

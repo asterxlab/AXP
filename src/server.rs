@@ -34,7 +34,9 @@ impl Totals {
                 self.completed += 1;
                 self.probes += u64::from(probes);
                 self.bytes += bytes as u64;
-                println!("CLOSED {probes} probes");
+                if opts.report_each {
+                    println!("CLOSED {probes} probes");
+                }
             }
             Err(error) => {
                 self.failed += 1;

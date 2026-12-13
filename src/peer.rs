@@ -70,7 +70,17 @@ pub fn connect_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     } else {
         "axp.test"
     };
-    let conn = ClientConnection::new(tls::client(dir)?, name.try_into()?)?;
+    let (probes, _) = exchange(port, opts, tls::client(dir)?, name)?;
+    println!("OK {probes} acknowledged probes");
+    Ok(())
+}
+pub(crate) fn exchange(
+    port: u16,
+    opts: &Config,
+    config: std::sync::Arc<rustls::ClientConfig>,
+    name: &'static str,
+) -> Result<(u32, usize)> {
+    let conn = ClientConnection::new(config, name.try_into()?)?;
     let socket = TcpStream::connect_timeout(&(opts.address, port).into(), opts.timeout)?;
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(conn, socket);
@@ -90,7 +100,5 @@ pub fn connect_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     }
     endpoint.send(&mut wire, FIN, 0, 0, &[])?;
     endpoint.receive(&mut wire, CLOSED, 0, 0)?;
-    stats.finish(lanes);
-    println!("OK {} acknowledged probes", BATCHES * u32::from(lanes));
-    Ok(())
+    Ok(stats.finish(lanes))
 }

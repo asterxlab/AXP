@@ -191,13 +191,18 @@ fn check() -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("all");
+    if mode == "soak" {
+        return axp_lab::soak::run(&args[1..]);
+    }
     if args.len() > 1
         || !matches!(
             mode,
             "all" | "baseline" | "resilience" | "check" | "--help" | "--version"
         )
     {
-        return Err("use axp-lab [check|all|baseline|resilience|--version]".into());
+        return Err(
+            "use axp-lab [check|all|baseline|resilience|soak <seconds> <clients>|--version]".into(),
+        );
     }
     if mode == "--version" {
         println!(
@@ -213,7 +218,7 @@ fn main() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "axp-lab [check|all|baseline|resilience|--version]\nLocal TLS echo experiments only. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
+            "axp-lab [check|all|baseline|resilience|soak <seconds> <clients>|--version]\nLocal TLS echo experiments only. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
         );
         return Ok(());
     }
