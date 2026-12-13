@@ -6,17 +6,48 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+static RELOAD: AtomicBool = AtomicBool::new(false);
+extern "C" fn on_reload(_: i32) {
+    RELOAD.store(true, Ordering::Relaxed);
+}
+unsafe extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+}
+
+type Registry = HashMap<Vec<u8>, Arc<Peer>>;
+struct Generation {
+    peers: Arc<Registry>,
+    config: Option<Arc<rustls::ServerConfig>>,
+}
+
+#[derive(Default)]
+struct Access {
+    revoked: bool,
+    socket: Option<TcpStream>,
+}
+
+struct SessionGuard<'a>(&'a Mutex<Access>);
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().socket.take();
+    }
+}
 
 struct Peer {
     address: Ipv4Addr,
-    tunnel: Mutex<File>,
+    interface: String,
+    tunnel: Arc<Mutex<File>>,
+    access: Mutex<Access>,
 }
 
 fn exchange(
     socket: TcpStream,
     config: Arc<rustls::ServerConfig>,
-    peers: &HashMap<Vec<u8>, Peer>,
+    peers: Arc<Registry>,
 ) -> Result<()> {
     tls::configure(&socket)?;
     let mut tls = StreamOwned::new(ServerConnection::new(config)?, socket);
@@ -33,11 +64,21 @@ fn exchange(
         .ok_or("missing peer certificate")?;
     let peer = peers
         .get(cert.as_ref())
+        .cloned()
         .ok_or("unregistered peer certificate")?;
+    drop(peers);
     let mut tunnel = peer
         .tunnel
         .try_lock()
         .map_err(|_| "peer already connected")?;
+    {
+        let mut access = peer.access.lock().unwrap();
+        if access.revoked {
+            return Err("peer revoked".into());
+        }
+        access.socket = Some(tls.sock.try_clone()?);
+    }
+    let _session = SessionGuard(&peer.access);
     let mut buffer = [0; 65536];
     loop {
         let inbound = ip::receive(&mut tls)?;
@@ -60,7 +101,7 @@ fn exchange(
     }
 }
 
-pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
+fn load(dir: &Path, manifest: &Path, previous: &Registry) -> Result<Generation> {
     let mut peers = HashMap::new();
     let mut addresses = HashSet::new();
     let mut interfaces = HashSet::new();
@@ -81,38 +122,89 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
         {
             return Err("duplicate client address, interface or certificate".into());
         }
-        let device = super::linux::attach(interface, false)?;
-        peers.insert(
-            cert,
-            Peer {
+        let peer = if let Some(peer) = previous
+            .get(&cert)
+            .filter(|p| p.address == ip && p.interface == *interface)
+        {
+            peer.clone()
+        } else {
+            let tunnel = match previous.values().find(|p| p.interface == *interface) {
+                Some(p) => p.tunnel.clone(),
+                None => Arc::new(Mutex::new(super::linux::attach(interface, false)?)),
+            };
+            Arc::new(Peer {
                 address: ip,
-                tunnel: Mutex::new(device),
-            },
-        );
+                interface: interface.to_string(),
+                tunnel,
+                access: Mutex::default(),
+            })
+        };
+        peers.insert(cert, peer);
     }
-    if peers.is_empty() {
-        return Err("empty peer list".into());
+    let config = if peers.is_empty() {
+        None
+    } else {
+        let mut config = tls::server_for_peers(dir, peers.keys().cloned())?;
+        Arc::make_mut(&mut config).alpn_protocols = vec![ip::ALPN.to_vec()];
+        Some(config)
+    };
+    Ok(Generation {
+        peers: Arc::new(peers),
+        config,
+    })
+}
+
+pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
+    let mut current = load(dir, manifest, &Registry::new())?;
+    // Linux SIGHUP. The handler only sets an atomic flag.
+    if unsafe { signal(1, on_reload) } == usize::MAX {
+        return Err(io::Error::last_os_error().into());
     }
-    let mut config = tls::server_for_peers(dir, peers.keys().cloned())?;
-    Arc::make_mut(&mut config).alpn_protocols = vec![ip::ALPN.to_vec()];
-    let peers = Arc::new(peers);
     let listener = TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
     println!("READY {}", listener.local_addr()?);
-    let limit = peers.len() + 8;
     let mut sessions = Vec::<std::thread::JoinHandle<()>>::new();
-    for socket in listener.incoming() {
-        let socket = socket?;
+    loop {
+        if RELOAD.swap(false, Ordering::Relaxed) {
+            match load(dir, manifest, &current.peers) {
+                Ok(next) => {
+                    for (cert, peer) in current.peers.iter() {
+                        if next.peers.get(cert).is_some_and(|p| Arc::ptr_eq(p, peer)) {
+                            continue;
+                        }
+                        let mut access = peer.access.lock().unwrap();
+                        access.revoked = true;
+                        if let Some(socket) = &access.socket {
+                            let _ = socket.shutdown(std::net::Shutdown::Both);
+                        }
+                    }
+                    current = next;
+                    eprintln!("AXP-IP reloaded {} peers", current.peers.len());
+                }
+                Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
+            }
+        }
+        let socket = match listener.accept() {
+            Ok((socket, _)) => socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
         sessions.retain(|t| !t.is_finished());
-        if sessions.len() >= limit {
+        if sessions.len() >= current.peers.len() + 8 {
             continue;
         }
-        let config = config.clone();
-        let peers = peers.clone();
+        let Some(config) = current.config.clone() else {
+            continue;
+        };
+        let peers = current.peers.clone();
         sessions.push(std::thread::Builder::new().spawn(move || {
-            if let Err(error) = exchange(socket, config, &peers) {
+            if let Err(error) = exchange(socket, config, peers) {
                 eprintln!("AXP-IP session ended: {error}");
             }
         })?);
     }
-    Ok(())
 }

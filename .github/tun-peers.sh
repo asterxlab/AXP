@@ -17,7 +17,7 @@ spaces+=("$server")
 ip -n "$server" link set lo up
 ip -n "$server" addr add 10.97.0.1/32 dev lo
 "$bin/axp-server" init-peer "$work/server"
-for i in 1 2; do
+for i in 1 2 3; do
     ns=ax$i-${work##*.}
     ip netns add "$ns"
     spaces+=("$ns")
@@ -35,8 +35,14 @@ for i in 1 2; do
     cp "$work/server/server.cert" "$work/client$i/"
     echo "10.99.$i.1 tun$i client$i/client.cert" >>"$work/peers"
 done
-ip netns exec "$server" "$bin/axp" tun serve-peers "$work/server" 10.97.0.1:9380 "$work/peers" >"$work/server.log" 2>&1 &
-pids+=($!)
+cp "$work/peers" "$work/all"
+head -n 2 "$work/all" >"$work/peers"
+start_server() {
+    ip netns exec "$server" "$bin/axp" tun serve-peers "$work/server" 10.97.0.1:9380 "$work/peers" >"$work/server.log" 2>&1 &
+    server_pid=$!
+    pids+=("$server_pid")
+}
+start_server
 mkdir "$work/www"
 head -c 262144 /dev/urandom >"$work/www/sample"
 ip netns exec "$server" python3 -m http.server 8080 --directory "$work/www" >"$work/http.log" 2>&1 &
@@ -70,3 +76,39 @@ cmp "$work/body2" "$work/www/sample"
 ip -n "${spaces[1]}" addr add 10.99.2.1/32 dev lo
 if ip netns exec "${spaces[1]}" ping -I 10.99.2.1 -c 1 -W 1 10.99.1.2; then exit 1; fi
 grep -q 'source address does not match authenticated peer' "$work/server.log"
+
+ip -n "${spaces[1]}" addr del 10.99.2.1/32 dev lo
+ping_peer() { ip netns exec "${spaces[$1]}" ping -c 2 -w 5 "10.99.$1.2"; }
+reload() {
+    mv "$work/next" "$work/peers"
+    kill -HUP "$server_pid"
+    for i in {1..100}; do grep -Fq "$1" "$work/server.log" && return; sleep .05; done
+    cat "$work/server.log"
+    exit 1
+}
+ping_peer 1
+cp "$work/all" "$work/next"
+reload 'reloaded 3 peers'
+launch 3
+ping_peer 3
+cat "$work/all" "$work/all" >"$work/next"
+reload 'reload rejected: duplicate'
+ping_peer 1
+ping_peer 3
+rm "$work/body2"
+fetch 2 24k &
+download=$!
+for i in {1..100}; do [[ -s "$work/body2" ]] && break; sleep .05; done
+test -s "$work/body2"
+tail -n 2 "$work/all" >"$work/next"
+reload 'reloaded 2 peers'
+if ping_peer 1; then exit 1; fi
+kill -0 "$download"
+wait "$download"
+cmp "$work/body2" "$work/www/sample"
+ping_peer 3
+kill "$server_pid"
+wait "$server_pid" || true
+start_server
+ping_peer 2
+if ping_peer 1; then exit 1; fi
