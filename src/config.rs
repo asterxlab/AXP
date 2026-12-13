@@ -1,4 +1,5 @@
 use crate::{LANES, LIMIT, Result};
+use std::net::Ipv4Addr;
 use std::{
     collections::HashSet,
     fs,
@@ -6,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-pub const HELP: &str = "Optional suffix: --config <file>\nOne key=value per line. Defaults: lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug).";
+pub const HELP: &str = "Optional suffix: --config <file>\nOne key=value per line. Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug).";
 
 #[derive(Default, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum Level {
@@ -17,6 +18,7 @@ pub(crate) enum Level {
 }
 
 pub struct Config {
+    pub(crate) address: Ipv4Addr,
     pub(crate) lanes: u8,
     pub(crate) payload: usize,
     pub(crate) timeout: Duration,
@@ -25,6 +27,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            address: Ipv4Addr::LOCALHOST,
             lanes: LANES,
             payload: 1200,
             timeout: Duration::from_secs(5),
@@ -74,6 +77,13 @@ impl Config {
                     .ok_or_else(invalid)
             };
             match key {
+                "bind_ip" | "server_ip" if client == (key == "server_ip") => {
+                    let ip = value.parse::<Ipv4Addr>().map_err(|_| invalid())?;
+                    if !ip.is_loopback() && !ip.is_private() {
+                        return Err(invalid());
+                    }
+                    config.address = ip;
+                }
                 "lanes" => config.lanes = number(LANES.into())? as u8,
                 "payload_bytes" if client => config.payload = number(LIMIT)?,
                 "timeout_ms" => config.timeout = Duration::from_millis(number(60000)? as u64),
@@ -94,6 +104,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn addresses_are_private_and_role_specific() {
+        assert_eq!(Config::default().address, Ipv4Addr::LOCALHOST);
+        for ip in ["10.1.2.3", "172.16.0.2", "192.168.1.5", "127.0.0.1"] {
+            let c = format!("server_ip={ip}");
+            let s = format!("bind_ip={ip}");
+            assert!(Config::parse(&c, true).is_ok() && Config::parse(&s, false).is_ok());
+            assert!(Config::parse(&c, false).is_err() && Config::parse(&s, true).is_err());
+        }
+        for ip in ["0.0.0.0", "224.0.0.1", "8.8.8.8", "example.org", "::1"] {
+            assert!(Config::parse(&format!("bind_ip={ip}"), false).is_err());
+        }
+    }
     #[test]
     fn limits_and_comments() {
         let c = Config::parse(

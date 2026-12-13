@@ -2,11 +2,11 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.7.0](https://github.com/creyt2012/AXP/tree/v0.7.0) · Rust 2024 · Windows and Linux x86_64**
+**[AXP Lab v0.8.0](https://github.com/creyt2012/AXP/tree/v0.8.0) · Rust 2024 · Windows and Linux x86_64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
-The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both use IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
+The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Both default to IPv4 loopback (`127.0.0.1`). **This prototype does not tunnel traffic, route IP packets, or provide a production VPN.**
 
 [Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
@@ -24,7 +24,7 @@ cargo run --locked --release --bin axp-lab -- check
 The check starts both peers internally and uses temporary identities. A successful run on Windows x86_64 prints the following line.
 
 ```text
-AXP Lab 0.7.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
+AXP Lab 0.8.0 windows-x86_64 OK: 10 reconnects, 170 acknowledged probes
 ```
 
 ## Run two processes
@@ -47,6 +47,24 @@ cargo run --locked --release --bin axp-client -- target/axp-keys 7443
 ```
 
 Expect `OK 32 acknowledged probes` on the client and `CLOSED 32 probes` on the server. The server exits after one session. Run `serve` again before starting another client. Running `cargo clean` removes keys stored under `target/`.
+
+## Two hosts on a private IPv4 network
+
+Use fresh v0.8 identities. Replace the example server IP in both files with the private IPv4 address assigned to the server.
+
+1. On the server run `cargo run --locked --release --bin axp-server -- init-peer target/server-id`.
+2. On the client run `cargo run --locked --release --bin axp-client -- init-peer target/client-id`.
+3. Exchange **only public certificates** over a trusted channel. Copy `server.cert` into the client identity directory and `client.cert` into the server identity directory. Keep each `.key` on its original host. The TLS name is `axp.test` and requires no DNS lookup.
+4. Save `bind_ip=192.168.90.1` in `server.cfg` on the server and `server_ip=192.168.90.1` in `client.cfg` on the client. These settings accept loopback and private IPv4 addresses only.
+
+Run the first command on the server. After it prints `READY`, run the second on the client.
+
+~~~sh
+cargo run --locked --release --bin axp-server -- serve target/server-id 7443 --config server.cfg
+cargo run --locked --release --bin axp-client -- target/client-id 7443 --config client.cfg
+~~~
+
+Use an isolated network. The server accepts one TCP connection and exits even if authentication fails.
 
 ## Configuration
 
@@ -86,7 +104,7 @@ These measurements include local scheduling and TLS processing. They cannot pred
 
 ## Protocol and source
 
-The Lab release version and wire version evolve separately. Lab 0.7.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
+The Lab release version and wire version evolve separately. Lab 0.8.0 uses **AXP/0.2** frames with an 11-byte header. Each lane permits one outstanding probe. The server acknowledges a batch in reverse lane order to exercise independent sequence tracking.
 
 ```text
 Client                                     Server
@@ -109,6 +127,6 @@ Client                                     Server
 
 ## Tiếng Việt
 
-AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.7.0 dùng dữ liệu mô phỏng trên cùng một máy để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
+AXP là dự án nghiên cứu giao thức mạng của **asterxlabs**. Bản v0.8.0 dùng dữ liệu mô phỏng trên cùng một máy hoặc giữa hai máy trong mạng IPv4 riêng để đo độ trễ và khả năng phục hồi kết nối. Dự án chưa hỗ trợ chuyển tiếp lưu lượng VPN.
 
 Để thử nhanh, chạy các lệnh trong [Quick start](#quick-start). Muốn quan sát hai tiến trình riêng, mở hai cửa sổ terminal theo phần [Run two processes](#run-two-processes). Chỉ tạo bộ khóa một lần. Sau mỗi phiên, chạy lại lệnh `serve` trước khi mở client.

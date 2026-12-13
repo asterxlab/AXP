@@ -6,7 +6,7 @@ use rustls::{
 };
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
 fn identity() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>)> {
-    let id = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let id = rcgen::generate_simple_self_signed(vec!["localhost".into(), "axp.test".into()])?;
     Ok((
         id.cert.der().clone(),
         PrivatePkcs8KeyDer::from(id.signing_key.serialize_der()).into(),
@@ -54,14 +54,29 @@ use std::{fs, path::Path};
 type Identity = (CertificateDer<'static>, PrivateKeyDer<'static>);
 
 pub fn initialize(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    initialize_roles(dir, &["server", "client"])
+}
+pub fn initialize_peer(dir: &Path, role: crate::Role) -> Result<()> {
+    initialize_roles(
+        dir,
+        match role {
+            crate::Role::Server => &["server"],
+            crate::Role::Client => &["client"],
+        },
+    )
+}
+fn initialize_roles(dir: &Path, roles: &[&str]) -> Result<()> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
     builder.create(dir)?;
-    for role in ["server", "client"] {
+    for role in roles {
         let (cert, key) = identity()?;
         for (suffix, bytes) in [("cert", cert.as_ref()), ("key", key.secret_der())] {
             use std::io::Write;

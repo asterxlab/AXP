@@ -132,3 +132,26 @@ fn negotiated_session_reports_matching_totals() {
     let keys = Keys::new("configured");
     exchange(&keys, &keys, true, true);
 }
+
+#[test]
+fn peers_exchange_only_public_certificates() {
+    let init = |program: &str, label: &str| {
+        let dir = std::env::temp_dir().join(format!("axp-{}-{label}", std::process::id()));
+        assert!(
+            Command::new(program)
+                .arg("init-peer")
+                .arg(&dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+        Keys(dir)
+    };
+    let server = init(SERVER, "server");
+    let client = init(CLIENT, "client");
+    assert!(!server.0.join("client.key").exists());
+    assert!(!client.0.join("server.key").exists());
+    fs::copy(server.0.join("server.cert"), client.0.join("server.cert")).unwrap();
+    fs::copy(client.0.join("client.cert"), server.0.join("client.cert")).unwrap();
+    exchange(&server, &client, true, false);
+}

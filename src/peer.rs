@@ -2,7 +2,7 @@ use crate::{ACCEPT, ACK, CLOSED, Endpoint, FIN, LANES, OFFER, PROBE, Result, Rol
 use rustls::{ClientConnection, ServerConnection, StreamOwned};
 use std::{
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{TcpListener, TcpStream},
     path::Path,
 };
 
@@ -15,7 +15,7 @@ pub fn serve(dir: &Path, port: u16) -> Result<()> {
 }
 pub fn serve_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     let config = tls::server(dir)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let listener = TcpListener::bind((opts.address, port))?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
     let (socket, _) = listener.accept()?;
@@ -53,8 +53,13 @@ pub fn connect_with(dir: &Path, port: u16, opts: &Config) -> Result<()> {
     if port == 0 {
         return Err("client port must be positive".into());
     }
-    let conn = ClientConnection::new(tls::client(dir)?, "localhost".try_into()?)?;
-    let socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    let name = if opts.address.is_loopback() {
+        "localhost"
+    } else {
+        "axp.test"
+    };
+    let conn = ClientConnection::new(tls::client(dir)?, name.try_into()?)?;
+    let socket = TcpStream::connect_timeout(&(opts.address, port).into(), opts.timeout)?;
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(conn, socket);
     let mut stats = Stats::start(opts, "client");
