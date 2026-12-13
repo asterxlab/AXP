@@ -53,6 +53,23 @@ fn init_never_replaces_keys() {
     assert_eq!(fs::read(key).unwrap(), before);
 }
 fn exchange(server: &Keys, client: &Keys, expected: bool, custom: bool) {
+    exchange_using(
+        SERVER.as_ref(),
+        CLIENT.as_ref(),
+        server,
+        client,
+        expected,
+        custom,
+    )
+}
+fn exchange_using(
+    server_bin: &std::path::Path,
+    client_bin: &std::path::Path,
+    server: &Keys,
+    client: &Keys,
+    expected: bool,
+    custom: bool,
+) {
     let mut server_args = vec![];
     let mut client_args = vec![];
     if custom {
@@ -63,7 +80,7 @@ fn exchange(server: &Keys, client: &Keys, expected: bool, custom: bool) {
         server_args.extend([PathBuf::from("--config"), a]);
         client_args.extend([PathBuf::from("--config"), b]);
     }
-    let mut child = Command::new(SERVER)
+    let mut child = Command::new(server_bin)
         .arg("serve")
         .arg(&server.0)
         .arg("0")
@@ -77,7 +94,7 @@ fn exchange(server: &Keys, client: &Keys, expected: bool, custom: bool) {
         .read_line(&mut line)
         .unwrap();
     let port = line.trim().strip_prefix("READY 127.0.0.1:").unwrap();
-    let result = Command::new(CLIENT)
+    let result = Command::new(client_bin)
         .arg(&client.0)
         .arg(port)
         .args(client_args)
@@ -106,6 +123,10 @@ fn exchange(server: &Keys, client: &Keys, expected: bool, custom: bool) {
         return;
     }
     if expected {
+        assert_eq!(
+            String::from_utf8_lossy(&served.stdout).trim(),
+            format!("CLOSED {} probes", axp_lab::peer::PROBES)
+        );
         assert_eq!(
             String::from_utf8(result.stdout).unwrap().trim(),
             format!("OK {} acknowledged probes", axp_lab::peer::PROBES)
@@ -314,4 +335,55 @@ fn invalid_identity_files_fail_before_listening() {
         let error = axp_lab::tls::server(&keys.0).expect_err("invalid file accepted");
         assert!(error.to_string().contains("regular file"), "{error}");
     }
+}
+
+#[test]
+#[ignore = "requires the v0.14.0 binaries in AXP_PREVIOUS_BIN"]
+fn previous_release_interoperability() {
+    let previous =
+        PathBuf::from(std::env::var_os("AXP_PREVIOUS_BIN").expect("set AXP_PREVIOUS_BIN"));
+    let binary = |name: &str| previous.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let version = Command::new(binary("axp-lab"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("axp-lab 0.14.0 "));
+    let keys = Keys::new("previous");
+    exchange_using(
+        &binary("axp-server"),
+        CLIENT.as_ref(),
+        &keys,
+        &keys,
+        true,
+        false,
+    );
+    exchange_using(
+        SERVER.as_ref(),
+        &binary("axp-client"),
+        &keys,
+        &keys,
+        true,
+        false,
+    );
+}
+
+#[test]
+fn protocol_metadata_matches_core() {
+    let output = Command::new(env!("CARGO_BIN_EXE_axp-lab"))
+        .arg("--protocol")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!(
+            "AXP/0.{} core={} header_bytes={} max_payload={} max_lanes={}",
+            axp_lab::WIRE_VERSION,
+            axp_lab::CORE_VERSION,
+            axp_lab::HEADER_LEN,
+            axp_lab::LIMIT,
+            axp_lab::LANES
+        )
+    );
 }
