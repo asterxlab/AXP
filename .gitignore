@@ -1,0 +1,6 @@
+/target/
+*.key
+*.cert
+*.pem
+*.der
+.env*

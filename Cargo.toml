@@ -1,0 +1,15 @@
+[package]
+name = "axp-lab"
+version = "0.6.0"
+default-run = "axp-lab"
+edition = "2024"
+
+[workspace]
+members = ["crates/axp-core"]
+resolver = "3"
+
+[dependencies]
+axp-core = { path = "crates/axp-core" }
+rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
+rcgen = "0.14"
+

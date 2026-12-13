@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+uname -srmo
+sha256sum -c SHA256SUMS
+./axp-lab --version
+keys=$(mktemp -d)
+rmdir "$keys"
+./axp-server init "$keys"
+cleanup() {
+    if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; fi
+    rm -f "$keys/server.key" "$keys/server.cert" "$keys/client.key" "$keys/client.cert" "$keys/status"
+    rmdir "$keys"
+}
+trap cleanup EXIT
+./axp-server serve "$keys" 0 > "$keys/status" &
+pid=$!
+attempt=0
+until grep -q '^READY 127\.0\.0\.1:' "$keys/status"; do
+    attempt=$((attempt+1))
+    [ "$attempt" -lt 10 ] || exit 1
+    sleep 1
+done
+port=$(cut -d: -f2 "$keys/status")
+./axp-client "$keys" "$port"
+wait "$pid"
+pid=
+cat "$keys/status"
+cleanup
+trap - EXIT
+./axp-lab check
+results=$(./axp-lab all)
+printf '%s\n' "$results"
+printf '%s\n' "$results" | awk -F, '
+NR == 1 { if ($1 != "scenario" || $11 != "recovery_us") exit 1; next }
+{
+    if (NF != 11 || seen[$1,$2]++ || $7 > $8 || $8 > $9 || $10 <= 0) exit 1
+    if ($1 == "single" || $1 == "batch4") {
+        if ($2 !~ /^(64|1200|4096|16384)$/ || $3 != 1000 || $4 != 0 ||
+            $5 != ($1 == "single" ? 1 : 4)) exit 1
+    } else {
+        if ($2 != 1200 || $3 != 100 || $5 != 4) exit 1
+        if ($1 == "delay10ms") {
+            if ($4 != 0 || $7 < 10000) exit 1
+        } else if ($1 != "drop_ack" || $4 != 4 || $11 + 0 <= 0) exit 1
+    }
+    passed++
+}
+END { if (passed != 10 || NR != 11) exit 1 }
+'
+echo "AXP Linux compatibility PASS"
