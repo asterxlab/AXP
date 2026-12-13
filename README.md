@@ -313,11 +313,11 @@ Frame boundaries are independent of TCP reads and TLS records. Read exactly 11 h
 
 Each lane starts at sequence zero. An ACK advances only that lane by one. A second probe on a busy lane is invalid. Sequence `0xffffffff` is reserved to prevent wraparound. A new connection starts a fresh dialogue. Reverse ACK order and eight batches describe the standalone peer workload, not a requirement of the Core state machine.
 
-For example, `41 58 02 01 00 00 00 00 00 00 01 04` offers four lanes. [Byte-level tests](crates/axp-core/src/compatibility.rs) cover all six types, byte order and malformed headers.
+For example, `41 58 02 01 00 00 00 00 00 00 01 04` offers four lanes. [Byte-level tests](axp-core/src/compatibility.rs) cover all six types, byte order and malformed headers.
 
 ### Local protocol errors
 
-AXP/0.2 has no error frame. Discard an endpoint after a failed exchange. In Rust, use `ProtocolError::from_io(&error)` and `.code()` to classify [Core diagnostics](crates/axp-core/src/error.rs). Transport errors, including a truncated read, retain their original I/O errors.
+AXP/0.2 has no error frame. Discard an endpoint after a failed exchange. In Rust, use `ProtocolError::from_io(&error)` and `.code()` to classify [Core diagnostics](axp-core/src/error.rs). Transport errors, including a truncated read, retain their original I/O errors.
 
 | Code | Meaning |
 | --- | --- |
@@ -379,7 +379,7 @@ On Windows x86_64 and Linux x86_64, a v0.12.0 client completed a default loopbac
 
 | Component | Implementation |
 | --- | --- |
-| Frame encoding, session state and direction checks | [axp-core](crates/axp-core/src/) |
+| Frame encoding, session state and direction checks | [axp-core](axp-core/src/) |
 | Session scheduling and totals | [server](src/server.rs) |
 | Standalone client and server | [CLI entry points](src/bin/) · [peer exchange](src/peer.rs) |
 | Test identities and mutual authentication | [TLS](src/tls.rs) |
