@@ -10,6 +10,19 @@ The client and server exchange synthetic probes over TCP with mutual TLS 1.3. Bo
 
 [Quick start](#quick-start) · [Run two processes](#run-two-processes) · [Configuration](#configuration) · [Soak testing](#soak-testing) · [Wire format](#axp02-wire-format) · [Resources](#process-resource-monitoring) · [Benchmarks](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
+## AXP CLI
+
+Build the native tools together with `cargo build --release --locked --bins`. The `axp` executable runs the component installed beside it. From the binary directory:
+
+```sh
+./axp client config check
+./axp server config check
+./axp lab check
+./axp tun --help
+```
+
+On Windows use `axp.exe`. The tunnel command requires Linux. Use `axp --version` for the CLI version and `axp <command> --help` for component options.
+
 ## Prebuilt packages
 
 Download the archive for your machine and `SHA256SUMS` from [GitHub Releases](https://github.com/creyt2012/AXP/releases). These are experimental builds.

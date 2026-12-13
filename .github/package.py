@@ -16,6 +16,7 @@ VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
 WINDOWS = os.name == "nt"
 SUFFIX = ".exe" if WINDOWS else ""
 NAMES = [f"axp-{role}{SUFFIX}" for role in ("lab", "server", "client")]
+NAMES.append(f"axp{SUFFIX}")
 if not WINDOWS:
     NAMES.append("axp-tun")
 
@@ -72,6 +73,15 @@ def package():
         verify_version(extracted / NAMES[0], target)
         for name in NAMES[1:]:
             subprocess.run([extracted / name, "--help"], check=True, timeout=15)
+        cli = extracted / f"axp{SUFFIX}"
+        for role in ("client", "server"):
+            subprocess.run([cli, role, "config", "check"], cwd=unpacked, check=True, timeout=15)
+        subprocess.run([cli, "lab", "check"], cwd=unpacked, check=True, timeout=30)
+        if not WINDOWS:
+            subprocess.run([cli, "tun", "--help"], cwd=unpacked, check=True, timeout=15)
+        invalid = subprocess.run([cli, "client", "config", "invalid"], timeout=15)
+        if invalid.returncode == 0:
+            raise ValueError("CLI lost the component failure status")
         command = [extracted / NAMES[0], "check"] if WINDOWS else ["sh", "check-linux.sh"]
         subprocess.run(command, cwd=extracted, check=True, timeout=180)
     archive.with_name(archive.name + ".sha256").write_bytes(
