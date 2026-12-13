@@ -96,6 +96,9 @@ mod linux {
 
     pub fn run() -> Result<()> {
         let args: Vec<_> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|s| s == "peer") {
+            return super::peers::command(&args[1..]);
+        }
         if args == ["--help"] {
             println!(
                 "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server IDENTITY_DIR IP:PORT TUN"

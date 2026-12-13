@@ -61,3 +61,15 @@ Create peers.conf with one client IPv4 address, server TUN name and client DER c
 ```
 
 Start the server with `axp tun serve-peers server-identity 10.97.0.1:9380 peers.conf`. Each client connects to this same endpoint using its own identity. The server verifies the client certificate, pins its leaf certificate to a manifest entry and checks the IPv4 source. Each entry allows one active session. Replies are read from its dedicated TUN and checked against its assigned destination. To update access, write a complete replacement manifest, rename it over peers.conf on the same filesystem, then run `kill -HUP "$server_pid"` for the running serve-peers process. Check stderr for the reload result. Unchanged entries keep their sessions. Removing or changing an entry closes its connection, including when its IP or certificate is reassigned. Invalid updates retain the active configuration; repair the file before a restart. An empty manifest revokes all peers. Startup always reads the current file from disk. The namespace integration test is in .github/tun-peers.sh.
+
+### Manage peers with the Linux CLI
+
+Start serve-peers with a writable manifest (an empty file is valid) in a private directory. In the same network namespace, run the following as the server account or root:
+
+```sh
+axp peer add peers.conf 10.99.1.1 alice0 alice.cert 10.99.1.2/30
+axp peer list peers.conf
+axp peer revoke peers.conf 10.99.1.1
+```
+
+The certificate path resolves relative to the manifest. Keep the public DER certificate there across restarts. Add allocates a dedicated TUN and saves the peer entry before acknowledging it. Revoke closes the session and releases its managed TUN. Legacy entries using manually provisioned TUN devices retain their existing lifecycle. List reports the applied client IP, interface and live online/offline status, and flags unapplied text edits on disk. A pending edit must be reloaded or restored before another CLI mutation.

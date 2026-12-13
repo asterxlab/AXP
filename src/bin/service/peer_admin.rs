@@ -1,0 +1,190 @@
+use super::{Generation, apply, load};
+use axp_lab::Result;
+use std::fs::{self, OpenOptions};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::path::Path;
+use std::time::Duration;
+
+const HELP: &str = "axp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR\naxp peer revoke MANIFEST CLIENT_IP";
+
+fn address(path: &Path) -> Result<SocketAddr> {
+    let mut digest = DefaultHasher::new();
+    path.canonicalize()?.hash(&mut digest);
+    Ok(SocketAddr::from_abstract_name(format!(
+        "axp.peers.{:x}",
+        digest.finish()
+    ))?)
+}
+
+pub(super) fn listen(path: &Path) -> Result<UnixListener> {
+    let socket = UnixListener::bind_addr(&address(path)?)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+pub fn command(args: &[String]) -> Result<()> {
+    if args == ["--help"] {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let [verb, manifest, fields @ ..] = args else {
+        return Err(HELP.into());
+    };
+    if fields
+        .iter()
+        .any(|s| s.is_empty() || s.chars().any(char::is_whitespace))
+    {
+        return Err("peer fields cannot contain whitespace".into());
+    }
+    let mut stream = UnixStream::connect_addr(&address(manifest.as_ref())?)?;
+    if !crate::profile::owner(&stream)? {
+        return Err("unexpected control socket owner".into());
+    }
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    write!(stream, "{} {}", verb, fields.join(" "))?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    if let Some(message) = response.strip_prefix("OK\n") {
+        print!("{message}");
+        Ok(())
+    } else {
+        Err(response.into())
+    }
+}
+
+fn persist(path: &Path, text: &str) -> Result<()> {
+    let parent = path.canonicalize()?.parent().unwrap().to_owned();
+    let temporary = parent.join(format!(
+        ".axp-peers-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut out = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let result = (|| -> Result<()> {
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> Result<String> {
+    let disk = fs::read_to_string(path)?;
+    let fields: Vec<_> = request.split_whitespace().collect();
+    if fields == ["list"] {
+        let mut rows = Vec::new();
+        for peer in current.peers.values() {
+            let state = if peer.access.lock().unwrap().socket.is_some() {
+                "online"
+            } else {
+                "offline"
+            };
+            rows.push(format!("{} {} {state}", peer.address, peer.interface));
+        }
+        if disk != current.text {
+            for line in disk
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            {
+                if !current.text.lines().any(|old| old.trim() == line) {
+                    rows.push(format!("pending {line}"));
+                }
+            }
+        }
+        rows.sort();
+        let state = if current.text == disk {
+            "applied"
+        } else {
+            "pending"
+        };
+        return Ok(format!("manifest {state}\n{}\n", rows.join("\n")));
+    }
+    if disk != current.text {
+        return Err("manifest has unapplied edits; reload or restore it first".into());
+    }
+    let text = match fields.as_slice() {
+        ["add", ip, interface, cert, cidr] => {
+            let client: std::net::Ipv4Addr = ip.parse()?;
+            let (server, prefix) = cidr.split_once('/').ok_or("expected server CIDR")?;
+            let server: std::net::Ipv4Addr = server.parse()?;
+            let prefix: u32 = prefix.parse()?;
+            if !(1..=31).contains(&prefix)
+                || client == server
+                || (u32::from(client) ^ u32::from(server)) >> (32 - prefix) != 0
+            {
+                return Err("expected distinct client and server addresses in one subnet".into());
+            }
+            format!("{}\n{ip} {interface} {cert} {cidr}\n", disk.trim_end())
+        }
+        ["revoke", ip] => {
+            let ip: std::net::Ipv4Addr = ip.parse()?;
+            if !current.peers.values().any(|peer| peer.address == ip) {
+                return Err("unknown client IP".into());
+            }
+            disk.lines()
+                .filter(|l| l.split_whitespace().next().and_then(|s| s.parse().ok()) != Some(ip))
+                .map(|l| format!("{l}\n"))
+                .collect()
+        }
+        _ => return Err(HELP.into()),
+    };
+    let next = load(dir, path, &current.peers, text)?;
+    persist(path, &next.text)?;
+    apply(current, next);
+    Ok("applied\n".into())
+}
+
+pub(super) fn poll(
+    listener: &UnixListener,
+    dir: &Path,
+    path: &Path,
+    current: &mut Generation,
+) -> Result<()> {
+    let mut stream = match listener.accept() {
+        Ok((stream, _)) => stream,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let response = (|| -> Result<String> {
+        if !crate::profile::owner(&stream)? {
+            return Err("permission denied".into());
+        }
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut message = String::new();
+        (&stream).take(4097).read_to_string(&mut message)?;
+        if message.len() > 4096 {
+            return Err("request too long".into());
+        }
+        handle(&message, dir, path, current)
+    })();
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = match response {
+        Ok(message) => write!(stream, "OK\n{message}"),
+        Err(error) => writeln!(stream, "{error}"),
+    };
+    Ok(())
+}

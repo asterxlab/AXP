@@ -112,3 +112,32 @@ wait "$server_pid" || true
 start_server
 ping_peer 2
 if ping_peer 1; then exit 1; fi
+
+admin() { ip netns exec "$server" "$bin/axp" peer "$1" "$work/peers" "${@:2}"; }
+admin list | grep '10.99.2.1 tun2 online'
+ip netns exec "$server" ip tuntap del dev tun1 mode tun
+cp "$work/peers" "$work/prior"
+echo invalid >"$work/invalid.der"
+if admin add 10.99.1.1 managed1 invalid.der 10.99.1.2/30; then exit 1; fi
+cmp "$work/peers" "$work/prior"
+if ip -n "$server" link show managed1; then exit 1; fi
+rm "$work/body2"
+fetch 2 16k &
+download=$!
+for i in {1..100}; do [[ -s "$work/body2" ]] && break; sleep .05; done
+test -s "$work/body2"
+admin add 10.99.1.1 managed1 client1/client.cert 10.99.1.2/30
+ping_peer 1
+admin list | grep '10.99.1.1 managed1 online'
+admin revoke 10.99.1.1
+if ping_peer 1; then exit 1; fi
+if ip -n "$server" link show managed1; then exit 1; fi
+kill -0 "$download"
+wait "$download"
+cmp "$work/body2" "$work/www/sample"
+kill "$server_pid"
+wait "$server_pid" || true
+start_server
+ping_peer 2
+if admin list | grep -q managed1; then exit 1; fi
+if ping_peer 1; then exit 1; fi

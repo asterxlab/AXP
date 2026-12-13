@@ -8,6 +8,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   lab        Run experiments and protocol checks
   connect PROFILE     Start a Linux split tunnel in the foreground
   disconnect PROFILE  Stop the managed tunnel
+  peer       Add, list or revoke server peers (Linux)
   tun        Run the IPv4 tunnel (Linux)
 
 Use axp <command> --help for component options.";
@@ -27,7 +28,7 @@ fn run() -> io::Result<i32> {
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
-        Some("connect" | "disconnect" | "tun") if cfg!(target_os = "linux") => "axp-tun",
+        Some("connect" | "disconnect" | "peer" | "tun") if cfg!(target_os = "linux") => "axp-tun",
         Some("tun") => {
             eprintln!("axp tun requires Linux");
             return Ok(2);
@@ -42,7 +43,7 @@ fn run() -> io::Result<i32> {
     let mut child = Command::new(&path);
     if matches!(
         verb.as_deref().and_then(|v| v.to_str()),
-        Some("connect" | "disconnect")
+        Some("connect" | "disconnect" | "peer")
     ) {
         child.arg(verb.unwrap());
     }

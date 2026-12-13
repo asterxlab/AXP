@@ -102,7 +102,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn owner(socket: &UnixStream) -> Result<bool> {
+pub(super) fn owner(socket: &UnixStream) -> Result<bool> {
     #[repr(C)]
     struct Credentials {
         pid: i32,

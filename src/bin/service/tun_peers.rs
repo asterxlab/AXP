@@ -19,7 +19,11 @@ unsafe extern "C" {
 }
 
 type Registry = HashMap<Vec<u8>, Arc<Peer>>;
+#[path = "peer_admin.rs"]
+mod admin;
+pub use admin::command;
 struct Generation {
+    text: String,
     peers: Arc<Registry>,
     config: Option<Arc<rustls::ServerConfig>>,
 }
@@ -40,6 +44,7 @@ impl Drop for SessionGuard<'_> {
 struct Peer {
     address: Ipv4Addr,
     interface: String,
+    cidr: Option<String>,
     tunnel: Arc<Mutex<File>>,
     access: Mutex<Access>,
 }
@@ -101,18 +106,23 @@ fn exchange(
     }
 }
 
-fn load(dir: &Path, manifest: &Path, previous: &Registry) -> Result<Generation> {
+fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
     let mut peers = HashMap::new();
     let mut addresses = HashSet::new();
     let mut interfaces = HashSet::new();
-    for line in std::fs::read_to_string(manifest)?
+    for line in text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let parts: Vec<_> = line.split_whitespace().collect();
-        let [ip, interface, cert] = parts.as_slice() else {
+        let [ip, interface, cert, extra @ ..] = parts.as_slice() else {
             return Err("expected: client-ip server-tun certificate-path".into());
+        };
+        let cidr = match extra {
+            [] => None,
+            [value] => Some(value.to_string()),
+            _ => return Err("too many peer fields".into()),
         };
         let ip: Ipv4Addr = ip.parse()?;
         let cert = std::fs::read(manifest.parent().unwrap().join(cert))?;
@@ -124,16 +134,24 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry) -> Result<Generation> 
         }
         let peer = if let Some(peer) = previous
             .get(&cert)
-            .filter(|p| p.address == ip && p.interface == *interface)
+            .filter(|p| p.address == ip && p.interface == *interface && p.cidr == cidr)
         {
             peer.clone()
         } else {
             let tunnel = match previous.values().find(|p| p.interface == *interface) {
-                Some(p) => p.tunnel.clone(),
+                Some(p) if p.cidr == cidr => p.tunnel.clone(),
+                Some(_) => {
+                    return Err("revoke the old interface before changing its address".into());
+                }
+                None if cidr.is_some() => Arc::new(Mutex::new(super::linux::configured(
+                    interface,
+                    cidr.as_deref().unwrap(),
+                )?)),
                 None => Arc::new(Mutex::new(super::linux::attach(interface, false)?)),
             };
             Arc::new(Peer {
                 address: ip,
+                cidr,
                 interface: interface.to_string(),
                 tunnel,
                 access: Mutex::default(),
@@ -149,36 +167,53 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry) -> Result<Generation> 
         Some(config)
     };
     Ok(Generation {
+        text,
         peers: Arc::new(peers),
         config,
     })
 }
 
+fn apply(current: &mut Generation, next: Generation) {
+    for (cert, peer) in current.peers.iter() {
+        if next.peers.get(cert).is_some_and(|p| Arc::ptr_eq(p, peer)) {
+            continue;
+        }
+        let mut access = peer.access.lock().unwrap();
+        access.revoked = true;
+        if let Some(socket) = &access.socket {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    *current = next;
+}
+
 pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
-    let mut current = load(dir, manifest, &Registry::new())?;
+    let canonical_manifest = manifest.canonicalize()?;
+    let manifest = canonical_manifest.as_path();
+    let mut current = load(
+        dir,
+        manifest,
+        &Registry::new(),
+        std::fs::read_to_string(manifest)?,
+    )?;
     // Linux SIGHUP. The handler only sets an atomic flag.
     if unsafe { signal(1, on_reload) } == usize::MAX {
         return Err(io::Error::last_os_error().into());
     }
+    let control = admin::listen(manifest)?;
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     println!("READY {}", listener.local_addr()?);
     let mut sessions = Vec::<std::thread::JoinHandle<()>>::new();
     loop {
+        admin::poll(&control, dir, manifest, &mut current)?;
         if RELOAD.swap(false, Ordering::Relaxed) {
-            match load(dir, manifest, &current.peers) {
+            match std::fs::read_to_string(manifest)
+                .map_err(Into::into)
+                .and_then(|text| load(dir, manifest, &current.peers, text))
+            {
                 Ok(next) => {
-                    for (cert, peer) in current.peers.iter() {
-                        if next.peers.get(cert).is_some_and(|p| Arc::ptr_eq(p, peer)) {
-                            continue;
-                        }
-                        let mut access = peer.access.lock().unwrap();
-                        access.revoked = true;
-                        if let Some(socket) = &access.socket {
-                            let _ = socket.shutdown(std::net::Shutdown::Both);
-                        }
-                    }
-                    current = next;
+                    apply(&mut current, next);
                     eprintln!("AXP-IP reloaded {} peers", current.peers.len());
                 }
                 Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
