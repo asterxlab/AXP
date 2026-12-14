@@ -4,6 +4,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io::{self, Read};
 
+#[path = "heap_budget/generated.rs"]
+mod generated;
+
 struct MeasuredSystem;
 
 #[global_allocator]
@@ -105,7 +108,8 @@ fn check_data(version: u8, wire: &[u8], chunk: usize) -> io::Result<bool> {
 // payload prefix, updating both length fields for each shorter candidate.
 fn shortest_prefix(wire: &[u8], mut reproduces: impl FnMut(&[u8]) -> bool) -> Vec<u8> {
     let mut candidate = wire.to_vec();
-    for end in 22..wire.len() {
+    let header_end = 2 + usize::from(wire[2] & 15) * 4;
+    for end in header_end..wire.len() {
         let len = ((end - 2) as u16).to_be_bytes();
         candidate[..2].copy_from_slice(&len);
         candidate[4..6].copy_from_slice(&len);

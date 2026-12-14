@@ -19,6 +19,7 @@ jobs:
         runner: [ubuntu-24.04, windows-2025, ubuntu-24.04-arm]
     env:
       CARGO_TERM_COLOR: always
+      AXP_TEST_SEED: ${{ github.run_id }}
       AXP_PREVIOUS_BIN: target/previous/debug
     steps:
       - name: Check out current source
