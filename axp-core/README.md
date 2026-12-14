@@ -101,3 +101,20 @@ axp peer allow peers.conf 10.99.1.1 10.99.1.2/32
 ```
 
 Each listed CIDR permits the authenticated peer to send IPv4 packets to that destination. The server checks before writing to TUN, drops packets with IPv4 options for restricted peers, and applies changes to active sessions. Updating the policy persists it in the manifest. Re-export and import a new profile to update the client's routes after changes. Existing entries and adds without destinations remain unrestricted; list labels them explicitly. Use peer allow to migrate each legacy entry.
+
+### AXP-IP/0.1 wire contract
+
+The peers authenticate with mutual TLS 1.3 and negotiate the exact ALPN bytes `axp-ip/0.1`. On the resulting byte stream the client sends one frame, the server replies with one frame, and the sequence repeats. Either direction may send an empty frame. TCP segments and TLS record boundaries have no framing significance.
+
+Each frame starts with an unsigned 16-bit length in network byte order. Zero is a poll or empty reply. Lengths 20 through 1400 inclusive carry exactly one IPv4 packet. All other lengths end the session immediately after the two-byte prefix. The packet version must be 4, its header length must be at least 20 bytes and fit inside the frame, and the IPv4 total length must equal the frame length. The codec checks header structure; it leaves IP checksum handling to the network stack. Destination policy is a separate forwarding decision.
+
+Fixed hexadecimal vectors:
+
+```text
+00 00                                                               empty frame
+00 14 45 00 00 14 00 00 00 00 40 11 00 00 c0 00 02 01 c6 33 64 02   IPv4 frame (structural example)
+00 01                                                               invalid length, terminate
+05 79                                                               invalid length 1401, terminate
+```
+
+A malformed frame, truncated read or failed stream write ends the exchange. Reconnect and authenticate again before starting a new exchange. The library rejects a local out-of-turn call or invalid outbound packet before writing any bytes and preserves the current turn. The wire has no acknowledgement of IP delivery, pipelining, error frame, or session resumption at the AXP-IP layer.

@@ -87,10 +87,11 @@ fn exchange(
         access.socket = Some(tls.sock.try_clone()?);
     }
     let _session = SessionGuard(&peer.access);
+    let mut exchange = ip::Exchange::server(tls);
     let mut inbound_storage = [0; ip::MTU];
     let mut buffer = [0; 65536];
     loop {
-        if let Some(packet) = ip::receive_into(&mut tls, &mut inbound_storage)? {
+        if let Some(packet) = exchange.receive(&mut inbound_storage)? {
             if packet.source() != peer.address {
                 return Err("source address does not match authenticated peer".into());
             }
@@ -108,7 +109,7 @@ fn exchange(
             .ok()
             .filter(|packet| packet.destination() == peer.address)
             .map_or(&[][..], |packet| packet.bytes());
-        ip::send(&mut tls, packet)?;
+        exchange.send(packet)?;
     }
 }
 

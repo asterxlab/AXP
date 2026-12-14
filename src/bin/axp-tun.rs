@@ -190,15 +190,20 @@ mod linux {
         }
     }
 
-    fn pump(tunnel: &mut File, mut stream: impl Read + Write, role: &str) -> Result<()> {
+    fn pump(tunnel: &mut File, stream: impl Read + Write, role: &str) -> Result<()> {
         let mut buffer = [0u8; 65536];
+        let mut exchange = if role == "client" {
+            ip::Exchange::client(stream)
+        } else {
+            ip::Exchange::server(stream)
+        };
+        let mut storage = [0; ip::MTU];
         loop {
-            let inbound = if role == "server" {
-                ip::receive(&mut stream)?
-            } else {
-                Vec::new()
-            };
-            deliver(tunnel, &inbound)?;
+            if role == "server"
+                && let Some(packet) = exchange.receive(&mut storage)?
+            {
+                deliver(tunnel, packet.bytes())?;
+            }
             let size = match tunnel.read(&mut buffer) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
@@ -211,11 +216,11 @@ mod linux {
             } else {
                 packet
             };
-            ip::send(&mut stream, outbound)?;
+            exchange.send(outbound)?;
             if role == "client" {
-                let reply = ip::receive(&mut stream)?;
-                deliver(tunnel, &reply)?;
-                if outbound.is_empty() && reply.is_empty() {
+                if let Some(reply) = exchange.receive(&mut storage)? {
+                    deliver(tunnel, reply.bytes())?;
+                } else if outbound.is_empty() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }

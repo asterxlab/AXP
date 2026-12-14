@@ -2,8 +2,11 @@
 use std::io::{self, Read, Write};
 
 use std::net::Ipv4Addr;
+#[path = "ip_exchange.rs"]
+mod exchange;
 #[path = "ip_policy.rs"]
 mod policy;
+pub use exchange::Exchange;
 pub use policy::{Destinations, network};
 
 /// Borrowed IPv4 packet with a validated header and total length.
@@ -40,6 +43,9 @@ pub fn receive_into<'a>(
     if size == 0 {
         return Ok(None);
     }
+    if size < 20 {
+        return Err(invalid());
+    }
     let packet = storage.get_mut(..size).ok_or_else(invalid)?;
     stream.read_exact(packet)?;
     Ok(Some(Packet::parse(packet)?))
@@ -70,6 +76,10 @@ fn validate(packet: &[u8]) -> io::Result<()> {
 
 pub fn send(stream: &mut impl Write, packet: &[u8]) -> io::Result<()> {
     validate(packet)?;
+    write_frame(stream, packet)
+}
+
+fn write_frame(stream: &mut impl Write, packet: &[u8]) -> io::Result<()> {
     stream.write_all(&(packet.len() as u16).to_be_bytes())?;
     stream.write_all(packet)?;
     stream.flush()
