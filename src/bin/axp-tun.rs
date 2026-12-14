@@ -1,4 +1,7 @@
 #[cfg(target_os = "linux")]
+#[path = "service/tun_duplex.rs"]
+mod duplex;
+#[cfg(target_os = "linux")]
 #[path = "service/enrollment.rs"]
 mod enrollment;
 #[cfg(target_os = "linux")]
@@ -129,7 +132,7 @@ mod linux {
             "serve-peers" => super::peers::serve(dir.as_ref(), address, interface.as_ref()),
             "server" => {
                 let mut cfg = tls::server(dir.as_ref())?;
-                Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+                Arc::make_mut(&mut cfg).alpn_protocols = ip::protocols();
                 let mut tunnel = attach(interface, false)?;
                 let listener = TcpListener::bind(address)?;
                 println!("READY {}", listener.local_addr()?);
@@ -155,7 +158,7 @@ mod linux {
         mut cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
     ) -> Result<()> {
-        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        Arc::make_mut(&mut cfg).alpn_protocols = ip::protocols();
         loop {
             let conn =
                 Connection::Client(ClientConnection::new(cfg.clone(), "axp.test".try_into()?)?);
@@ -180,6 +183,15 @@ mod linux {
         tls::configure(&socket)?;
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
+        }
+        if conn.alpn_protocol() == Some(ip::duplex::ALPN) {
+            return super::duplex::run(
+                tunnel,
+                conn,
+                socket,
+                |tun, p| Ok(deliver(tun, p.bytes())?),
+                |_| true,
+            );
         }
         if conn.alpn_protocol() != Some(ip::ALPN) {
             return Err("AXP-IP protocol negotiation failed".into());

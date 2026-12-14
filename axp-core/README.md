@@ -118,3 +118,7 @@ Fixed hexadecimal vectors:
 ```
 
 A malformed frame, truncated read or failed stream write ends the exchange. Reconnect and authenticate again before starting a new exchange. The library rejects a local out-of-turn call or invalid outbound packet before writing any bytes and preserves the current turn. The wire has no acknowledgement of IP delivery, pipelining, error frame, or session resumption at the AXP-IP layer.
+
+### AXP-IP/0.2 independent data frames
+
+AXP-IP/0.2 negotiates the TLS ALPN identifier axp-ip/0.2. Endpoints offer 0.2 first and retain axp-ip/0.1 for existing peers. Both directions can send immediately after authentication and ALPN negotiation. Each record is a two-byte big-endian length followed by one structurally valid IPv4 packet of 20 to 1400 bytes. Zero-length polls and invalid packets terminate the stream. A slow TCP writer pauses local TUN reads while the opposite direction can still receive. The Linux pump retains one partial input frame and configures a 16 KiB rustls outgoing buffer limit. Kernel socket and interface buffers are separate. Reconnection starts a fresh authenticated session.

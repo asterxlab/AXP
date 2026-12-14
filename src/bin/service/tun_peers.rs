@@ -62,7 +62,8 @@ fn exchange(
     while tls.conn.is_handshaking() {
         tls.conn.complete_io(&mut tls.sock)?;
     }
-    if tls.conn.alpn_protocol() != Some(ip::ALPN) {
+    let duplex = tls.conn.alpn_protocol() == Some(ip::duplex::ALPN);
+    if !duplex && tls.conn.alpn_protocol() != Some(ip::ALPN) {
         return Err("AXP-IP protocol negotiation failed".into());
     }
     let cert = tls
@@ -87,18 +88,31 @@ fn exchange(
         access.socket = Some(tls.sock.try_clone()?);
     }
     let _session = SessionGuard(&peer.access);
+    let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> Result<()> {
+        if packet.source() != peer.address {
+            return Err("source address does not match authenticated peer".into());
+        }
+        let policy = peer.policy.read().unwrap();
+        if policy.permits(packet) {
+            super::linux::deliver(tun, packet.bytes())?;
+        }
+        Ok(())
+    };
+    if duplex {
+        return crate::duplex::run(
+            &mut tunnel,
+            rustls::Connection::Server(tls.conn),
+            tls.sock,
+            deliver,
+            |p| p.destination() == peer.address,
+        );
+    }
     let mut exchange = ip::Exchange::server(tls);
     let mut inbound_storage = [0; ip::MTU];
     let mut buffer = [0; 65536];
     loop {
         if let Some(packet) = exchange.receive(&mut inbound_storage)? {
-            if packet.source() != peer.address {
-                return Err("source address does not match authenticated peer".into());
-            }
-            let policy = peer.policy.read().unwrap();
-            if policy.permits(packet) {
-                super::linux::deliver(&mut tunnel, packet.bytes())?;
-            }
+            deliver(&mut tunnel, packet)?;
         }
         let size = match tunnel.read(&mut buffer) {
             Ok(size) => size,
@@ -175,7 +189,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         None
     } else {
         let mut config = tls::server_for_peers(dir, peers.keys().cloned())?;
-        Arc::make_mut(&mut config).alpn_protocols = vec![ip::ALPN.to_vec()];
+        Arc::make_mut(&mut config).alpn_protocols = ip::protocols();
         Some(config)
     };
     Ok(Generation {
