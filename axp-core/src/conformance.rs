@@ -347,3 +347,122 @@ fn encoders_match_independent_data_vector() {
     let v2 = ip::duplex::encode_into(ip::Packet::parse(&DATA[2..]).unwrap(), &mut buf);
     assert_eq!(v2, DATA, "IP02 v2/v3");
 }
+
+// Vary only the transport delivery schedule. The frame corpus is fixed.
+struct ScheduledRead<'a> {
+    remaining: &'a [u8],
+    state: u32,
+    calls: usize,
+    budget: usize,
+}
+
+impl Read for ScheduledRead<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.calls += 1;
+        assert!(self.calls <= self.budget, "decoder exceeded read budget");
+        if self.remaining.is_empty() {
+            return Ok(0);
+        }
+        self.state = self.state.wrapping_mul(1664525).wrapping_add(1013904223);
+        // Every third call makes progress regardless of the seed.
+        if !self.calls.is_multiple_of(3) {
+            match self.state >> 30 {
+                0 => return Err(Interrupted.into()),
+                1 => return Err(WouldBlock.into()),
+                _ => {}
+            }
+        }
+        let count = out.len().min(1 + ((self.state >> 16) as usize % 31));
+        self.remaining.read(&mut out[..count])
+    }
+}
+
+fn scheduled_frame(
+    decoder: &mut Decoder,
+    reader: &mut ScheduledRead<'_>,
+    v3: bool,
+) -> io::Result<Vec<u8>> {
+    loop {
+        let frame = if v3 {
+            decoder.read_v3(reader)
+        } else {
+            decoder.read(reader).map(Frame::Data)
+        };
+        match frame {
+            Err(e) if e.kind() == WouldBlock => continue,
+            Err(e) => return Err(e),
+            Ok(Frame::Data(p)) => return Ok(p.bytes().to_vec()),
+            Ok(Frame::Ping(N)) => return Ok(PING[2..].to_vec()),
+            Ok(Frame::Pong(N)) => return Ok(PONG[2..].to_vec()),
+            Ok(other) => panic!("unexpected control {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn seeded_stream_delivery() {
+    // Frame storage plus a small fixed allowance for decoder bookkeeping.
+    assert!(std::mem::size_of::<Decoder>() <= ip::MTU + 64);
+    let mut maximum = [0x5a; 1402];
+    maximum[..DATA.len()].copy_from_slice(DATA);
+    maximum[..2].copy_from_slice(&[5, 120]);
+    maximum[4..6].copy_from_slice(&[5, 120]);
+    for seed in 0u32..2048 {
+        let v3 = seed.is_multiple_of(2);
+        let frames: &[&[u8]] = if v3 {
+            &[DATA, PING, &maximum, PONG, DATA]
+        } else {
+            &[DATA, &maximum, DATA]
+        };
+        let stream = frames.concat();
+        let mut reader = ScheduledRead {
+            remaining: &stream,
+            state: seed,
+            calls: 0,
+            budget: 3 * stream.len() + 3,
+        };
+        let mut decoder = Decoder::default();
+        for (index, frame) in frames.iter().enumerate() {
+            let before = reader.remaining.len();
+            let actual = scheduled_frame(&mut decoder, &mut reader, v3)
+                .unwrap_or_else(|e| panic!("seed={seed} frame={index}: {e}"));
+            assert_eq!(actual, &frame[2..], "seed={seed} frame={index}");
+            assert_eq!(
+                before - reader.remaining.len(),
+                frame.len(),
+                "seed={seed} frame={index}"
+            );
+        }
+        assert!(reader.remaining.is_empty());
+    }
+}
+
+#[test]
+fn truncated_data_is_terminal_at_every_offset() {
+    for v3 in [false, true] {
+        for cut in 0..DATA.len() {
+            let mut decoder = Decoder::default();
+            let mut reader = ScheduledRead {
+                remaining: &DATA[..cut],
+                state: cut as u32,
+                calls: 0,
+                budget: 3 * cut + 1,
+            };
+            assert_eq!(
+                scheduled_frame(&mut decoder, &mut reader, v3)
+                    .unwrap_err()
+                    .kind(),
+                UnexpectedEof,
+                "v3={v3} cut={cut}"
+            );
+            reader.remaining = DATA;
+            assert_eq!(
+                scheduled_frame(&mut decoder, &mut reader, v3)
+                    .unwrap_err()
+                    .kind(),
+                BrokenPipe
+            );
+            assert_eq!(reader.remaining, DATA);
+        }
+    }
+}
