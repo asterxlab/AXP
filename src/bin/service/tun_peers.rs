@@ -62,7 +62,10 @@ fn exchange(
     while tls.conn.is_handshaking() {
         tls.conn.complete_io(&mut tls.sock)?;
     }
-    let duplex = tls.conn.alpn_protocol() == Some(ip::duplex::ALPN);
+    let duplex = tls
+        .conn
+        .alpn_protocol()
+        .is_some_and(|v| v == ip::duplex::ALPN || v == ip::heartbeat::ALPN);
     if !duplex && tls.conn.alpn_protocol() != Some(ip::ALPN) {
         return Err("AXP-IP protocol negotiation failed".into());
     }
@@ -150,7 +153,10 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         let ip: Ipv4Addr = ip.parse()?;
         let policy = Destinations::parse(extra.get(1).copied())?;
         policies.insert(ip, policy.clone());
-        let cert = std::fs::read(manifest.parent().unwrap().join(cert))?;
+        let cert = tls::read_der(
+            manifest.parent().ok_or("missing peer manifest parent")?,
+            cert,
+        )?;
         if !addresses.insert(ip)
             || !interfaces.insert(interface.to_string())
             || peers.contains_key(&cert)
@@ -271,5 +277,35 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
                 eprintln!("AXP-IP session ended: {error}");
             }
         })?);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_certificate_files_are_rejected_before_interface_setup() {
+        let dir = std::env::temp_dir().join(format!("axp-manifest-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("empty"), []).unwrap();
+        std::fs::write(dir.join("large"), vec![0; 65537]).unwrap();
+        for file in ["empty", "large", "."] {
+            let err = load(
+                &dir,
+                &dir.join("peers"),
+                &Registry::default(),
+                format!("192.0.2.1 test0 {file}"),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(
+                err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+        std::fs::remove_file(dir.join("empty")).unwrap();
+        std::fs::remove_file(dir.join("large")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

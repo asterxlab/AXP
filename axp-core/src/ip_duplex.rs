@@ -1,4 +1,5 @@
 //! Independent IPv4 data frames for the negotiated AXP-IP/0.2 byte stream.
+use super::heartbeat::Frame;
 use super::{MTU, Packet, invalid};
 use std::io::{self, Read};
 
@@ -37,6 +38,15 @@ impl Default for Decoder {
 impl Decoder {
     /// WouldBlock preserves progress. Other errors terminate this stream.
     pub fn read<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Packet<'a>> {
+        match self.read_frame(input, false)? {
+            Frame::Data(p) => Ok(p),
+            _ => unreachable!("control frames disabled"),
+        }
+    }
+    pub fn read_v3<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Frame<'a>> {
+        self.read_frame(input, true)
+    }
+    fn read_frame<'a>(&'a mut self, input: &mut impl Read, control: bool) -> io::Result<Frame<'a>> {
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -47,20 +57,40 @@ impl Decoder {
                 2
             } else {
                 let size = usize::from(u16::from_be_bytes([self.bytes[0], self.bytes[1]]));
-                if !(20..=MTU).contains(&size) {
+                if !(20..=MTU).contains(&size) && !(control && size == 9) {
                     return Err(invalid());
                 }
                 size + 2
             };
             if self.used == end {
                 self.used = 0;
-                let packet = Packet::parse(&self.bytes[2..end])?;
+                let packet = if control && end == 11 {
+                    let nonce = u64::from_be_bytes(self.bytes[3..11].try_into().unwrap());
+                    match self.bytes[2] {
+                        1 => Frame::Ping(nonce),
+                        2 => Frame::Pong(nonce),
+                        _ => return Err(invalid()),
+                    }
+                } else {
+                    Frame::Data(Packet::parse(&self.bytes[2..end])?)
+                };
                 self.failed = false;
                 return Ok(packet);
             }
-            match input.read(&mut self.bytes[self.used..end]) {
+            // Reject an unknown control tag before waiting for its nonce.
+            let read_end = if control && end == 11 && self.used == 2 {
+                3
+            } else {
+                end
+            };
+            match input.read(&mut self.bytes[self.used..read_end]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Ok(n) => self.used += n,
+                Ok(n) => {
+                    self.used += n;
+                    if read_end == 3 && !matches!(self.bytes[2], 1 | 2) {
+                        return Err(invalid());
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
                     self.failed = e.kind() != io::ErrorKind::WouldBlock;
@@ -83,6 +113,63 @@ mod tests {
             self.0.read(buf)
         }
     }
+    #[test]
+    fn rejects_unknown_control_at_tag_without_consuming_a_nonce() {
+        for tag in 0..=u8::MAX {
+            if matches!(tag, 1 | 2) {
+                continue;
+            }
+            let mut decoder = Decoder::default();
+            let bytes = [0, 9, tag, 99];
+            let mut input = bytes.as_slice();
+            assert_eq!(
+                decoder.read_v3(&mut input).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(input, [99]);
+            assert_eq!(
+                decoder.read_v3(&mut input).unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            assert_eq!(input, [99]);
+        }
+    }
+
+    #[test]
+    fn control_reads_resume_only_after_would_block() {
+        use super::super::heartbeat::Control;
+        for control in [Control::Ping(0), Control::Pong(u64::MAX)] {
+            let wire = control.encode();
+            for cut in 0..wire.len() {
+                let mut decoder = Decoder::default();
+                assert_eq!(
+                    decoder
+                        .read_v3(&mut Fragment(&wire[..cut]))
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                let mut tail = &wire[cut..];
+                match (control, decoder.read_v3(&mut tail).unwrap()) {
+                    (Control::Ping(n), Frame::Ping(m)) | (Control::Pong(n), Frame::Pong(m)) => {
+                        assert_eq!(n, m)
+                    }
+                    _ => panic!("control type changed"),
+                }
+                assert!(tail.is_empty());
+                let mut truncated = Decoder::default();
+                assert_eq!(
+                    truncated.read_v3(&mut &wire[..cut]).unwrap_err().kind(),
+                    io::ErrorKind::UnexpectedEof
+                );
+                assert_eq!(
+                    truncated.read_v3(&mut &wire[..]).unwrap_err().kind(),
+                    io::ErrorKind::BrokenPipe
+                );
+            }
+        }
+    }
+
     #[test]
     fn resumes_at_every_byte_boundary() {
         let mut frame = [0u8; 22];

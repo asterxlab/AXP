@@ -53,8 +53,14 @@ pub fn receive_into<'a>(
 
 #[path = "ip_duplex.rs"]
 pub mod duplex;
+#[path = "ip_heartbeat.rs"]
+pub mod heartbeat;
 pub fn protocols() -> Vec<Vec<u8>> {
-    vec![duplex::ALPN.to_vec(), ALPN.to_vec()]
+    vec![
+        heartbeat::ALPN.to_vec(),
+        duplex::ALPN.to_vec(),
+        ALPN.to_vec(),
+    ]
 }
 pub const ALPN: &[u8] = b"axp-ip/0.1";
 pub const MTU: usize = 1400;

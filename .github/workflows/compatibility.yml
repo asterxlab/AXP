@@ -2,7 +2,7 @@ name: Compatibility
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -45,6 +45,8 @@ jobs:
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
       - name: Build native binaries
         run: cargo +stable build --release --locked
+      - name: Verify AXP-IP version negotiation
+        run: cargo +stable run --release --locked --bin axp-lab -- compat
       - name: Test native service lifecycle
         timeout-minutes: 3
         run: python .github/service.py

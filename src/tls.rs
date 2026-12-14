@@ -95,7 +95,7 @@ fn initialize_roles(dir: &Path, roles: &[&str]) -> Result<()> {
 }
 const MAX_DER_BYTES: u64 = 64 * 1024;
 
-fn read_der(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+pub fn read_der(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let path = dir.join(name);
     let invalid = || {

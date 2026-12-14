@@ -184,7 +184,10 @@ mod linux {
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
         }
-        if conn.alpn_protocol() == Some(ip::duplex::ALPN) {
+        if conn
+            .alpn_protocol()
+            .is_some_and(|v| v == ip::duplex::ALPN || v == ip::heartbeat::ALPN)
+        {
             return super::duplex::run(
                 tunnel,
                 conn,

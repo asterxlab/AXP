@@ -87,4 +87,6 @@ mod tests {
 
 #[cfg(test)]
 mod compatibility;
+#[cfg(test)]
+mod conformance;
 pub mod ip;
