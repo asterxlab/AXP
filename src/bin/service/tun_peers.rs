@@ -22,7 +22,42 @@ type Registry = HashMap<Vec<u8>, Arc<Peer>>;
 #[path = "peer_admin.rs"]
 mod admin;
 pub use admin::command;
+#[derive(Clone, Default)]
+struct Destinations {
+    text: Option<String>,
+    networks: Vec<(u32, u32)>,
+}
+impl Destinations {
+    fn parse(value: Option<&str>) -> Result<Self> {
+        let mut networks = Vec::new();
+        if let Some(value) = value {
+            for route in value.split(',') {
+                let pair = crate::profile::network(route)?;
+                if pair.0 & pair.1 != pair.0 || networks.contains(&pair) {
+                    return Err("misaligned or duplicate destination".into());
+                }
+                networks.push(pair);
+            }
+        }
+        Ok(Self {
+            text: value.map(str::to_owned),
+            networks,
+        })
+    }
+    fn permits(&self, packet: &[u8]) -> bool {
+        if packet.is_empty() || self.text.is_none() {
+            return true;
+        }
+        // IPv4 options can change the forwarding destination.
+        if packet[0] != 0x45 {
+            return false;
+        }
+        let dest = u32::from_be_bytes(packet[16..20].try_into().unwrap());
+        self.networks.iter().any(|(net, mask)| dest & mask == *net)
+    }
+}
 struct Generation {
+    policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
     peers: Arc<Registry>,
     config: Option<Arc<rustls::ServerConfig>>,
@@ -43,6 +78,7 @@ impl Drop for SessionGuard<'_> {
 
 struct Peer {
     address: Ipv4Addr,
+    policy: std::sync::RwLock<Destinations>,
     interface: String,
     cidr: Option<String>,
     tunnel: Arc<Mutex<File>>,
@@ -90,7 +126,12 @@ fn exchange(
         if !inbound.is_empty() && inbound[12..16] != peer.address.octets() {
             return Err("source address does not match authenticated peer".into());
         }
-        super::linux::deliver(&mut tunnel, &inbound)?;
+        {
+            let policy = peer.policy.read().unwrap();
+            if policy.permits(&inbound) {
+                super::linux::deliver(&mut tunnel, &inbound)?;
+            }
+        }
         let size = match tunnel.read(&mut buffer) {
             Ok(size) => size,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
@@ -109,6 +150,7 @@ fn exchange(
 fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
     let mut peers = HashMap::new();
     let mut addresses = HashSet::new();
+    let mut policies = HashMap::new();
     let mut interfaces = HashSet::new();
     for line in text
         .lines()
@@ -121,10 +163,13 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         };
         let cidr = match extra {
             [] => None,
-            [value] => Some(value.to_string()),
+            ["-", _] => None,
+            [value] | [value, _] => Some(value.to_string()),
             _ => return Err("too many peer fields".into()),
         };
         let ip: Ipv4Addr = ip.parse()?;
+        let policy = Destinations::parse(extra.get(1).copied())?;
+        policies.insert(ip, policy.clone());
         let cert = std::fs::read(manifest.parent().unwrap().join(cert))?;
         if !addresses.insert(ip)
             || !interfaces.insert(interface.to_string())
@@ -151,6 +196,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
             };
             Arc::new(Peer {
                 address: ip,
+                policy: std::sync::RwLock::new(policy),
                 cidr,
                 interface: interface.to_string(),
                 tunnel,
@@ -167,6 +213,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         Some(config)
     };
     Ok(Generation {
+        policies,
         text,
         peers: Arc::new(peers),
         config,
@@ -183,6 +230,9 @@ fn apply(current: &mut Generation, next: Generation) {
         if let Some(socket) = &access.socket {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
+    }
+    for peer in next.peers.values() {
+        *peer.policy.write().unwrap() = next.policies[&peer.address].clone();
     }
     *current = next;
 }

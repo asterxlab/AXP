@@ -149,8 +149,8 @@ wait "$first" || true
 ip netns exec "${spaces[1]}" ip tuntap del dev axp0 mode tun
 "$bin/axp" client init-peer "$work/new-client"
 cp "$work/new-client/client.cert" "$work/new-public.cert"
-admin add 10.99.1.1 enrolled1 new-public.cert 10.99.1.2/30
-receipt=$(admin export 10.99.1.1 10.97.0.1:9380 10.99.1.2/32 "$work/enroll")
+admin add 10.99.1.1 enrolled1 new-public.cert 10.99.1.2/30 10.99.1.2/32,192.168.71.0/24
+receipt=$(admin export 10.99.1.1 10.97.0.1:9380 "$work/enroll")
 hash=$(awk '/^Bundle SHA-256:/ {print $3}' <<<"$receipt")
 test "${#hash}" = 64
 if "$bin/axp" import "$work/enroll" "$work/client2" "$work/wrong" "$hash"; then exit 1; fi
@@ -168,5 +168,24 @@ enrolled=$!
 pids+=("$enrolled")
 for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
 ping_peer 1
+ip -n "$server" addr add 192.168.71.1/32 dev lo
+ip -n "$server" addr add 192.168.72.1/32 dev lo
+admin allow 10.99.2.1 10.99.2.2/32,192.168.72.0/24
+ip -n "${spaces[2]}" route add 192.168.72.0/24 dev axp0
+ip netns exec "${spaces[2]}" ping -c 1 -W 2 192.168.72.1
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 192.168.71.1
+ip -n "${spaces[1]}" route add 192.168.72.0/24 dev axp0
+if ip netns exec "${spaces[1]}" ping -c 1 -W 1 192.168.72.1; then exit 1; fi
+rm "$work/body2"
+fetch 2 32k &
+download=$!
+for i in {1..100}; do [[ -s "$work/body2" ]] && break; sleep .05; done
+test -s "$work/body2"
+admin allow 10.99.1.1 10.99.1.2/32
+admin list | grep '10.99.1.1 enrolled1 online destinations=10.99.1.2/32'
+if ip netns exec "${spaces[1]}" ping -c 1 -W 1 192.168.71.1; then exit 1; fi
+ping_peer 1
+wait "$download"
+cmp "$work/body2" "$work/www/sample"
 ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/imported"
 wait "$enrolled"

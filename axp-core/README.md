@@ -82,7 +82,7 @@ On the client run `axp client init-peer alice`. Send alice/client.cert to the ad
 axp peer export peers.conf 10.99.1.1 10.97.0.1:9380 10.99.1.2/32 alice.bundle
 ```
 
-Supply the reachable TCP endpoint and the comma-separated IPv4 networks the client should route through the tunnel. These are client routing settings. Export prints SHA-256 fingerprints for the entire bundle and the server certificate. Deliver the bundle to the client and confirm the bundle fingerprint through an independent trusted channel. The bundle fingerprint covers the server certificate, client identity, endpoint and routes.
+For a peer with a destination policy, supply the reachable TCP endpoint and output file; export reads the routes from the applied policy. For legacy unrestricted peers, supply the comma-separated client routes explicitly. Export prints SHA-256 fingerprints for the entire bundle and the server certificate. Deliver the bundle to the client and confirm the bundle fingerprint through an independent trusted channel. The bundle fingerprint covers the server certificate, client identity, endpoint and routes.
 
 ```sh
 axp import alice.bundle alice office.conf EXPECTED_BUNDLE_SHA256
@@ -90,3 +90,14 @@ sudo axp connect office.conf
 ```
 
 Import requires Linux coreutils sha256sum, checks the local identity and prints the server certificate fingerprint. It creates a new profile using axp0, the registered client IP and the bundled certificate. Keep the local identity directory at the same path. Existing profiles are preserved. Use axp disconnect office.conf from the same network namespace to close the session.
+
+### Server-enforced IPv4 destinations
+
+```sh
+axp peer add peers.conf 10.99.1.1 alice0 alice.cert 10.99.1.2/30 10.99.1.2/32,192.168.71.0/24
+axp peer list peers.conf
+axp peer export peers.conf 10.99.1.1 10.97.0.1:9380 alice.bundle
+axp peer allow peers.conf 10.99.1.1 10.99.1.2/32
+```
+
+Each listed CIDR permits the authenticated peer to send IPv4 packets to that destination. The server checks before writing to TUN, drops packets with IPv4 options for restricted peers, and applies changes to active sessions. Updating the policy persists it in the manifest. Re-export and import a new profile to update the client's routes after changes. Existing entries and adds without destinations remain unrestricted; list labels them explicitly. Use peer allow to migrate each legacy entry.

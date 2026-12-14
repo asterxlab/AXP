@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT ROUTES NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -37,11 +37,10 @@ pub fn command(args: &[String]) -> Result<()> {
         return Err(HELP.into());
     };
     let (fields, output) = if verb == "export" {
-        let [ip, endpoint, routes, out] = fields else {
+        if !(3..=4).contains(&fields.len()) {
             return Err(HELP.into());
-        };
-        let _ = (ip, endpoint, routes);
-        (&fields[..3], Some(out))
+        }
+        (&fields[..fields.len() - 1], fields.last())
     } else {
         (fields, None)
     };
@@ -113,7 +112,15 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             } else {
                 "offline"
             };
-            rows.push(format!("{} {} {state}", peer.address, peer.interface));
+            rows.push(format!(
+                "{} {} {state} destinations={}",
+                peer.address,
+                peer.interface,
+                current.policies[&peer.address]
+                    .text
+                    .as_deref()
+                    .unwrap_or("unrestricted")
+            ));
         }
         if disk != current.text {
             for line in disk
@@ -137,15 +144,22 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
     if disk != current.text {
         return Err("manifest has unapplied edits; reload or restore it first".into());
     }
-    if let ["export", ip, endpoint, routes] = fields.as_slice() {
+    if let ["export", ip, endpoint, requested @ ..] = fields.as_slice() {
         let ip = ip.parse()?;
         let endpoint = endpoint.parse()?;
-        enrollment::validate(ip, endpoint, routes)?;
+
         let (cert, _) = current
             .peers
             .iter()
             .find(|(_, p)| p.address == ip)
             .ok_or("unknown client IP")?;
+        let routes = match (current.policies[&ip].text.as_deref(),requested) {
+            (Some(saved),[]) => saved,
+            (Some(saved),[r]) if *r == saved => saved,
+            (None,[r]) => *r,
+            _ => return Err("export uses the stored destinations; unrestricted legacy peers need explicit routes".into()),
+        };
+        enrollment::validate(ip, endpoint, routes)?;
         let server = fs::read(dir.join("server.cert"))?;
         return Ok(format!(
             "AXP-ENROLL-1\n{ip}\n{endpoint}\n{routes}\n{}\n{}\n",
@@ -154,7 +168,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         ));
     }
     let text = match fields.as_slice() {
-        ["add", ip, interface, cert, cidr] => {
+        ["add", ip, interface, cert, cidr, destinations @ ..] if destinations.len() <= 1 => {
             let client: std::net::Ipv4Addr = ip.parse()?;
             let (server, prefix) = cidr.split_once('/').ok_or("expected server CIDR")?;
             let server: std::net::Ipv4Addr = server.parse()?;
@@ -165,7 +179,33 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             {
                 return Err("expected distinct client and server addresses in one subnet".into());
             }
-            format!("{}\n{ip} {interface} {cert} {cidr}\n", disk.trim_end())
+            format!(
+                "{}\n{ip} {interface} {cert} {cidr} {}\n",
+                disk.trim_end(),
+                destinations.join("")
+            )
+        }
+        ["allow", ip, routes] => {
+            let ip: std::net::Ipv4Addr = ip.parse()?;
+            if !current.policies.contains_key(&ip) {
+                return Err("unknown client IP".into());
+            }
+            disk.lines()
+                .map(|line| {
+                    let parts: Vec<_> = line.split_whitespace().collect();
+                    if parts.first().and_then(|s| s.parse().ok()) == Some(ip) {
+                        format!(
+                            "{} {} {} {} {routes}\n",
+                            parts[0],
+                            parts[1],
+                            parts[2],
+                            parts.get(3).unwrap_or(&"-")
+                        )
+                    } else {
+                        format!("{line}\n")
+                    }
+                })
+                .collect()
         }
         ["revoke", ip] => {
             let ip: std::net::Ipv4Addr = ip.parse()?;
