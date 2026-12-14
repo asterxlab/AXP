@@ -31,6 +31,8 @@ jobs:
         run: cargo +stable fmt --all --check
       - name: Test workspace
         run: cargo +stable test --workspace --locked
+      - name: Report decoder heap budgets
+        run: cargo +stable test --locked -p axp-core --test heap_budget -- --nocapture --test-threads=1
       - name: Verify reconnects
         run: cargo +stable run --locked --bin axp-lab -- check
       - name: Check out v0.20.0

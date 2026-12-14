@@ -187,3 +187,147 @@ fn control_frames_have_zero_heap_budget() {
         assert_eq!(bytes, 0);
     }
 }
+
+// Allow a bounded allocation for std::io::Error and its diagnostic text.
+// The cap is total requested bytes per call, not retained process memory.
+const ERROR_BUDGET: usize = 256;
+
+fn rejection(version: u8, wire: &[u8], chunk: usize) -> (Option<io::ErrorKind>, usize) {
+    let (result, bytes) = measured(|| check_data(version, wire, chunk));
+    (result.err().map(|e| e.kind()), bytes)
+}
+
+fn shortest_rejection(
+    wire: &[u8],
+    expected: io::ErrorKind,
+    measure: impl Fn(&[u8]) -> (Option<io::ErrorKind>, usize),
+) -> usize {
+    (0..wire.len())
+        .find(|&end| {
+            let (error, cost) = measure(&wire[..end]);
+            error == Some(expected) && cost > ERROR_BUDGET
+        })
+        .unwrap_or(wire.len())
+}
+
+#[test]
+fn reduction_keeps_the_same_error_and_excess_allocation() {
+    use io::ErrorKind::{InvalidData, UnexpectedEof};
+    let wire = [0, 9, 3, 0, 0];
+    let end = shortest_rejection(&wire, InvalidData, |prefix| match prefix.len() {
+        0..=2 => (Some(UnexpectedEof), ERROR_BUDGET + 1),
+        3 => (Some(InvalidData), ERROR_BUDGET),
+        _ => (Some(InvalidData), ERROR_BUDGET + 1),
+    });
+    assert_eq!(end, 4);
+}
+
+fn check_rejection(version: u8, wire: &[u8], chunk: usize, expected: io::ErrorKind) -> usize {
+    let (kind, bytes) = rejection(version, wire, chunk);
+    if kind != Some(expected) || bytes > ERROR_BUDGET {
+        // Minimize only a budget regression preserving the expected error.
+        // Do not confuse a shorter, legitimately incomplete packet with a mismatch.
+        let end = if kind == Some(expected) {
+            shortest_rejection(wire, expected, |prefix| rejection(version, prefix, chunk))
+        } else {
+            wire.len()
+        };
+        panic!(
+            "version={version} chunk={chunk} expected={expected:?} got={kind:?} requested={bytes} fixture={:02x?}",
+            &wire[..end]
+        );
+    }
+    bytes
+}
+
+#[test]
+fn truncated_frames_have_bounded_error_cost() {
+    let mut wire = [0u8; ip::MTU + 2];
+    let length = (ip::MTU as u16).to_be_bytes();
+    wire[..2].copy_from_slice(&length);
+    wire[2] = 0x45;
+    wire[4..6].copy_from_slice(&length);
+    let mut peak = 0;
+    for version in 1..=3 {
+        for cut in 0..wire.len() {
+            for chunk in [1, wire.len()] {
+                peak = peak.max(check_rejection(
+                    version,
+                    &wire[..cut],
+                    chunk,
+                    io::ErrorKind::UnexpectedEof,
+                ));
+            }
+        }
+    }
+    eprintln!("truncated frames: peak requested bytes={peak}");
+}
+
+#[test]
+fn invalid_frames_have_bounded_error_cost() {
+    let mut peak = 0;
+    for version in 1..=3 {
+        for size in [1u16, 8, 10, 19, 1401, u16::MAX] {
+            peak = peak.max(check_rejection(
+                version,
+                &size.to_be_bytes(),
+                1,
+                io::ErrorKind::InvalidData,
+            ));
+        }
+        for header in [0x44, 0x46, 0x65] {
+            let mut frame = [0u8; 22];
+            frame[1] = 20;
+            frame[2] = header;
+            frame[5] = 20;
+            peak = peak.max(check_rejection(
+                version,
+                &frame,
+                7,
+                io::ErrorKind::InvalidData,
+            ));
+        }
+    }
+    for tag in 0..=u8::MAX {
+        if !matches!(tag, 1 | 2) {
+            peak = peak.max(check_rejection(
+                3,
+                &[0, 9, tag],
+                1,
+                io::ErrorKind::InvalidData,
+            ));
+        }
+    }
+    eprintln!("invalid frames: peak requested bytes={peak}");
+}
+
+#[test]
+fn heartbeat_errors_have_bounded_cost() {
+    use axp_core::ip::heartbeat::Heartbeat;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let tick = Duration::from_secs(1);
+    let mut peak = 0;
+    for (elapsed, nonce, expected) in [
+        (0, 1, io::ErrorKind::InvalidData),
+        (1, 0, io::ErrorKind::InvalidData),
+        (2, 1, io::ErrorKind::TimedOut),
+        (3, 1, io::ErrorKind::TimedOut),
+    ] {
+        let mut hb = Heartbeat::new(start, tick, tick).unwrap();
+        if elapsed > 0 {
+            hb.tick(start + tick).unwrap();
+        }
+        let now = start + tick * elapsed;
+        let before = hb.remaining(now);
+        let (outcome, cost) = measured(|| hb.received(now, &Frame::Pong(nonce)));
+        assert_eq!(outcome.err().unwrap().kind(), expected);
+        assert_eq!(hb.remaining(now), before);
+        assert!(
+            cost <= ERROR_BUDGET,
+            "elapsed={elapsed} nonce={nonce} requested={cost}"
+        );
+        peak = peak.max(cost);
+    }
+    eprintln!("heartbeat errors: peak requested bytes={peak}");
+}
