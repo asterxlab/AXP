@@ -27,6 +27,7 @@ pub fn run(
     socket.set_nonblocking(true)?;
     tls.set_buffer_limit(Some(16 * 1024));
     let mut decoder = ip::duplex::Decoder::default();
+    let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
     loop {
         loop {
@@ -86,10 +87,8 @@ pub fn run(
                     if let Ok(p) = Packet::parse(&packet[..n])
                         && outgoing(p)
                     {
-                        let mut frame = [0u8; ip::MTU + 2];
-                        frame[..2].copy_from_slice(&(n as u16).to_be_bytes());
-                        frame[2..n + 2].copy_from_slice(p.bytes());
-                        tls.writer().write_all(&frame[..n + 2])?;
+                        tls.writer()
+                            .write_all(ip::duplex::encode_into(p, &mut frame))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
