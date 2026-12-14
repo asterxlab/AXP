@@ -1,23 +1,14 @@
 use axp_lab::{Result, tls};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::SocketAddrV4;
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
 
-pub(super) fn network(value: &str) -> Result<(u32, u32)> {
-    let (address, prefix) = value.split_once('/').ok_or("expected IPv4/prefix")?;
-    let address = u32::from(address.parse::<Ipv4Addr>()?);
-    let prefix: u32 = prefix.parse()?;
-    if !(1..=32).contains(&prefix) {
-        return Err("expected prefix length 1..32".into());
-    }
-    Ok((address, u32::MAX << (32 - prefix)))
-}
-
+use axp_core::ip::network;
 pub fn run(command: &str, path: &Path) -> Result<()> {
     let path = path.canonicalize()?;
     // A kernel-owned abstract socket disappears even if the process is killed.

@@ -46,7 +46,7 @@ pub fn validate(ip: Ipv4Addr, endpoint: SocketAddrV4, routes: &str) -> Result<()
     }
     let mut seen = std::collections::HashSet::new();
     for route in routes.split(',') {
-        let (net, mask) = crate::profile::network(route)?;
+        let (net, mask) = axp_core::ip::network(route)?;
         if net & mask != net || u32::from(*endpoint.ip()) & mask == net || !seen.insert((net, mask))
         {
             return Err("invalid or duplicate split route".into());

@@ -22,40 +22,7 @@ type Registry = HashMap<Vec<u8>, Arc<Peer>>;
 #[path = "peer_admin.rs"]
 mod admin;
 pub use admin::command;
-#[derive(Clone, Default)]
-struct Destinations {
-    text: Option<String>,
-    networks: Vec<(u32, u32)>,
-}
-impl Destinations {
-    fn parse(value: Option<&str>) -> Result<Self> {
-        let mut networks = Vec::new();
-        if let Some(value) = value {
-            for route in value.split(',') {
-                let pair = crate::profile::network(route)?;
-                if pair.0 & pair.1 != pair.0 || networks.contains(&pair) {
-                    return Err("misaligned or duplicate destination".into());
-                }
-                networks.push(pair);
-            }
-        }
-        Ok(Self {
-            text: value.map(str::to_owned),
-            networks,
-        })
-    }
-    fn permits(&self, packet: &[u8]) -> bool {
-        if packet.is_empty() || self.text.is_none() {
-            return true;
-        }
-        // IPv4 options can change the forwarding destination.
-        if packet[0] != 0x45 {
-            return false;
-        }
-        let dest = u32::from_be_bytes(packet[16..20].try_into().unwrap());
-        self.networks.iter().any(|(net, mask)| dest & mask == *net)
-    }
-}
+use ip::Destinations;
 struct Generation {
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
@@ -120,16 +87,16 @@ fn exchange(
         access.socket = Some(tls.sock.try_clone()?);
     }
     let _session = SessionGuard(&peer.access);
+    let mut inbound_storage = [0; ip::MTU];
     let mut buffer = [0; 65536];
     loop {
-        let inbound = ip::receive(&mut tls)?;
-        if !inbound.is_empty() && inbound[12..16] != peer.address.octets() {
-            return Err("source address does not match authenticated peer".into());
-        }
-        {
+        if let Some(packet) = ip::receive_into(&mut tls, &mut inbound_storage)? {
+            if packet.source() != peer.address {
+                return Err("source address does not match authenticated peer".into());
+            }
             let policy = peer.policy.read().unwrap();
-            if policy.permits(&inbound) {
-                super::linux::deliver(&mut tunnel, &inbound)?;
+            if policy.permits(packet) {
+                super::linux::deliver(&mut tunnel, packet.bytes())?;
             }
         }
         let size = match tunnel.read(&mut buffer) {
@@ -137,12 +104,10 @@ fn exchange(
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
             Err(e) => return Err(e.into()),
         };
-        let packet = if size >= 20 && buffer[0] >> 4 == 4 && buffer[16..20] == peer.address.octets()
-        {
-            &buffer[..size]
-        } else {
-            &[]
-        };
+        let packet = ip::Packet::parse(&buffer[..size])
+            .ok()
+            .filter(|packet| packet.destination() == peer.address)
+            .map_or(&[][..], |packet| packet.bytes());
         ip::send(&mut tls, packet)?;
     }
 }

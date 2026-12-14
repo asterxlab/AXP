@@ -1,6 +1,50 @@
 //! Experimental point-to-point IPv4 packet exchange over an authenticated stream.
 use std::io::{self, Read, Write};
 
+use std::net::Ipv4Addr;
+#[path = "ip_policy.rs"]
+mod policy;
+pub use policy::{Destinations, network};
+
+/// Borrowed IPv4 packet with a validated header and total length.
+#[derive(Clone, Copy, Debug)]
+pub struct Packet<'a>(&'a [u8]);
+
+impl<'a> Packet<'a> {
+    pub fn parse(bytes: &'a [u8]) -> io::Result<Self> {
+        validate(bytes)?;
+        if bytes.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self(bytes))
+    }
+    pub fn source(self) -> Ipv4Addr {
+        Ipv4Addr::new(self.0[12], self.0[13], self.0[14], self.0[15])
+    }
+    pub fn destination(self) -> Ipv4Addr {
+        Ipv4Addr::new(self.0[16], self.0[17], self.0[18], self.0[19])
+    }
+    pub fn bytes(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// Read one exchange into caller-owned storage. An empty poll returns None.
+pub fn receive_into<'a>(
+    stream: &mut impl Read,
+    storage: &'a mut [u8; MTU],
+) -> io::Result<Option<Packet<'a>>> {
+    let mut length = [0; 2];
+    stream.read_exact(&mut length)?;
+    let size = usize::from(u16::from_be_bytes(length));
+    if size == 0 {
+        return Ok(None);
+    }
+    let packet = storage.get_mut(..size).ok_or_else(invalid)?;
+    stream.read_exact(packet)?;
+    Ok(Some(Packet::parse(packet)?))
+}
+
 pub const ALPN: &[u8] = b"axp-ip/0.1";
 pub const MTU: usize = 1400;
 
@@ -32,16 +76,8 @@ pub fn send(stream: &mut impl Write, packet: &[u8]) -> io::Result<()> {
 }
 
 pub fn receive(stream: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut length = [0; 2];
-    stream.read_exact(&mut length)?;
-    let size = usize::from(u16::from_be_bytes(length));
-    if size > MTU {
-        return Err(invalid());
-    }
-    let mut packet = vec![0; size];
-    stream.read_exact(&mut packet)?;
-    validate(&packet)?;
-    Ok(packet)
+    let mut storage = [0; MTU];
+    Ok(receive_into(stream, &mut storage)?.map_or_else(Vec::new, |packet| packet.bytes().to_vec()))
 }
 
 #[cfg(test)]

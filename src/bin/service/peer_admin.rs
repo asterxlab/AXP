@@ -117,8 +117,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                 peer.address,
                 peer.interface,
                 current.policies[&peer.address]
-                    .text
-                    .as_deref()
+                    .as_config()
                     .unwrap_or("unrestricted")
             ));
         }
@@ -153,7 +152,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             .iter()
             .find(|(_, p)| p.address == ip)
             .ok_or("unknown client IP")?;
-        let routes = match (current.policies[&ip].text.as_deref(),requested) {
+        let routes = match (current.policies[&ip].as_config(),requested) {
             (Some(saved),[]) => saved,
             (Some(saved),[r]) if *r == saved => saved,
             (None,[r]) => *r,
