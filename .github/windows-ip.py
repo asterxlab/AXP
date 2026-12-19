@@ -1,4 +1,4 @@
-"""Exercise Windows packet framing and TLS without touching system routes."""
+"""Exercise Windows packet framing and TLS and optional Wintun fallback protection."""
 from contextlib import ExitStack
 from pathlib import Path
 import shutil
@@ -69,43 +69,59 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 total = (total & 65535) + (total >> 16)
             return struct.pack("!H", total ^ 65535)
 
-        server = launch("server", "127.0.0.1:0")
-        endpoint = server.stderr.readline().decode().split()[1]
-        client = launch("client", endpoint, "AXPTest", "10.241.93.1/30")
-        try:
-            assert b"adapter ready" in client.stderr.readline()
-            for _ in range(30):
-                routes = subprocess.check_output(["route.exe", "print", "-4", "10.241.93.*"])
-                if b"10.241.93.0" in routes and b"10.241.93.1" in routes:
-                    break
-                time.sleep(0.2)
-            print(routes.decode(errors="replace"))
-            subprocess.run(["netsh.exe", "interface", "ipv4", "show", "addresses", "name=AXPTest"])
-            time.sleep(1)
-            ping = subprocess.Popen(["ping.exe", "-4", "-n", "1", "-w", "4000", "-S", "10.241.93.1", "10.241.93.2"])
-            stack.callback(stop, ping)
-            while ping.poll() is None:
-                prefix = server.stdout.read(2)
-                assert len(prefix) == 2
-                packet = bytearray(server.stdout.read(int.from_bytes(prefix, "big")))
-                if packet:
-                    print("Wintun IPv4 header", packet[:20].hex())
-                if (len(packet) >= 28 and packet[0] == 69 and packet[9] == 1 and
-                        packet[12:20] == bytes([10, 241, 93, 1, 10, 241, 93, 2]) and packet[20] == 8):
-                    packet[12:20] = packet[16:20] + packet[12:16]
-                    packet[20:24] = bytes(4)
-                    packet[22:24] = checksum(packet[20:])
-                    server.stdin.write(prefix + packet)
+        def echo(server, source, requests):
+            try:
+                while True:
+                    prefix = server.stdout.read(2)
+                    if len(prefix) != 2:
+                        return
+                    packet = bytearray(server.stdout.read(int.from_bytes(prefix, "big")))
+                    if (len(packet) >= 28 and packet[0] == 69 and packet[9] == 1 and
+                            packet[12:20] == bytes([10, 241, 93, source, 10, 241, 93, 2]) and packet[20] == 8):
+                        requests.append(packet[24:28])
+                        packet[12:20] = packet[16:20] + packet[12:16]
+                        packet[20:24] = bytes(4)
+                        packet[22:24] = checksum(packet[20:])
+                        server.stdin.write(prefix + packet)
+                    else:
+                        server.stdin.write(bytes(2))
                     server.stdin.flush()
+            except BrokenPipeError:
+                return
+
+        def tunnel(name, source, prefix, *flags):
+            server = launch("server", "127.0.0.1:0")
+            endpoint = server.stderr.readline().decode().split()[1]
+            requests = []
+            threading.Thread(target=echo, args=(server, source, requests), daemon=True).start()
+            client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
+            for line in client.stderr:
+                print(line, flush=True)
+                if b"adapter ready" in line:
                     break
-                server.stdin.write(bytes(2))
-                server.stdin.flush()
             else:
-                raise RuntimeError("no ICMP echo received through Wintun")
-            assert ping.wait(timeout=6) == 0
-            print("Windows Wintun ping through AXP-IP passed")
-        finally:
-            stop(server)
-            if client.poll() is None:
-                client.wait(timeout=10)
-            print(client.stdout.read(), client.stderr.read())
+                raise RuntimeError("adapter setup failed")
+            time.sleep(2)
+            return client, requests
+
+        def ping(source, requests, allowed):
+            before = len(requests)
+            result = subprocess.run(["ping.exe", "-4", "-n", "1", "-w", "2500",
+                                     "-S", f"10.241.93.{source}", "10.241.93.2"], timeout=6)
+            assert (result.returncode == 0) == allowed
+            assert (len(requests) > before) == allowed
+
+        release = [BIN / "axp.exe", "tun", "release-guard", "10.241.93.1/30"]
+        fallback, backup = tunnel("AXPBackup", 5, 29)
+        ping(5, backup, True)
+        client, protected = tunnel("AXPTest", 1, 30, "--kill-switch")
+        assert subprocess.run(release, timeout=5).returncode != 0
+        ping(1, protected, True)
+        stop(client)
+        time.sleep(2)
+        assert fallback.poll() is None
+        ping(5, backup, False)
+        subprocess.run(release, check=True, timeout=5)
+        ping(5, backup, True)
+        subprocess.run(release, check=True, timeout=5)
+        print("Windows Wintun ping, crash guard and release passed")

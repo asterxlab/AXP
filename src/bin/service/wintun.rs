@@ -55,7 +55,12 @@ impl Drop for Adapter {
 }
 
 impl Adapter {
-    pub(super) fn open(name: &str, cidr: &str, endpoint: std::net::SocketAddr) -> Result<Self> {
+    pub(super) fn open(
+        name: &str,
+        cidr: &str,
+        endpoint: std::net::SocketAddr,
+        guard: Option<&super::guard::Guard>,
+    ) -> Result<Self> {
         let (address, mask) = ip::network(cidr)?;
         let prefix = mask.count_ones();
         if !(24..=31).contains(&prefix)
@@ -147,6 +152,12 @@ impl Adapter {
         let status = unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) };
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32).into());
+        }
+        if let Some(guard) = guard {
+            guard.update(Some(luid))?;
+            eprintln!(
+                "AXP IPv4 guard installed for {cidr}. Remove after exit with axp tun release-guard {cidr}"
+            );
         }
         let system = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
         let netsh = std::path::PathBuf::from(system).join("System32/netsh.exe");

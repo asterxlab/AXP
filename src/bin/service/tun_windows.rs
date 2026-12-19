@@ -8,9 +8,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "windows_guard.rs"]
+mod guard;
 #[path = "wintun.rs"]
 mod wintun;
-const HELP: &str = "axp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX (Wintun, Administrator)\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+const HELP: &str = "axp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
 
 fn connect(server: bool, dir: &Path, endpoint: SocketAddr) -> Result<(Connection, TcpStream)> {
     let (mut conn, mut socket) = if server {
@@ -70,14 +72,24 @@ pub fn run() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
-    if let [role, dir, endpoint, name, cidr] = args.as_slice() {
+    if let [command, cidr] = args.as_slice()
+        && command == "release-guard"
+    {
+        return guard::Guard::acquire(cidr)?.update(None);
+    }
+    if let [role, dir, endpoint, name, cidr, options @ ..] = args.as_slice() {
+        let guard = match options {
+            [] => None,
+            [flag] if flag == "--kill-switch" => Some(guard::Guard::acquire(cidr)?),
+            _ => return Err(HELP.into()),
+        };
         let server = match role.as_str() {
             "server" => true,
             "client" => false,
             _ => return Err(HELP.into()),
         };
         let endpoint = endpoint.parse()?;
-        let adapter = wintun::Adapter::open(name, cidr, endpoint)?;
+        let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref())?;
         let (conn, socket) = connect(server, dir.as_ref(), endpoint)?;
         return match conn {
             Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false),
