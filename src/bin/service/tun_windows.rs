@@ -1,0 +1,84 @@
+//! Windows packet bridge. Keep stdout exclusively for length-prefixed frames.
+use axp_core::ip::{self, Exchange};
+use axp_lab::{Result, tls};
+use rustls::{ClientConnection, Connection, ServerConnection, StreamOwned};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const HELP: &str = "axp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+
+fn connect(server: bool, dir: &Path, endpoint: SocketAddr) -> Result<(Connection, TcpStream)> {
+    let (mut conn, mut socket) = if server {
+        let mut cfg = tls::server(dir)?;
+        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        let listener = TcpListener::bind(endpoint)?;
+        eprintln!("READY {}", listener.local_addr()?);
+        (
+            Connection::Server(ServerConnection::new(cfg)?),
+            listener.accept()?.0,
+        )
+    } else {
+        let (mut cfg, name) = tls::tunnel_client(dir, None, "axp.test")?;
+        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        (
+            Connection::Client(ClientConnection::new(cfg, name)?),
+            TcpStream::connect_timeout(&endpoint, Duration::from_secs(5))?,
+        )
+    };
+    tls::configure(&socket)?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut socket)?;
+    }
+    if conn.alpn_protocol() != Some(ip::ALPN) {
+        return Err("AXP-IP negotiation failed".into());
+    }
+    Ok((conn, socket))
+}
+
+fn bridge(stream: impl Read + Write, server: bool) -> Result<()> {
+    let mut wire = if server {
+        Exchange::server(stream)
+    } else {
+        Exchange::client(stream)
+    };
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut buf = [0; ip::MTU];
+    loop {
+        if !server {
+            let packet = ip::receive_into(&mut input, &mut buf)?;
+            wire.send(packet.map_or(&[], |p| p.bytes()))?;
+        }
+        let packet = wire.receive(&mut buf)?;
+        ip::send(&mut output, packet.map_or(&[], |p| p.bytes()))?;
+        output.flush()?;
+        if server {
+            let packet = ip::receive_into(&mut input, &mut buf)?;
+            wire.send(packet.map_or(&[], |p| p.bytes()))?;
+        }
+    }
+}
+
+pub fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--help"] {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let [role, dir, endpoint] = args.as_slice() else {
+        return Err(HELP.into());
+    };
+    let server = match role.as_str() {
+        "pipe-server" => true,
+        "pipe-client" => false,
+        _ => return Err(HELP.into()),
+    };
+    let (conn, socket) = connect(server, dir.as_ref(), endpoint.parse()?)?;
+    match conn {
+        Connection::Client(c) => bridge(StreamOwned::new(c, socket), false),
+        Connection::Server(c) => bridge(StreamOwned::new(c, socket), true),
+    }
+}

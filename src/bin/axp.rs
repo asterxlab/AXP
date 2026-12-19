@@ -11,7 +11,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   release-guard PROFILE  Remove a stale Linux IPv4 guard
   import     Import a Linux client enrollment bundle
   peer       Add, list or revoke server peers (Linux)
-  tun        Run the IPv4 tunnel (Linux)
+  tun        Run IP tunnel tools (Linux or Windows)
 
 Use axp <command> --help for component options.";
 
@@ -35,6 +35,7 @@ fn run() -> io::Result<i32> {
         {
             "axp-tun"
         }
+        Some("tun") if cfg!(windows) => "axp-tun",
         Some("tun") => {
             eprintln!("axp tun requires Linux");
             return Ok(2);

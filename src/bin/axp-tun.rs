@@ -16,7 +16,16 @@ fn main() -> axp_lab::Result<()> {
     linux::run()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[path = "service/tun_windows.rs"]
+mod windows;
+
+#[cfg(windows)]
+fn main() -> axp_lab::Result<()> {
+    windows::run()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {
     eprintln!("axp-tun requires Linux TUN");
     std::process::exit(1);

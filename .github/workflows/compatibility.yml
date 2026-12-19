@@ -70,6 +70,10 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: python .github/multi_server.py --netns
+      - name: Verify Windows AXP-IP packet transport over mutual TLS
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: python .github/windows-ip.py
       - name: Exercise three Windows servers on loopback
         if: runner.os == 'Windows'
         timeout-minutes: 3
