@@ -1,0 +1,226 @@
+use axp_lab::{
+    Result,
+    ip::{
+        self,
+        quic::{Delivery, Payload},
+    },
+    quic, tls,
+};
+use std::{
+    net::{TcpListener, TcpStream},
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
+
+async fn pair(
+    bad_client: bool,
+    bad_server: bool,
+) -> Result<(
+    quinn::Endpoint,
+    quinn::Endpoint,
+    quinn::Connection,
+    quinn::Connection,
+)> {
+    let (cc, sc) = tls::configs(bad_client, bad_server)?;
+    let addr = "127.0.0.1:0".parse()?;
+    let server = quic::server(addr, sc)?;
+    let client = quic::client(addr, cc)?;
+    let dial = client.connect(server.local_addr()?, "axp.test")?;
+    let accept = async { server.accept().await.unwrap().await };
+    let (c, s) = tokio::try_join!(dial, accept)?;
+    Ok((client, server, c, s))
+}
+
+fn packet(n: usize, v6: bool) -> Vec<u8> {
+    let mut p = vec![0; n];
+    if v6 {
+        p[0] = 0x60;
+        p[4..6].copy_from_slice(&((n - 40) as u16).to_be_bytes());
+        p[6] = 59;
+    } else {
+        p[0] = 0x45;
+        p[2..4].copy_from_slice(&(n as u16).to_be_bytes());
+    }
+    p
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn untrusted_peers_are_rejected() {
+    for (c, s) in [(true, false), (false, true)] {
+        assert!(
+            timeout(Duration::from_secs(6), pair(c, s))
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let (_client, _server, c, s) = pair(false, false).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(quic::pump(
+            s,
+            |_| Ok(0),
+            move |p| {
+                tx.try_send(p.to_vec()).unwrap();
+                Ok(())
+            },
+        ));
+        for v6 in [false, true] {
+            let p = packet(96, v6);
+            assert_eq!(
+                quic::send(&c, Payload::parse(&p)?).await?,
+                Delivery::Datagram
+            );
+            assert_eq!(rx.recv().await.unwrap(), p);
+            let p = packet(ip::MTU, v6);
+            let mut uni = c.open_uni().await?;
+            uni.write_all(&p[..17]).await?;
+            uni.write_all(&p[17..]).await?;
+            uni.finish()?;
+            assert_eq!(rx.recv().await.unwrap(), p);
+        }
+        c.send_datagram(vec![0; 48].into())?;
+        assert!(task.await?.is_err());
+        assert!(rx.recv().await.is_none());
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "manual loopback latency comparison"]
+async fn compare_tcp_quic() -> Result<()> {
+    const N: usize = 200;
+    let p = packet(512, false);
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let worker = std::thread::spawn(move || -> Result<()> {
+        let socket = listener.accept()?.0;
+        tls::configure(&socket)?;
+        let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(sc)?, socket);
+        for _ in 0..=N {
+            let data = ip::receive(&mut stream)?;
+            ip::send(&mut stream, &data)?;
+        }
+        Ok(())
+    });
+    let socket = TcpStream::connect(address)?;
+    tls::configure(&socket)?;
+    let mut tcp = rustls::StreamOwned::new(
+        rustls::ClientConnection::new(cc, "axp.test".try_into()?)?,
+        socket,
+    );
+    let mut tcp_times = Vec::new();
+    for i in 0..=N {
+        let now = Instant::now();
+        ip::send(&mut tcp, &p)?;
+        assert_eq!(ip::receive(&mut tcp)?, p);
+        if i > 0 {
+            tcp_times.push(now.elapsed());
+        }
+    }
+    worker.join().unwrap()?;
+    let (_client, _server, c, s) = pair(false, false).await?;
+    let mut udp_times = Vec::new();
+    timeout(Duration::from_secs(20), async {
+        for i in 0..=N {
+            let now = Instant::now();
+            quic::send(&c, Payload::parse(&p)?).await?;
+            let received = s.read_datagram().await?;
+            quic::send(&s, Payload::parse(&received)?).await?;
+            assert_eq!(c.read_datagram().await?.as_ref(), p.as_slice());
+            if i > 0 {
+                udp_times.push(now.elapsed());
+            }
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    for (label, mut times) in [("TCP+TLS", tcp_times), ("QUIC DATAGRAM", udp_times)] {
+        times.sort();
+        println!(
+            "{label} loopback 512 bytes n={N} median={:?} p95={:?}",
+            times[N / 2],
+            times[N * 95 / 100 - 1]
+        );
+    }
+    Ok(())
+}
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires elevated Wintun and paired CI identities"]
+async fn windows_quic_adapter() -> Result<()> {
+    use std::process::{Child, Command};
+    struct Stop(Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("AXP_TEST_IDENTITIES").unwrap());
+    let server = quic::server("127.0.0.1:0".parse()?, tls::server(&root.join("server"))?)?;
+    let mut client = Stop(
+        Command::new(env!("CARGO_BIN_EXE_axp-tun"))
+            .arg("quic-client")
+            .arg(root.join("client"))
+            .arg(server.local_addr()?.to_string())
+            .args(["AXPQuic", "10.241.97.1/30"])
+            .spawn()?,
+    );
+    let conn = timeout(Duration::from_secs(15), async {
+        server.accept().await.unwrap().await
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let ping = tokio::task::spawn_blocking(|| {
+        Command::new("ping.exe")
+            .args([
+                "-4",
+                "-n",
+                "1",
+                "-w",
+                "3000",
+                "-S",
+                "10.241.97.1",
+                "10.241.97.2",
+            ])
+            .status()
+    });
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let mut p = conn.read_datagram().await?.to_vec();
+            if p.len() < 28
+                || p[0] != 0x45
+                || p[9] != 1
+                || p[20] != 8
+                || p[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
+            {
+                continue;
+            }
+            p[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
+            p[20] = 0;
+            p[22..24].fill(0);
+            let mut sum = p[20..]
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
+                .sum::<u32>();
+            while sum > 65535 {
+                sum = (sum >> 16) + (sum & 65535);
+            }
+            p[22..24].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+            quic::send(&conn, Payload::parse(&p)?).await?;
+            break;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    assert!(ping.await??.success());
+    assert!(client.0.try_wait()?.is_none());
+    Ok(())
+}

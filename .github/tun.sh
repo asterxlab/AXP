@@ -40,6 +40,24 @@ export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
 # Both families share one TLS session. No IPv6 path exists on the underlay.
 ip -n "$client" -6 addr add fd94::1/64 dev axp0 nodad
 ip -n "$server" -6 addr add fd94::2/64 dev axp0 nodad
+# Dedicated UDP port with no TCP listener. Both IPv4 and IPv6 traverse QUIC.
+ip netns exec "$server" "$bin/axp-tun" quic-server "$work/server" 10.93.0.2:9382 axp0 >"$work/server.log" 2>&1 &
+qs=$!
+pids+=("$qs")
+for i in {1..60}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
+grep '^READY' "$work/server.log"
+ip netns exec "$client" "$bin/axp-tun" quic-client "$work/client" 10.93.0.2:9382 axp0 >"$work/client.log" 2>&1 &
+qc=$!
+pids+=("$qc")
+for i in {1..80}; do grep -q 'QUIC adapter ready' "$work/client.log" && break; sleep .1; done
+if ! ip netns exec "$client" ping -4 -c 2 -w 5 10.94.0.2 ||
+   ! ip netns exec "$server" ping -6 -c 2 -w 5 -M do -s 1352 fd94::1; then
+    cat "$work/client.log" "$work/server.log"
+    exit 1
+fi
+kill "$qc" "$qs"
+wait "$qc" || true
+wait "$qs" || true
 ip netns exec "$server" "$bin/axp-tun" server-dual "$work/server" 10.93.0.2:9381 axp0 >"$work/server.log" 2>&1 &
 dual_server=$!
 pids+=("$dual_server")

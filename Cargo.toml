@@ -13,3 +13,5 @@ axp-core = { path = "axp-core" }
 rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
 rcgen = "0.14"
 
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "net", "sync"] }

@@ -1,6 +1,7 @@
 """Exercise Windows packet framing and TLS and optional Wintun fallback protection."""
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import base64
 import socket
 import ssl
@@ -291,3 +292,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             assert set(replies) == {"pong", "ipv4", "ipv6", "closed"}, replies
             assert replies.count("pong") == 2
             print("Windows AXP-IP/0.5 dual-stack reconnect and traffic passed")
+
+    if "--wintun" in sys.argv:
+        subprocess.run(["cargo", "+stable", "test", "--locked", "--release", "--test", "quic",
+                        "windows_quic_adapter", "--", "--ignored", "--exact", "--nocapture"],
+                       env={**os.environ, "AXP_TEST_IDENTITIES": str(root)}, check=True, timeout=60)

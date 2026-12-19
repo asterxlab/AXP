@@ -48,6 +48,8 @@ jobs:
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
       - name: Build native binaries
         run: cargo +stable build --release --locked
+      - name: Report loopback TCP and QUIC round trips
+        run: cargo +stable test --release --locked --test quic compare_tcp_quic -- --ignored --exact --nocapture
       - name: Verify AXP-IP version negotiation
         run: cargo +stable run --release --locked --bin axp-lab -- compat
       - name: Test native service lifecycle
@@ -70,9 +72,9 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: python .github/multi_server.py --netns
-      - name: Verify Windows AXP-IP packet transport over mutual TLS
+      - name: Verify Windows TCP and QUIC over Wintun
         if: runner.os == 'Windows'
-        timeout-minutes: 2
+        timeout-minutes: 4
         shell: pwsh
         run: |
           Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile target/wintun.zip

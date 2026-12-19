@@ -16,7 +16,7 @@ mod guard;
 mod profile;
 #[path = "wintun.rs"]
 mod wintun;
-const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [IPV6/64] [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server|quic-client|quic-server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [IPV6/64] [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
 
 fn connect(
     server: bool,
@@ -117,11 +117,20 @@ pub fn run() -> Result<()> {
             _ => return Err(HELP.into()),
         };
         let server = match role.as_str() {
-            "server" => true,
-            "client" => false,
+            "server" | "quic-server" => true,
+            "client" | "quic-client" => false,
             _ => return Err(HELP.into()),
         };
         let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6)?;
+        if role.starts_with("quic-") {
+            return axp_lab::quic::run(
+                server,
+                dir.as_ref(),
+                endpoint,
+                |buf| adapter.read(buf),
+                |data| adapter.write(data),
+            );
+        }
         let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint, None)?;
         if address6.is_some() {
             return dual::pump(&adapter, conn, socket, server, || Ok(false));

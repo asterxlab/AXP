@@ -119,7 +119,7 @@ mod linux {
         }
         if args == ["--help"] {
             println!(
-                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -135,12 +135,23 @@ mod linux {
         }
         let [role, dir, address, interface] = args.as_slice() else {
             return Err(
-                "usage: axp-tun client|server|client-dual|server-dual IDENTITY_DIR IP:PORT TUN"
+                "usage: axp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
                     .into(),
             );
         };
         let address: SocketAddr = address.parse()?;
         match role.as_str() {
+            "quic-client" | "quic-server" => {
+                let mut reader = attach(interface, false)?;
+                let mut writer = reader.try_clone()?;
+                axp_lab::quic::run(
+                    role == "quic-server",
+                    dir.as_ref(),
+                    address,
+                    |buf| reader.read(buf),
+                    |bytes| deliver(&mut writer, bytes),
+                )
+            }
             "serve-peers" => super::peers::serve(dir.as_ref(), address, interface.as_ref()),
             "server" | "server-dual" => {
                 let mut cfg = tls::server(dir.as_ref())?;
