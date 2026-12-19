@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         stack.callback(stop, proc)
-        timer = threading.Timer(60, stop, args=(proc,))
+        timer = threading.Timer(95, stop, args=(proc,))
         timer.start()
         stack.callback(timer.cancel)
         return proc
@@ -61,6 +61,28 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     assert client.wait(timeout=5) != 0
     assert b"invalid AXP-IP" in client.stderr.read()
     print("Windows AXP-IP mTLS packet exchange passed")
+
+    profile = root / "windows.conf"
+    connect = [BIN / "axp.exe", "connect", profile]
+    disconnect = [BIN / "axp.exe", "disconnect", profile]
+
+    def configure(endpoint, name="AXPManaged"):
+        profile.write_text(
+            f"interface={name}\nidentity=client\nserver={endpoint}\n"
+            "server_name=localhost\naddress=10.241.93.1/30\nkill_switch=on\n",
+            encoding="utf-8-sig",
+        )
+
+    for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
+                         ("kill_switch=maybe", "kill_switch must be"),
+                         ("server_name=localhost\naddress6=fd71::1/128", "unsupported Windows"),
+                         ("server_name=localhost\ninterface=duplicate", "duplicate")):
+        configure("127.0.0.1:9380")
+        key = bad.split("=")[0]
+        lines = profile.read_text(encoding="utf-8-sig").splitlines()
+        profile.write_text("\n".join(bad if line.startswith(key+"=") else line for line in lines), encoding="utf-8")
+        rejected = subprocess.run(connect, capture_output=True, timeout=10)
+        assert rejected.returncode and message.encode() in rejected.stderr, rejected.stderr
 
     if "--wintun" in sys.argv:
         def checksum(data):
@@ -94,7 +116,12 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             endpoint = server.stderr.readline().decode().split()[1]
             requests = []
             threading.Thread(target=echo, args=(server, source, requests), daemon=True).start()
-            client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
+            if name.startswith("AXPManaged"):
+                configure(endpoint, name)
+                client = subprocess.Popen(connect, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stack.callback(stop, client)
+            else:
+                client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
             for line in client.stderr:
                 print(line, flush=True)
                 if b"adapter ready" in line:
@@ -136,3 +163,17 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         ping(5, backup, True)
         subprocess.run(release, check=True, timeout=5)
         print("Windows Wintun ping, crash guard and release passed")
+        managed, packets = tunnel("AXPManaged", 1, 30)
+        duplicate = subprocess.run(connect, capture_output=True, timeout=5)
+        assert duplicate.returncode and b"already active" in duplicate.stderr
+        ping(1, packets, True)
+        stop(managed)
+        time.sleep(2)
+        ping(5, backup, False)
+        managed, packets = tunnel("AXPManaged2", 1, 30)
+        ping(1, packets, True)
+        subprocess.run(disconnect, check=True, timeout=20)
+        assert managed.wait(timeout=5) == 0
+        assert subprocess.run(disconnect, timeout=5).returncode != 0
+        ping(5, backup, True)
+        print("Windows managed profile crash, restart and clean shutdown passed")

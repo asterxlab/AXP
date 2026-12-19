@@ -10,11 +10,21 @@ use std::time::Duration;
 
 #[path = "windows_guard.rs"]
 mod guard;
+#[path = "windows_profile.rs"]
+mod profile;
 #[path = "wintun.rs"]
 mod wintun;
-const HELP: &str = "axp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
 
-fn connect(server: bool, dir: &Path, endpoint: SocketAddr) -> Result<(Connection, TcpStream)> {
+fn connect(
+    server: bool,
+    dir: &Path,
+    endpoint: SocketAddr,
+    client_config: Option<(
+        Arc<rustls::ClientConfig>,
+        rustls::pki_types::ServerName<'static>,
+    )>,
+) -> Result<(Connection, TcpStream)> {
     let (mut conn, mut socket) = if server {
         let mut cfg = tls::server(dir)?;
         Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
@@ -25,7 +35,10 @@ fn connect(server: bool, dir: &Path, endpoint: SocketAddr) -> Result<(Connection
             listener.accept()?.0,
         )
     } else {
-        let (mut cfg, name) = tls::tunnel_client(dir, None, "axp.test")?;
+        let (mut cfg, name) = match client_config {
+            Some(c) => c,
+            None => tls::tunnel_client(dir, None, "axp.test")?,
+        };
         Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
         (
             Connection::Client(ClientConnection::new(cfg, name)?),
@@ -72,6 +85,11 @@ pub fn run() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if let [command, path] = args.as_slice()
+        && matches!(command.as_str(), "connect" | "disconnect")
+    {
+        return profile::run(command, path.as_ref());
+    }
     if let [command, cidr] = args.as_slice()
         && command == "release-guard"
     {
@@ -90,10 +108,10 @@ pub fn run() -> Result<()> {
         };
         let endpoint = endpoint.parse()?;
         let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref())?;
-        let (conn, socket) = connect(server, dir.as_ref(), endpoint)?;
+        let (conn, socket) = connect(server, dir.as_ref(), endpoint, None)?;
         return match conn {
-            Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false),
-            Connection::Server(c) => adapter.pump(StreamOwned::new(c, socket), true),
+            Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false, || Ok(false)),
+            Connection::Server(c) => adapter.pump(StreamOwned::new(c, socket), true, || Ok(false)),
         };
     }
     let [role, dir, endpoint] = args.as_slice() else {
@@ -104,7 +122,7 @@ pub fn run() -> Result<()> {
         "pipe-client" => false,
         _ => return Err(HELP.into()),
     };
-    let (conn, socket) = connect(server, dir.as_ref(), endpoint.parse()?)?;
+    let (conn, socket) = connect(server, dir.as_ref(), endpoint.parse()?, None)?;
     match conn {
         Connection::Client(c) => bridge(StreamOwned::new(c, socket), false),
         Connection::Server(c) => bridge(StreamOwned::new(c, socket), true),

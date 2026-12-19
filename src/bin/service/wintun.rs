@@ -228,7 +228,12 @@ impl Adapter {
         }
         Ok(())
     }
-    pub(super) fn pump(&self, stream: impl Read + Write, server: bool) -> Result<()> {
+    pub(super) fn pump(
+        &self,
+        stream: impl Read + Write,
+        server: bool,
+        stop: impl Fn() -> Result<bool>,
+    ) -> Result<()> {
         let mut wire = if server {
             Exchange::server(stream)
         } else {
@@ -237,6 +242,9 @@ impl Adapter {
         let mut buf = [0; ip::MTU];
         eprintln!("AXP adapter ready");
         loop {
+            if stop()? {
+                return Ok(());
+            }
             if server && let Some(p) = wire.receive(&mut buf)? {
                 self.write(p)?;
             }

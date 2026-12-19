@@ -1,12 +1,15 @@
 //! Unified command-line entry point for the native AXP tools.
 use std::{env, io, process::Command};
+#[cfg(windows)]
+#[path = "service/tun_windows.rs"]
+mod windows;
 
 const HELP: &str = "Usage: axp <command> [arguments]
 
   client     Configure or run an AXP client
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
-  connect PROFILE     Start a Linux split tunnel in the foreground
+  connect PROFILE     Start a Linux or Windows tunnel in the foreground
   disconnect PROFILE  Stop the managed tunnel
   release-guard PROFILE  Remove a stale Linux IPv4 guard
   import     Import a Linux client enrollment bundle
@@ -27,9 +30,16 @@ fn run() -> io::Result<i32> {
             println!("axp {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
         }
+        #[cfg(windows)]
+        Some("connect" | "disconnect") => {
+            return windows::run()
+                .map(|_| 0)
+                .map_err(|e| io::Error::other(e.to_string()));
+        }
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
+        #[cfg(target_os = "linux")]
         Some("connect" | "disconnect" | "release-guard" | "import" | "peer" | "tun")
             if cfg!(target_os = "linux") =>
         {
