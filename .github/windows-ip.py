@@ -74,13 +74,22 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         client = launch("client", endpoint, "AXPTest", "10.241.93.1/30")
         try:
             assert b"adapter ready" in client.stderr.readline()
-            time.sleep(2)
-            ping = subprocess.Popen(["ping.exe", "-4", "-n", "1", "-w", "4000", "10.241.93.2"])
+            for _ in range(30):
+                routes = subprocess.check_output(["route.exe", "print", "-4", "10.241.93.*"])
+                if b"10.241.93.0" in routes and b"10.241.93.1" in routes:
+                    break
+                time.sleep(0.2)
+            print(routes.decode(errors="replace"))
+            subprocess.run(["netsh.exe", "interface", "ipv4", "show", "addresses", "name=AXPTest"])
+            time.sleep(1)
+            ping = subprocess.Popen(["ping.exe", "-4", "-n", "1", "-w", "4000", "-S", "10.241.93.1", "10.241.93.2"])
             stack.callback(stop, ping)
             while ping.poll() is None:
                 prefix = server.stdout.read(2)
                 assert len(prefix) == 2
                 packet = bytearray(server.stdout.read(int.from_bytes(prefix, "big")))
+                if packet:
+                    print("Wintun IPv4 header", packet[:20].hex())
                 if (len(packet) >= 28 and packet[0] == 69 and packet[9] == 1 and
                         packet[12:20] == bytes([10, 241, 93, 1, 10, 241, 93, 2]) and packet[20] == 8):
                     packet[12:20] = packet[16:20] + packet[12:16]
