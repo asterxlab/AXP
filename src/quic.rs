@@ -123,13 +123,35 @@ pub async fn pump(
     }
 }
 
-/// Profile transport is explicit. Never silently downgrade a QUIC profile.
-pub fn selected(value: Option<&str>) -> Result<bool> {
-    match value {
-        None | Some("tcp") => Ok(false),
-        Some("quic") => Ok(true),
-        _ => Err("transport must be tcp or quic".into()),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Tcp,
+    Quic,
+    Auto,
+}
+impl Transport {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("tcp") => Ok(Self::Tcp),
+            Some("quic") => Ok(Self::Quic),
+            Some("auto") => Ok(Self::Auto),
+            _ => Err("transport must be tcp, quic or auto".into()),
+        }
     }
+}
+
+/// Strict transport selector retained for callers without a TCP fallback.
+pub fn selected(value: Option<&str>) -> Result<bool> {
+    match Transport::parse(value)? {
+        Transport::Tcp => Ok(false),
+        Transport::Quic => Ok(true),
+        Transport::Auto => Err("automatic mode requires a TCP session handler".into()),
+    }
+}
+
+enum Outcome {
+    Stopped,
+    TryTcp,
 }
 
 pub struct Managed {
@@ -159,10 +181,89 @@ fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
 impl Managed {
     pub fn run(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+    ) -> Result<()> {
+        self.drive(read, write, stop, None::<fn() -> Result<()>>)
+    }
+
+    pub fn run_auto(
+        &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.drive(read, write, stop, Some(tcp))
+    }
+
+    fn drive(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
+        mut tcp: Option<impl FnMut() -> Result<()>>,
     ) -> Result<()> {
+        let mut delay = 1u64;
+        while !stop()? {
+            let start = std::time::Instant::now();
+            let mut using_tcp = false;
+            let result = match self.attempt(&mut read, &mut write, &stop, tcp.is_some()) {
+                Ok(Outcome::Stopped) => break,
+                Ok(Outcome::TryTcp) => {
+                    if stop()? {
+                        break;
+                    }
+                    using_tcp = true;
+                    eprintln!("AXP auto: QUIC handshake timed out, trying TCP with mutual TLS");
+                    tcp.as_mut().ok_or("no TCP session handler")?()
+                }
+                Err(e) => Err(e),
+            };
+            let Err(error) = result else { break };
+            if stop()? {
+                break;
+            }
+            let tcp_interrupted = using_tcp
+                && error.downcast_ref::<io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::WouldBlock
+                    )
+                });
+            if !self.reconnect || !(retryable(error.as_ref()) || tcp_interrupted) {
+                return Err(error);
+            }
+            if start.elapsed().as_secs() >= 60 {
+                delay = 1;
+            }
+            let label = if using_tcp { "TCP" } else { "QUIC" };
+            eprintln!("AXP {label} interrupted: {error}. Reconnecting in {delay} s");
+            let deadline = std::time::Instant::now() + Duration::from_secs(delay);
+            while std::time::Instant::now() < deadline {
+                if stop()? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            delay = (delay * 2).min(30);
+        }
+        Ok(())
+    }
+
+    fn attempt(
+        &self,
+        mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        automatic: bool,
+    ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -187,30 +288,17 @@ impl Managed {
                     }
                     write(data)
                 };
-                let sessions = async {
-                    let mut delay = 1u64;
-                    loop {
-                        let start = std::time::Instant::now();
-                        let attempt: Result<()> = async {
-                            let conn = timeout(
-                                Duration::from_secs(8),
-                                endpoint.connect(self.endpoint, &self.name)?,
-                            )
-                            .await??;
-                            pump(conn, &mut receive, &mut deliver).await
-                        }
-                        .await;
-                        let Err(error) = attempt else { return Ok(()) };
-                        if !self.reconnect || !retryable(error.as_ref()) {
-                            return Err(error);
-                        }
-                        if start.elapsed().as_secs() >= 60 {
-                            delay = 1;
-                        }
-                        eprintln!("AXP QUIC interrupted: {error}. Reconnecting in {delay} s");
-                        tokio::time::sleep(Duration::from_secs(delay)).await;
-                        delay = (delay * 2).min(30);
-                    }
+                let session = async {
+                    let connecting = endpoint.connect(self.endpoint, &self.name)?;
+                    let deadline = Duration::from_secs(if automatic { 3 } else { 8 });
+                    // Only the outer handshake timer may select TCP. Propagate
+                    // certificate, ALPN and peer errors without a second dial.
+                    let conn = match timeout(deadline, connecting).await {
+                        Err(_) if automatic => return Ok(Outcome::TryTcp),
+                        result => result??,
+                    };
+                    pump(conn, &mut receive, &mut deliver).await?;
+                    Ok(Outcome::Stopped)
                 };
                 let shutdown = async {
                     while !stop()? {
@@ -224,9 +312,9 @@ impl Managed {
                         stopped?;
                         endpoint.close(0u32.into(),b"disconnect");
                         let _=timeout(Duration::from_millis(500),endpoint.wait_idle()).await;
-                        Ok(())
+                        Ok(Outcome::Stopped)
                     }
-                    result=sessions=>result,
+                    result=session=>result,
                 }
             })
     }

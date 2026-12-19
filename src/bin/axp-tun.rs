@@ -191,23 +191,31 @@ mod linux {
         }
     }
 
-    pub(super) fn client(
-        mut tunnel: File,
+    pub(super) fn client_once(
+        tunnel: &mut File,
         mut cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
         dual: bool,
     ) -> Result<()> {
         Arc::make_mut(&mut cfg).alpn_protocols = protocols(dual);
+        let conn = Connection::Client(ClientConnection::new(cfg, server_name)?);
+        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+        session(tunnel, conn, socket, "client")
+    }
+
+    pub(super) fn client(
+        mut tunnel: File,
+        cfg: Arc<rustls::ClientConfig>,
+        address: SocketAddr,
+        server_name: rustls::pki_types::ServerName<'static>,
+        dual: bool,
+    ) -> Result<()> {
         loop {
-            let conn = Connection::Client(ClientConnection::new(cfg.clone(), server_name.clone())?);
-            match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
-                Ok(socket) => {
-                    if let Err(error) = session(&mut tunnel, conn, socket, "client") {
-                        eprintln!("AXP-IP client session ended: {error}");
-                    }
-                }
-                Err(error) => eprintln!("AXP-IP connection failed: {error}"),
+            if let Err(error) =
+                client_once(&mut tunnel, cfg.clone(), address, server_name.clone(), dual)
+            {
+                eprintln!("AXP-IP client session ended: {error}");
             }
             if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());

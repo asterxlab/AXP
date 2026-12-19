@@ -215,8 +215,9 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if guard_dns && matches!(endpoint.port(), 53 | 853) {
         return Err("guard_dns conflicts with server port".into());
     }
-    let quic = axp_lab::quic::selected(fields.remove("transport"))?;
-    let reconnect = if quic {
+    use axp_lab::quic::Transport;
+    let transport = Transport::parse(fields.remove("transport"))?;
+    let reconnect = if transport != Transport::Tcp {
         match fields.remove("reconnect") {
             Some("off") => false,
             None | Some("on") => true,
@@ -324,28 +325,44 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         resolver.configure(interface)?;
     }
     let name = name.to_owned();
+    let mut tcp_device = if transport == Transport::Auto {
+        Some(device.try_clone()?)
+    } else {
+        None
+    };
     let worker = std::thread::spawn(move || {
-        let result = if quic {
+        let result = if transport != Transport::Tcp {
             let mut reader = &device;
             let mut writer = &device;
             use std::io::Write;
-            axp_lab::quic::Managed {
+            let managed = axp_lab::quic::Managed {
                 endpoint: endpoint.into(),
-                tls: cfg,
+                tls: cfg.clone(),
                 name,
                 dual,
                 reconnect,
+            };
+            let read = |buf: &mut [u8; axp_core::ip::MTU]| reader.read(buf);
+            let write = |packet: &[u8]| {
+                if writer.write(packet)? != packet.len() {
+                    return Err(std::io::Error::other("short TUN write"));
+                }
+                Ok(())
+            };
+            let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
+            if let Some(tunnel) = tcp_device.as_mut() {
+                managed.run_auto(read, write, stop, || {
+                    super::linux::client_once(
+                        tunnel,
+                        cfg.clone(),
+                        endpoint.into(),
+                        server_name.clone(),
+                        dual,
+                    )
+                })
+            } else {
+                managed.run(read, write, stop)
             }
-            .run(
-                |buf| reader.read(buf),
-                |packet| {
-                    if writer.write(packet)? != packet.len() {
-                        return Err(std::io::Error::other("short TUN write"));
-                    }
-                    Ok(())
-                },
-                || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed)),
-            )
         } else {
             super::linux::client(device, cfg, endpoint.into(), server_name, dual)
         };

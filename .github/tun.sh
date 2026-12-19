@@ -123,6 +123,24 @@ for action in crash disconnect; do
         ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
     fi
 done
+# TCP-only endpoint. Auto mode keeps the same protected TUN during selection.
+cp "$work/dual" "$work/auto"
+echo transport=auto >>"$work/auto"
+ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+for i in {1..70}; do
+    if ip -n "$client" -6 route get fd94::2 | grep -q 'dev axp6'; then break; fi
+    sleep .1
+done
+idx=$(ip -n "$client" -o link show axp6 | cut -d: -f1)
+if ip netns exec "$client" "$bin/axp" release-guard "$work/auto"; then exit 1; fi
+for i in {1..70}; do grep -q 'trying TCP' "$work/client.log" && break; sleep .1; done
+grep 'trying TCP' "$work/client.log"
+ip netns exec "$client" ping -6 -c 2 -w 6 fd94::2
+test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
+ip netns exec "$client" "$bin/axp" disconnect "$work/auto"
+wait "$managed"
 kill "$dual_server"
 wait "$dual_server" || true
 # Reuse the guarded dual-stack profile over UDP, then restart its server.
@@ -162,6 +180,18 @@ ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
 wait "$managed"
 ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+sed -i 's/:9381/:9382/' "$work/auto"
+ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+for i in {1..70}; do grep -q 'QUIC adapter ready' "$work/client.log" && break; sleep .1; done
+grep 'QUIC adapter ready' "$work/client.log"
+if grep -q 'trying TCP' "$work/client.log"; then exit 1; fi
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+ip netns exec "$client" "$bin/axp" disconnect "$work/auto"
+wait "$managed"
+echo 'Linux automatic QUIC selection and TCP fallback passed'
+rm "$work/auto"
 kill "$qs"
 wait "$qs" || true
 rm "$work/dual" "$work/bad6" "$work/error6"

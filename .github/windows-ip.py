@@ -123,16 +123,24 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             threading.Thread(target=echo, args=(server, source, requests), daemon=True).start()
             if name.startswith("AXPManaged"):
                 configure(endpoint, name)
+                if name == "AXPManaged2":
+                    with profile.open("a", encoding="utf-8") as f:
+                        f.write("transport=auto\n")
                 client = subprocess.Popen(connect, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 stack.callback(stop, client)
             else:
                 client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
+            fallback_seen = False
             for line in client.stderr:
                 print(line, flush=True)
+                if b"trying TCP" in line:
+                    fallback_seen = True
                 if b"adapter ready" in line:
                     break
             else:
                 raise RuntimeError("adapter setup failed")
+            if name == "AXPManaged2":
+                assert fallback_seen
             for _ in range(40):
                 routes = subprocess.check_output(["route.exe", "print", "-4", "10.241.93.*"])
                 if b"10.241.93.0" in routes and f"10.241.93.{source}".encode() in routes:
@@ -276,6 +284,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 if b"Reconnecting in 1000 ms" in line:
                     retried = True
                     assert subprocess.run(release, timeout=5).returncode != 0
+                if b"trying TCP" in line:
+                    fallback_seen = True
                 if b"adapter ready" in line:
                     sessions += 1
                     if sessions == 2:

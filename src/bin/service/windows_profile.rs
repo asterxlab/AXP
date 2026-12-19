@@ -73,7 +73,7 @@ struct Profile {
     address: String,
     protect: bool,
     reconnect: bool,
-    quic: bool,
+    transport: axp_lab::quic::Transport,
     address6: Option<std::net::Ipv6Addr>,
 }
 impl Profile {
@@ -114,7 +114,7 @@ impl Profile {
             .remove("address6")
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
-        let quic = axp_lab::quic::selected(fields.remove("transport"))?;
+        let transport = axp_lab::quic::Transport::parse(fields.remove("transport"))?;
         let reconnect = match fields.remove("reconnect") {
             None | Some("off") => false,
             Some("on") => true,
@@ -136,7 +136,7 @@ impl Profile {
             address,
             protect,
             reconnect,
-            quic,
+            transport,
             address6,
         })
     }
@@ -199,38 +199,40 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         guard.as_ref(),
         profile.address6,
     )?;
-    if profile.quic {
-        axp_lab::quic::Managed {
+    let session = || -> Result<()> {
+        let (conn, socket) = super::connect(
+            false,
+            profile.address6.is_some(),
+            &profile.identity,
+            profile.endpoint,
+            Some(config.clone()),
+        )?;
+        if profile.address6.is_some() {
+            super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
+        } else {
+            let Connection::Client(client) = conn else {
+                unreachable!()
+            };
+            adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
+        }
+    };
+    use axp_lab::quic::{Managed, Transport};
+    if profile.transport != Transport::Tcp {
+        let managed = Managed {
             endpoint: profile.endpoint,
-            tls: config.0,
+            tls: config.0.clone(),
             name: profile.name,
             dual: profile.address6.is_some(),
             reconnect: profile.reconnect,
-        }
-        .run(
-            |buf| adapter.read(buf),
-            |packet| adapter.write(packet),
-            || stop.wait(0),
-        )?;
-    } else {
-        // Keep the same adapter and WFP lock across independent TLS sessions.
-        let session = || -> Result<()> {
-            let (conn, socket) = super::connect(
-                false,
-                profile.address6.is_some(),
-                &profile.identity,
-                profile.endpoint,
-                Some(config.clone()),
-            )?;
-            if profile.address6.is_some() {
-                super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
-            } else {
-                let Connection::Client(client) = conn else {
-                    unreachable!()
-                };
-                adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
-            }
         };
+        let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
+        let write = |packet: &[u8]| adapter.write(packet);
+        if profile.transport == Transport::Auto {
+            managed.run_auto(read, write, || stop.wait(0), session)?;
+        } else {
+            managed.run(read, write, || stop.wait(0))?;
+        }
+    } else {
         let mut delay = 1000;
         while !stop.wait(0)? {
             let started = std::time::Instant::now();

@@ -289,3 +289,71 @@ fn managed_transport_selection_and_cancel_pending_handshake() -> Result<()> {
     assert!(sink.recv(&mut [0; 2048])? > 0);
     Ok(())
 }
+
+#[test]
+fn automatic_selection_only_falls_back_on_timeout() -> Result<()> {
+    use quic::Transport;
+    assert_eq!(Transport::parse(Some("auto"))?, Transport::Auto);
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let (tls, _) = tls::configs(false, false)?;
+    let profile = quic::Managed {
+        endpoint: sink.local_addr()?,
+        tls,
+        name: "localhost".into(),
+        dual: false,
+        reconnect: false,
+    };
+    let mut calls = 0;
+    profile.run_auto(
+        |_| Ok(0),
+        |_| Ok(()),
+        || Ok(false),
+        || {
+            calls += 1;
+            Ok(())
+        },
+    )?;
+    assert_eq!(calls, 1);
+    profile.run_auto(
+        |_| Ok(0),
+        |_| Ok(()),
+        || Ok(true),
+        || panic!("cancelled selection dialed TCP"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn automatic_selection_rejects_untrusted_server_without_tcp() -> Result<()> {
+    let (tls, server) = tls::configs(false, true)?;
+    let endpoint = quic::server("127.0.0.1:0".parse()?, server)?;
+    let target = endpoint.local_addr()?;
+    let client = tokio::task::spawn_blocking(move || {
+        let profile = quic::Managed {
+            endpoint: target,
+            tls,
+            name: "localhost".into(),
+            dual: false,
+            reconnect: false,
+        };
+        profile.run_auto(
+            |_| Ok(0),
+            |_| Ok(()),
+            || Ok(false),
+            || panic!("certificate failure dialed TCP"),
+        )
+    });
+    let incoming = timeout(Duration::from_secs(5), endpoint.accept())
+        .await?
+        .unwrap();
+    let _ = timeout(Duration::from_secs(5), incoming).await;
+    let error = client.await?.unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<quinn::ConnectionError>(),
+            Some(quinn::ConnectionError::TransportError(_))
+        ),
+        "{error}"
+    );
+    Ok(())
+}
