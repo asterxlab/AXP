@@ -1,4 +1,4 @@
-//! Windows managed IPv4 client and per-profile shutdown events.
+//! Windows managed IP client and per-profile shutdown events.
 use super::{guard::Guard, wintun::Adapter};
 use axp_lab::{Result, tls};
 use rustls::{Connection, StreamOwned};
@@ -72,6 +72,7 @@ struct Profile {
     interface: String,
     address: String,
     protect: bool,
+    reconnect: bool,
     address6: Option<std::net::Ipv6Addr>,
 }
 impl Profile {
@@ -112,6 +113,11 @@ impl Profile {
             .remove("address6")
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
+        let reconnect = match fields.remove("reconnect") {
+            None | Some("off") => false,
+            Some("on") => true,
+            _ => return Err("reconnect must be on or off".into()),
+        };
         let protect = match fields.remove("kill_switch") {
             None | Some("off") => false,
             Some("on") => true,
@@ -127,9 +133,36 @@ impl Profile {
             interface,
             address,
             protect,
+            reconnect,
             address6,
         })
     }
+}
+
+fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
+    use io::ErrorKind::*;
+    error.downcast_ref::<io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ConnectionReset
+                | ConnectionAborted
+                | ConnectionRefused
+                | Interrupted
+                | NetworkDown
+                | NetworkUnreachable
+                | HostUnreachable
+                | NotConnected
+                | BrokenPipe
+                | TimedOut
+                | WouldBlock
+                | UnexpectedEof
+                | WriteZero
+        )
+    })
+}
+
+fn next_delay(current: u32) -> u32 {
+    (current * 2).min(30_000)
 }
 
 pub(super) fn run(command: &str, path: &Path) -> Result<()> {
@@ -163,24 +196,90 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         guard.as_ref(),
         profile.address6,
     )?;
-    let (conn, socket) = super::connect(
-        false,
-        profile.address6.is_some(),
-        &profile.identity,
-        profile.endpoint,
-        Some(config),
-    )?;
-    if profile.address6.is_some() {
-        super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))?;
-    } else {
-        let Connection::Client(client) = conn else {
-            unreachable!()
+    // Keep the same adapter and WFP lock across independent TLS sessions.
+    let session = || -> Result<()> {
+        let (conn, socket) = super::connect(
+            false,
+            profile.address6.is_some(),
+            &profile.identity,
+            profile.endpoint,
+            Some(config.clone()),
+        )?;
+        if profile.address6.is_some() {
+            super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
+        } else {
+            let Connection::Client(client) = conn else {
+                unreachable!()
+            };
+            adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
+        }
+    };
+    let mut delay = 1000;
+    while !stop.wait(0)? {
+        let started = std::time::Instant::now();
+        let Err(error) = session() else {
+            break;
         };
-        adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))?;
+        if stop.wait(0)? {
+            break;
+        }
+        if !profile.reconnect || !transient(error.as_ref()) {
+            return Err(error);
+        }
+        if started.elapsed().as_secs() >= 60 {
+            delay = 1000;
+        }
+        eprintln!("AXP transport interrupted: {error}. Reconnecting in {delay} ms");
+        if stop.wait(delay)? {
+            break;
+        }
+        delay = next_delay(delay);
     }
     drop(adapter);
     if let Some(guard) = guard {
         guard.update(None)?;
     }
     done.signal()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retry_only_transient_io_failures() {
+        for kind in [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionRefused,
+        ] {
+            assert!(transient(&io::Error::from(kind)));
+        }
+        for kind in [
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidInput,
+        ] {
+            assert!(!transient(&io::Error::from(kind)));
+        }
+        assert!(!transient(&rustls::Error::NoApplicationProtocol));
+        assert_eq!(
+            std::iter::successors(Some(1000), |v| Some(next_delay(*v)))
+                .take(7)
+                .collect::<Vec<_>>(),
+            [1000, 2000, 4000, 8000, 16000, 30000, 30000]
+        );
+    }
+    #[test]
+    fn reconnect_requires_explicit_opt_in() {
+        let path = Path::new("office.conf");
+        let text =
+            "identity=client\ninterface=office\nserver=127.0.0.1:9380\naddress=10.0.0.1/30\n";
+        assert!(!Profile::parse(path, text).unwrap().reconnect);
+        assert!(
+            Profile::parse(path, &format!("{text}reconnect=on"))
+                .unwrap()
+                .reconnect
+        );
+        assert!(Profile::parse(path, &format!("{text}reconnect=yes")).is_err());
+    }
 }

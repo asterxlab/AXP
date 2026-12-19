@@ -182,7 +182,27 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         ping(5, backup, True)
         print("Windows managed profile crash, restart and clean shutdown passed")
 
-    def dual_echo(listener, replies):
+        # A bound non-listening port makes the initial TCP attempt fail.
+        with socket.socket() as unavailable:
+            unavailable.bind(("127.0.0.1", 0))
+            configure(f"127.0.0.1:{unavailable.getsockname()[1]}", "AXPRetry")
+            with profile.open("a", encoding="utf-8") as f:
+                f.write("reconnect=on\n")
+            retrying = subprocess.Popen(connect, stderr=subprocess.PIPE)
+            stack.callback(stop, retrying)
+            for line in retrying.stderr:
+                print(line, flush=True)
+                if b"Reconnecting in 2000 ms" in line:
+                    break
+            else:
+                raise RuntimeError("client failed to retry an unavailable endpoint")
+            assert subprocess.run(release, timeout=5).returncode != 0
+            subprocess.run(disconnect, check=True, timeout=15)
+            assert retrying.wait(timeout=5) == 0
+            ping(5, backup, True)
+            print("Windows disconnect during reconnect backoff passed")
+
+    def dual_echo(listener, replies, interrupt=False):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.set_alpn_protocols(["axp-ip/0.5"])
@@ -209,6 +229,9 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                         return
                     if p == bytes.fromhex("020000000000000001"):
                         replies.append("pong")
+                        if interrupt:
+                            tls.shutdown(socket.SHUT_RDWR)
+                            return
                         continue
                     if len(p) == 9 and p[0] == 1:
                         p[0] = 2
@@ -234,19 +257,31 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             replies = []
-            worker = threading.Thread(target=dual_echo, args=(listener, replies), daemon=True)
+            def reconnect_server():
+                dual_echo(listener, replies, interrupt=True)
+                dual_echo(listener, replies)
+
+            worker = threading.Thread(target=reconnect_server, daemon=True)
             worker.start()
             configure(f"127.0.0.1:{listener.getsockname()[1]}", "AXPDual")
             with profile.open("a", encoding="utf-8") as f:
-                f.write("address6=fd71:93::1/64\n")
+                f.write("address6=fd71:93::1/64\nreconnect=on\n")
             managed = subprocess.Popen(connect, stderr=subprocess.PIPE)
             stack.callback(stop, managed)
+            sessions = 0
+            retried = False
             for line in managed.stderr:
                 print(line, flush=True)
+                if b"Reconnecting in 1000 ms" in line:
+                    retried = True
+                    assert subprocess.run(release, timeout=5).returncode != 0
                 if b"adapter ready" in line:
-                    break
+                    sessions += 1
+                    if sessions == 2:
+                        break
             else:
-                raise RuntimeError("dual-stack adapter setup failed")
+                raise RuntimeError("dual-stack automatic reconnection failed")
+            assert retried
             time.sleep(4)
             ping(1, replies, True)
             subprocess.run(["ping.exe", "-6", "-n", "1", "-w", "4000", "-S", "fd71:93::1", "fd71:93::2"], check=True, timeout=7)
@@ -254,4 +289,5 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             assert managed.wait(timeout=5) == 0
             worker.join(5)
             assert set(replies) == {"pong", "ipv4", "ipv6", "closed"}, replies
-            print("Windows AXP-IP/0.5 dual-stack session passed")
+            assert replies.count("pong") == 2
+            print("Windows AXP-IP/0.5 dual-stack reconnect and traffic passed")

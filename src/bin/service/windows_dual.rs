@@ -86,7 +86,7 @@ pub(super) fn pump(
         }
         if tls.wants_write() {
             match tls.write_tls(&mut socket) {
-                Ok(0) => return Err("TLS write closed".into()),
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
                 Ok(_) => busy = true,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e.into()),
@@ -97,7 +97,7 @@ pub(super) fn pump(
         }
         if !peer_closed && tls.wants_read() {
             match tls.read_tls(&mut socket) {
-                Ok(0) => return Err("TLS peer disconnected".into()),
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
                 Ok(_) => {
                     tls.process_new_packets()?;
                     busy = true;
