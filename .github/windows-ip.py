@@ -223,7 +223,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             ping(5, backup, True)
             print("Windows disconnect during reconnect backoff passed")
 
-    def dual_echo(listener, replies, interrupt=False):
+    def dual_context():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.set_alpn_protocols(["axp-ip/0.5"])
@@ -233,6 +233,9 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         key = base64.encodebytes((root / "server/server.key").read_bytes())
         (root / "key.pem").write_bytes(b"-----BEGIN PRIVATE KEY-----\n" + key + b"-----END PRIVATE KEY-----\n")
         ctx.load_cert_chain(root / "cert.pem", root / "key.pem")
+        return ctx
+
+    def dual_echo(ctx, listener, replies, interrupt=False):
         with listener.accept()[0] as sock, ctx.wrap_socket(sock, server_side=True) as tls:
             assert tls.selected_alpn_protocol() == "axp-ip/0.5"
             tls.settimeout(15)
@@ -278,9 +281,12 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             replies = []
+            ctx = dual_context()
+
             def reconnect_server():
-                dual_echo(listener, replies, interrupt=True)
-                dual_echo(listener, replies)
+                with listener:
+                    dual_echo(ctx, listener, replies, interrupt=True)
+                    dual_echo(ctx, listener, replies)
 
             worker = threading.Thread(target=reconnect_server, daemon=True)
             worker.start()
@@ -296,10 +302,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 if b"Reconnecting in 1000 ms" in line:
                     retried = True
                     assert subprocess.run(release, timeout=5).returncode != 0
-                if b"Trying server 2 of 2" in line:
-                    failover_seen = True
-                if b"trying TCP" in line:
-                    fallback_seen = True
+                if not worker.is_alive():
+                    raise RuntimeError("dual-stack test server exited before reconnect")
                 if b"adapter ready" in line:
                     sessions += 1
                     if sessions == 2:
