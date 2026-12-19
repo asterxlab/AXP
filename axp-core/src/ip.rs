@@ -51,6 +51,9 @@ pub fn receive_into<'a>(
     Ok(Some(Packet::parse(packet)?))
 }
 
+#[path = "ip_delivery.rs"]
+mod delivery;
+pub use delivery::Delivery;
 #[path = "ip_duplex.rs"]
 pub mod duplex;
 #[path = "ip_heartbeat.rs"]

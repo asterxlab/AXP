@@ -170,6 +170,19 @@ for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev a
 ping_peer 1
 ip -n "$server" addr add 192.168.71.1/32 dev lo
 ip -n "$server" addr add 192.168.72.1/32 dev lo
+# Exercise all three peer sessions concurrently with independent readers.
+rm -f "$work/body1" "$work/body2" "$work/body3"
+fetch 2 48k &
+slow=$!
+for i in {1..100}; do [[ -s "$work/body2" ]] && break; sleep .05; done
+test -s "$work/body2"
+fetch 1 1M &
+fast=$!
+fetch 3 1M
+wait "$fast"
+kill -0 "$slow"
+wait "$slow"
+for i in 1 2 3; do cmp "$work/body$i" "$work/www/sample"; done
 admin allow 10.99.2.1 10.99.2.2/32,192.168.72.0/24
 ip -n "${spaces[2]}" route add 192.168.72.0/24 dev axp0
 ip netns exec "${spaces[2]}" ping -c 1 -W 2 192.168.72.1

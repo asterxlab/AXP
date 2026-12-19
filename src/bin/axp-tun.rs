@@ -194,7 +194,7 @@ mod linux {
                 tunnel,
                 conn,
                 socket,
-                |tun, p| Ok(deliver(tun, p.bytes())?),
+                |tun, p| deliver(tun, p.bytes()),
                 |_| true,
             );
         }

@@ -74,7 +74,7 @@ pub fn run(
     tun: &mut File,
     mut tls: Connection,
     mut socket: TcpStream,
-    mut deliver: impl FnMut(&mut File, Packet<'_>) -> Result<()>,
+    mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
 ) -> Result<()> {
     use ip::heartbeat::{Frame, Heartbeat};
@@ -111,11 +111,12 @@ pub fn run(
     };
     socket.set_nonblocking(true)?;
     tls.set_buffer_limit(Some(16 * 1024));
+    let mut delivery = ip::Delivery::default();
     let mut decoder = ip::duplex::Decoder::default();
     let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
     loop {
-        loop {
+        while !delivery.pending() {
             let event = if v4 {
                 decoder.read_v4(&mut tls.reader())
             } else if heartbeat.is_some() {
@@ -151,7 +152,7 @@ pub fn run(
                         if p.bytes().len() > settings.mtu {
                             return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
                         }
-                        deliver(tun, p)?;
+                        delivery.submit(p, |packet| deliver(tun, packet))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -186,19 +187,22 @@ pub fn run(
             } else {
                 timeout
             };
+        let mut socket_events = if delivery.pending() { 0 } else { 1 };
+        let mut tun_events = if delivery.pending() { 4 } else { 0 };
+        if tls.wants_write() {
+            socket_events |= 4;
+        } else if closing.is_none() {
+            tun_events |= 1;
+        }
         let mut fds = [
             PollFd {
                 fd: socket.as_raw_fd(),
-                events: 1 | if tls.wants_write() { 4 } else { 0 },
+                events: socket_events,
                 revents: 0,
             },
             PollFd {
-                fd: if closing.is_some() || tls.wants_write() {
-                    -1
-                } else {
-                    tun.as_raw_fd()
-                },
-                events: 1,
+                fd: if tun_events == 0 { -1 } else { tun.as_raw_fd() },
+                events: tun_events,
                 revents: 0,
             },
         ];
@@ -208,6 +212,12 @@ pub fn run(
                 continue;
             }
             return Err(err.into());
+        }
+        if delivery.pending() && fds[0].revents & (8 | 16) != 0 {
+            return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
+        }
+        if fds[1].revents & 4 != 0 {
+            delivery.retry(|packet| deliver(tun, packet))?;
         }
         if fds[0].revents & (1 | 8 | 16) != 0 {
             match tls.read_tls(&mut socket) {

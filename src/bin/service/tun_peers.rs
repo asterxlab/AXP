@@ -90,9 +90,12 @@ fn exchange(
         access.socket = Some(tls.sock.try_clone()?);
     }
     let _session = SessionGuard(&peer.access);
-    let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> Result<()> {
+    let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> io::Result<()> {
         if packet.source() != peer.address {
-            return Err("source address does not match authenticated peer".into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source address does not match authenticated peer",
+            ));
         }
         let policy = peer.policy.read().unwrap();
         if policy.permits(packet) {
