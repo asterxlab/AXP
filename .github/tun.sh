@@ -187,7 +187,29 @@ if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work
 grep -F 'require kill_switch=on' "$work/invalid.log"
 rm "$work/invalid.log"
 echo kill_switch=on >>"$work/profile"
+# Never call the host resolver from a test network namespace.
+cat >"$work/resolvectl" <<'EOF'
+#!/bin/sh
+echo "$@" >>"$DNS_LOG"
+test "$1" != "${FAIL_STEP:-}"
+EOF
+chmod +x "$work/resolvectl"
+export DNS_LOG="$work/dns.log"
+export PATH="$work:$PATH"
+echo dns=10.93.0.2 >>"$work/profile"
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+grep -F 'unicast address in routes' "$work/invalid.log"
+sed -i 's/^dns=.*/dns=192.168.74.1/' "$work/profile"
+echo dns_tls_name=resolver.test >>"$work/profile"
+if FAIL_STEP=dnsovertls ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+grep -F 'resolvectl dnsovertls failed' "$work/invalid.log"
+test "$(wc -l <"$DNS_LOG")" = 1
+if ip -n "$client" link show axp1; then exit 1; fi
+check_guarded
+ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
+check_open
 for action in crash disconnect; do
+    : >"$DNS_LOG"
     ip netns exec "$client" "$bin/axp" connect "$work/profile" &
     managed=$!
     pids+=("$managed")
@@ -197,6 +219,12 @@ for action in crash disconnect; do
     done
     ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
     ip netns exec "$client" ping -c 2 -w 6 192.168.74.1
+    idx=$(ip -n "$client" -o link show axp1 | cut -d: -f1)
+    diff -u - "$DNS_LOG" <<EOF
+dnsovertls $idx yes
+dns $idx 192.168.74.1#resolver.test
+domain $idx ~.
+EOF
     if ip netns exec "$client" "$bin/axp" release-guard "$work/profile"; then exit 1; fi
     check_guarded
     if [[ "$action" == crash ]]; then
@@ -213,5 +241,5 @@ for action in crash disconnect; do
         ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
     fi
 done
-rm "$work/profile" "$work/conflict"
+rm "$work/profile" "$work/conflict" "$work/resolvectl" "$DNS_LOG" "$work/invalid.log"
 ip netns exec "$client" python3 .github/ip-wire.py "$work/client" "$server" "$server_pid"
