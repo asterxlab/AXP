@@ -119,25 +119,136 @@ pub async fn pump(
     }
 }
 
+/// Profile transport is explicit. Never silently downgrade a QUIC profile.
+pub fn selected(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("tcp") => Ok(false),
+        Some("quic") => Ok(true),
+        _ => Err("transport must be tcp or quic".into()),
+    }
+}
+
+pub struct Managed {
+    pub endpoint: SocketAddr,
+    pub tls: Arc<rustls::ClientConfig>,
+    pub name: String,
+    pub dual: bool,
+    pub reconnect: bool,
+}
+
+fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        error.downcast_ref::<quinn::ConnectionError>(),
+        Some(quinn::ConnectionError::TimedOut | quinn::ConnectionError::Reset)
+    ) || error.is::<tokio::time::error::Elapsed>()
+        || error.downcast_ref::<io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::NetworkDown
+            )
+        })
+}
+
+impl Managed {
+    pub fn run(
+        &self,
+        mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+    ) -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let bind = if self.endpoint.is_ipv4() {
+                    "0.0.0.0:0"
+                } else {
+                    "[::]:0"
+                };
+                let endpoint = client(bind.parse()?, self.tls.clone())?;
+                let mut receive = |buf: &mut [u8; MTU]| {
+                    let n = read(buf)?;
+                    Ok(if !self.dual && n > 0 && buf[0] >> 4 == 6 {
+                        0
+                    } else {
+                        n
+                    })
+                };
+                let mut deliver = |data: &[u8]| {
+                    if !self.dual && data[0] >> 4 == 6 {
+                        return Ok(());
+                    }
+                    write(data)
+                };
+                let sessions = async {
+                    let mut delay = 1u64;
+                    loop {
+                        let start = std::time::Instant::now();
+                        let attempt: Result<()> = async {
+                            let conn = timeout(
+                                Duration::from_secs(8),
+                                endpoint.connect(self.endpoint, &self.name)?,
+                            )
+                            .await??;
+                            pump(conn, &mut receive, &mut deliver).await
+                        }
+                        .await;
+                        let Err(error) = attempt else { return Ok(()) };
+                        if !self.reconnect || !retryable(error.as_ref()) {
+                            return Err(error);
+                        }
+                        if start.elapsed().as_secs() >= 60 {
+                            delay = 1;
+                        }
+                        eprintln!("AXP QUIC interrupted: {error}. Reconnecting in {delay} s");
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                        delay = (delay * 2).min(30);
+                    }
+                };
+                let shutdown = async {
+                    while !stop()? {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                };
+                tokio::select! {
+                    biased;
+                    stopped=shutdown=>{
+                        stopped?;
+                        endpoint.close(0u32.into(),b"disconnect");
+                        let _=timeout(Duration::from_millis(500),endpoint.wait_idle()).await;
+                        Ok(())
+                    }
+                    result=sessions=>result,
+                }
+            })
+    }
+}
+
 pub fn run(
     listen: bool,
     dir: &Path,
     addr: SocketAddr,
-    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
-    write: impl FnMut(&[u8]) -> io::Result<()>,
+    mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
             let endpoint;
-            let connection = if listen {
+            if listen {
                 endpoint = server(addr, tls::server(dir)?)?;
                 println!("READY {}", endpoint.local_addr()?);
                 loop {
                     let incoming = endpoint.accept().await.ok_or("QUIC endpoint closed")?;
                     if let Ok(Ok(conn)) = timeout(Duration::from_secs(8), incoming).await {
-                        break conn;
+                        if let Err(e) = pump(conn, &mut read, &mut write).await {
+                            eprintln!("AXP QUIC session ended: {e}");
+                        }
                     }
                 }
             } else {
@@ -151,8 +262,9 @@ pub fn run(
                     .parse()?,
                     config,
                 )?;
-                timeout(Duration::from_secs(8), endpoint.connect(addr, "axp.test")?).await??
-            };
-            pump(connection, read, write).await
+                let connection =
+                    timeout(Duration::from_secs(8), endpoint.connect(addr, "axp.test")?).await??;
+                pump(connection, read, write).await
+            }
         })
 }

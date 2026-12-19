@@ -215,6 +215,16 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if guard_dns && matches!(endpoint.port(), 53 | 853) {
         return Err("guard_dns conflicts with server port".into());
     }
+    let quic = axp_lab::quic::selected(fields.remove("transport"))?;
+    let reconnect = if quic {
+        match fields.remove("reconnect") {
+            Some("off") => false,
+            None | Some("on") => true,
+            _ => return Err("reconnect must be on or off".into()),
+        }
+    } else {
+        false
+    };
     let ipv6 = match (fields.remove("address6"), fields.remove("routes6")) {
         (None, None) => None,
         (Some(_), Some(_)) if block_ipv6 => return Err("block_ipv6 conflicts with address6".into()),
@@ -313,8 +323,33 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if let Some(resolver) = resolver {
         resolver.configure(interface)?;
     }
+    let name = name.to_owned();
     let worker = std::thread::spawn(move || {
-        if let Err(e) = super::linux::client(device, cfg, endpoint.into(), server_name, dual) {
+        let result = if quic {
+            let mut reader = &device;
+            let mut writer = &device;
+            use std::io::Write;
+            axp_lab::quic::Managed {
+                endpoint: endpoint.into(),
+                tls: cfg,
+                name,
+                dual,
+                reconnect,
+            }
+            .run(
+                |buf| reader.read(buf),
+                |packet| {
+                    if writer.write(packet)? != packet.len() {
+                        return Err(std::io::Error::other("short TUN write"));
+                    }
+                    Ok(())
+                },
+                || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed)),
+            )
+        } else {
+            super::linux::client(device, cfg, endpoint.into(), server_name, dual)
+        };
+        if let Err(e) = result {
             eprintln!("axp connect: {e}");
             std::process::exit(1);
         }

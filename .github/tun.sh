@@ -123,12 +123,51 @@ for action in crash disconnect; do
         ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
     fi
 done
+kill "$dual_server"
+wait "$dual_server" || true
+# Reuse the guarded dual-stack profile over UDP, then restart its server.
+sed -i 's/:9381/:9382/' "$work/dual"
+printf 'transport=quic\nreconnect=on\n' >>"$work/dual"
+start_quic() {
+    ip netns exec "$server" "$bin/axp-tun" quic-server "$work/server" 10.93.0.2:9382 axp0 >"$work/server.log" 2>&1 &
+    qs=$!
+    pids+=("$qs")
+    for i in {1..60}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
+    grep '^READY' "$work/server.log"
+}
+start_quic
+ip netns exec "$client" "$bin/axp" connect "$work/dual" >"$work/client.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+for i in {1..80}; do grep -q 'QUIC adapter ready' "$work/client.log" && break; sleep .1; done
+grep 'QUIC adapter ready' "$work/client.log"
+ip -n "$client" -6 route get fd94::2 | grep 'dev axp6'
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+idx=$(ip -n "$client" -o link show axp6 | cut -d: -f1)
+kill -KILL "$qs"
+wait "$qs" || true
+if ip netns exec "$client" "$bin/axp" release-guard "$work/dual"; then exit 1; fi
+if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+start_quic
+for i in {1..450}; do
+    if [[ $(grep -c 'QUIC adapter ready' "$work/client.log") -ge 2 ]]; then break; fi
+    kill -0 "$managed" || { cat "$work/client.log"; exit 1; }
+    sleep .1
+done
+cat "$work/client.log"
+test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
+test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
+ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
+ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
+wait "$managed"
+ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+kill "$qs"
+wait "$qs" || true
 rm "$work/dual" "$work/bad6" "$work/error6"
 ip -n "$client" -6 route del fd94::/48 via fd95::2
 ip -n "$client" -6 addr del fd95::1/64 dev underlay
 ip -n "$server" -6 addr del fd95::2/64 dev other
-kill "$dual_server"
-wait "$dual_server" || true
 ip -n "$server" -6 addr del fd94::2/64 dev axp0
 start_server() {
     ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &

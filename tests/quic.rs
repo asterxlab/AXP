@@ -165,62 +165,127 @@ async fn windows_quic_adapter() -> Result<()> {
     }
     let root = std::path::PathBuf::from(std::env::var_os("AXP_TEST_IDENTITIES").unwrap());
     let server = quic::server("127.0.0.1:0".parse()?, tls::server(&root.join("server"))?)?;
-    let mut client = Stop(
-        Command::new(env!("CARGO_BIN_EXE_axp-tun"))
-            .arg("quic-client")
-            .arg(root.join("client"))
-            .arg(server.local_addr()?.to_string())
-            .args(["AXPQuic", "10.241.97.1/30"])
-            .spawn()?,
-    );
-    let conn = timeout(Duration::from_secs(15), async {
-        server.accept().await.unwrap().await
-    })
-    .await??;
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    let ping = tokio::task::spawn_blocking(|| {
-        Command::new("ping.exe")
-            .args([
-                "-4",
-                "-n",
-                "1",
-                "-w",
-                "3000",
-                "-S",
-                "10.241.97.1",
-                "10.241.97.2",
-            ])
-            .status()
-    });
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let mut p = conn.read_datagram().await?.to_vec();
-            if p.len() < 28
-                || p[0] != 0x45
-                || p[9] != 1
-                || p[20] != 8
-                || p[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
-            {
-                continue;
+    let profile = root.join("quic.conf");
+    std::fs::write(
+        &profile,
+        format!(
+            "transport=quic\ninterface=AXPProfileQ\nserver={}\nidentity=client\nserver_name=localhost\naddress=10.241.97.1/30\nkill_switch=on\nreconnect=on\n",
+            server.local_addr()?
+        ),
+    )?;
+    for managed in [false, true] {
+        let mut client = Stop(if managed {
+            Command::new(env!("CARGO_BIN_EXE_axp"))
+                .arg("connect")
+                .arg(&profile)
+                .spawn()?
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_axp-tun"))
+                .arg("quic-client")
+                .arg(root.join("client"))
+                .arg(server.local_addr()?.to_string())
+                .args(["AXPQuic", "10.241.97.1/30"])
+                .spawn()?
+        });
+        let conn = timeout(Duration::from_secs(15), async {
+            server.accept().await.unwrap().await
+        })
+        .await??;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let ping = tokio::task::spawn_blocking(|| {
+            Command::new("ping.exe")
+                .args([
+                    "-4",
+                    "-n",
+                    "1",
+                    "-w",
+                    "3000",
+                    "-S",
+                    "10.241.97.1",
+                    "10.241.97.2",
+                ])
+                .status()
+        });
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let mut p = conn.read_datagram().await?.to_vec();
+                if p.len() < 28
+                    || p[0] != 0x45
+                    || p[9] != 1
+                    || p[20] != 8
+                    || p[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
+                {
+                    continue;
+                }
+                p[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
+                p[20] = 0;
+                p[22..24].fill(0);
+                let mut sum = p[20..]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
+                    .sum::<u32>();
+                while sum > 65535 {
+                    sum = (sum >> 16) + (sum & 65535);
+                }
+                p[22..24].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+                quic::send(&conn, Payload::parse(&p)?).await?;
+                break;
             }
-            p[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
-            p[20] = 0;
-            p[22..24].fill(0);
-            let mut sum = p[20..]
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
-                .sum::<u32>();
-            while sum > 65535 {
-                sum = (sum >> 16) + (sum & 65535);
-            }
-            p[22..24].copy_from_slice(&(!(sum as u16)).to_be_bytes());
-            quic::send(&conn, Payload::parse(&p)?).await?;
-            break;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+        assert!(ping.await??.success());
+        assert!(client.0.try_wait()?.is_none());
+        if managed {
+            let cli = env!("CARGO_BIN_EXE_axp");
+            assert!(
+                !Command::new(cli)
+                    .args(["tun", "release-guard", "10.241.97.1/30"])
+                    .status()?
+                    .success()
+            );
+            assert!(
+                tokio::task::spawn_blocking({
+                    let profile = profile.clone();
+                    move || Command::new(cli).arg("disconnect").arg(profile).status()
+                })
+                .await??
+                .success()
+            );
+            assert!(client.0.wait()?.success());
+            println!("Windows managed QUIC ping and disconnect passed");
+        } else {
+            client.0.kill()?;
+            client.0.wait()?;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
-    })
-    .await??;
-    assert!(ping.await??.success());
-    assert!(client.0.try_wait()?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn managed_transport_selection_and_cancel_pending_handshake() -> Result<()> {
+    assert!(!quic::selected(None)?);
+    assert!(!quic::selected(Some("tcp"))?);
+    assert!(quic::selected(Some("quic"))?);
+    assert!(quic::selected(Some("udp")).is_err());
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let (tls, _) = tls::configs(false, false)?;
+    let profile = quic::Managed {
+        endpoint: sink.local_addr()?,
+        tls,
+        name: "localhost".into(),
+        dual: false,
+        reconnect: true,
+    };
+    let start = Instant::now();
+    profile.run(
+        |_| Ok(0),
+        |_| Ok(()),
+        || Ok(start.elapsed() >= Duration::from_millis(100)),
+    )?;
+    assert!(start.elapsed() < Duration::from_secs(3));
+    sink.set_read_timeout(Some(Duration::from_secs(1)))?;
+    assert!(sink.recv(&mut [0; 2048])? > 0);
     Ok(())
 }
