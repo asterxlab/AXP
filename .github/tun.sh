@@ -136,6 +136,37 @@ wait "$managed"
 test "$(ip -n "$client" route show)" = "$before"
 # The default gateway can reach the private test IP directly.
 ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
+ip -n "$client" -6 addr add fd93::1/64 dev underlay nodad
+ip -n "$server" -6 addr add fd93::2/64 dev other nodad
+check_open() {
+    ip netns exec "$client" ping -6 -c 1 -W 2 fd93::2
+    ip netns exec "$client" python3 -c 'import socket; socket.socket(type=socket.SOCK_DGRAM).sendto(b"probe", ("10.93.0.2", 53))'
+}
+check_guarded() {
+    ip netns exec "$client" ping -6 -c 1 -W 1 ::1
+    if ip netns exec "$client" ping -6 -c 1 -W 1 fd93::2; then exit 1; fi
+    ip netns exec "$client" python3 - <<'PY'
+import socket
+for port in (53, 853):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        with socket.socket(type=kind) as sock:
+            sock.settimeout(2)
+            try:
+                if kind == socket.SOCK_STREAM:
+                    sock.connect(("10.93.0.2", port))
+                else:
+                    sock.sendto(b"probe", ("10.93.0.2", port))
+            except PermissionError:
+                continue
+            raise AssertionError((port, kind))
+PY
+}
+check_open
+echo block_ipv6=on >>"$work/profile"
+echo guard_dns=on >>"$work/profile"
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+grep -F 'require kill_switch=on' "$work/invalid.log"
+rm "$work/invalid.log"
 echo kill_switch=on >>"$work/profile"
 for action in crash disconnect; do
     ip netns exec "$client" "$bin/axp" connect "$work/profile" &
@@ -148,15 +179,18 @@ for action in crash disconnect; do
     ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
     ip netns exec "$client" ping -c 2 -w 6 192.168.74.1
     if ip netns exec "$client" "$bin/axp" release-guard "$work/profile"; then exit 1; fi
+    check_guarded
     if [[ "$action" == crash ]]; then
         kill -KILL "$managed"
         wait "$managed" || true
+        check_guarded
         ip -n "$client" route get 192.168.74.1 | grep 'dev underlay'
         if ip netns exec "$client" ping -c 1 -W 1 192.168.74.1; then exit 1; fi
         ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
     else
         ip netns exec "$client" "$bin/axp" disconnect "$work/profile"
         wait "$managed"
+        check_open
         ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
     fi
 done

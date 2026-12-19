@@ -112,8 +112,8 @@ For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN 
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2 | Unsigned big-endian payload length N | 0 or 20–1400 | 20–1400 | 9 or 20–1400 |
-| 2 | N | IPv4 if N ≥ 20 | Alternating | Independent directions | Independent directions |
+| 0 | 2 | Unsigned big-endian payload length N | 0 or 20â€“1400 | 20â€“1400 | 9 or 20â€“1400 |
+| 2 | N | IPv4 if N â‰¥ 20 | Alternating | Independent directions | Independent directions |
 | 2 | 1 | Control tag if N = 9 | Reject | Reject | 1 PING, 2 PONG |
 | 3 | 8 | Unsigned big-endian nonce if N = 9 | Absent | Absent | Echo unchanged |
 
@@ -168,6 +168,11 @@ A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Manage
 
 ### Linux split-tunnel kill switch
 
-Set `kill_switch=on` in a managed profile to require locally generated IPv4 traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the IPv4 destinations in routes. DNS, IPv6, forwarded traffic and other destinations are outside its scope.
+Set `kill_switch=on` in a managed profile to require locally generated IPv4 traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the IPv4 destinations in routes. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
+
+- `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. The tunnel carries IPv4 only.
+- `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Configure a reachable resolver in the tunnel routes separately. This does not change resolver settings or cover DNS over HTTPS or other ports. The AXP server must use a different port.
+
+Both options affect every process in the network namespace. Use separate namespaces for simultaneous sessions with independent DNS policies.
 
 Use `axp disconnect PROFILE` for normal shutdown. After a crash, Ctrl+C or a setup error after guard installation, the guard stays active until reconnect or `axp release-guard PROFILE`. Use the same profile file and network namespace. The guard is keyed by the file's device and inode, so release it before deleting or replacing the profile. Rules are runtime-only and must be re-established after reboot.

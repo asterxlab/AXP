@@ -52,11 +52,22 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         .unwrap()
         .join(fields.remove("identity").ok_or("missing identity")?);
     let routes = fields.remove("routes").ok_or("missing routes")?;
-    let protect = match fields.remove("kill_switch") {
-        None | Some("off") => false,
-        Some("on") => true,
-        _ => return Err("kill_switch must be on or off".into()),
+    let mut flag = |key: &str| -> Result<bool> {
+        match fields.remove(key) {
+            None | Some("off") => Ok(false),
+            Some("on") => Ok(true),
+            _ => Err(format!("{key} must be on or off").into()),
+        }
     };
+    let protect = flag("kill_switch")?;
+    let block_ipv6 = flag("block_ipv6")?;
+    let guard_dns = flag("guard_dns")?;
+    if !protect && (block_ipv6 || guard_dns) {
+        return Err("block_ipv6 and guard_dns require kill_switch=on".into());
+    }
+    if guard_dns && matches!(endpoint.port(), 53 | 853) {
+        return Err("guard_dns conflicts with server port".into());
+    }
     let name = fields.remove("server_name").unwrap_or("axp.test");
     let pinned = fields.remove("server_cert_der");
     if !fields.is_empty() {
@@ -80,7 +91,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
     if protect {
-        guard.install(interface, &networks)?;
+        guard.install(interface, &networks, block_ipv6, guard_dns)?;
     }
     for route in networks {
         if !std::process::Command::new("ip")
