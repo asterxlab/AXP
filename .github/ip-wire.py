@@ -65,13 +65,22 @@ with tempfile.TemporaryDirectory() as work:
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations(str(root / "server"))
     ctx.load_cert_chain(root / "client", key)
-    for version in ("axp-ip/0.2", "axp-ip/0.1"):
+    for version in ("axp-ip/0.3", "axp-ip/0.2", "axp-ip/0.1"):
         ctx.set_alpn_protocols([version])
         with socket.create_connection(("10.93.0.2", 9380), timeout=5) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
             with ctx.wrap_socket(sock, server_hostname="axp.test") as tls:
                 assert tls.selected_alpn_protocol() == version
                 with tls.makefile("rb") as frames:
+                    if version.endswith("0.3"):
+                        for _ in range(2):
+                            ping = read_frame(frames)
+                            assert len(ping) == 9 and ping[0] == 1
+                            tls.sendall(bytes([0, 9, 2]) + ping[1:])
+                        nonce = bytes.fromhex("0123456789abcdef")
+                        tls.sendall(bytes([0, 9, 1]) + nonce)
+                        assert read_frame(frames) == bytes([2]) + nonce
+                        continue
                     if version.endswith("0.1"):
                         tls.sendall(bytes(2))
                         read_frame(frames)

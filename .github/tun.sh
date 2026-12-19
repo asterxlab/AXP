@@ -36,6 +36,7 @@ if ip -n "$client" link show invalid0; then exit 1; fi
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
+export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
 start_server() {
     ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
     server_pid=$!
@@ -51,6 +52,30 @@ if ! ip netns exec "$client" ping -c 4 -w 7 10.94.0.2; then
     cat "$work/client.log" "$work/server.log"
     exit 1
 fi
+# Leave the session idle past a complete heartbeat cycle.
+sleep 4
+if grep -q 'session ended' "$work/client.log" "$work/server.log"; then exit 1; fi
+ip netns exec "$client" ping -c 1 -W 2 10.94.0.2
+# Drop TCP packets on this isolated link without closing either socket.
+filter_tunnel() {
+    ip netns exec "$client" iptables "$1" OUTPUT -p tcp --dport 9380 -j DROP
+    ip netns exec "$client" iptables "$1" INPUT -p tcp --sport 9380 -j DROP
+}
+filter_tunnel -I
+for i in {1..60}; do
+    if grep -q 'AXP-IP heartbeat timeout' "$work/client.log" &&
+       grep -q 'AXP-IP heartbeat timeout' "$work/server.log"; then break; fi
+    sleep .1
+done
+grep 'AXP-IP heartbeat timeout' "$work/client.log"
+grep 'AXP-IP heartbeat timeout' "$work/server.log"
+kill -0 "$tunnel" "$server_pid"
+filter_tunnel -D
+for i in {1..15}; do
+    if ip netns exec "$client" ping -c 1 -W 1 10.94.0.2; then break; fi
+done
+ip netns exec "$client" ping -c 1 -W 2 10.94.0.2
+kill -0 "$tunnel" "$server_pid"
 mkdir "$work/www"
 dd if=/dev/urandom of="$work/www/sample" bs=1024 count=128 status=none
 ip netns exec "$server" python3 -m http.server 8080 --bind 10.94.0.2 --directory "$work/www" >"$work/http.log" 2>&1 &
