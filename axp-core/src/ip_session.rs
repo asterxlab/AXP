@@ -74,9 +74,55 @@ impl Settings {
     }
 }
 
+/// A complete negotiation input, independent of TLS and operating system I/O.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Negotiated {
+    Accepted(Settings),
+    Reply(Settings, [u8; 7]),
+    Rejected(u8),
+}
+
+impl Settings {
+    pub fn process_handshake(self, role: crate::Role, bytes: &[u8]) -> Result<Negotiated, Fault> {
+        if let [0, 2, 5, code] = bytes {
+            return Ok(Negotiated::Rejected(*code));
+        }
+        let hello = bytes.try_into().map_err(|_| Fault::Malformed)?;
+        match role {
+            crate::Role::Client => self.negotiate(hello, true).map(Negotiated::Accepted),
+            crate::Role::Server => {
+                let selected = self.negotiate(hello, false)?;
+                Ok(Negotiated::Reply(selected, selected.hello(true)))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handshake_checks_role_and_error_tag() {
+        use crate::Role;
+        let settings = Settings::local(1200).unwrap();
+        let hello = settings.hello(false);
+        assert_eq!(
+            settings.process_handshake(Role::Client, &hello),
+            Err(Fault::Unexpected)
+        );
+        assert_eq!(
+            settings.process_handshake(Role::Server, &hello),
+            Ok(Negotiated::Reply(settings, settings.hello(true)))
+        );
+        assert_eq!(
+            settings.process_handshake(Role::Client, &[0, 2, 5, 2]),
+            Ok(Negotiated::Rejected(2))
+        );
+        assert_eq!(
+            settings.process_handshake(Role::Client, &[0, 2, 7, 2]),
+            Err(Fault::Malformed)
+        );
+    }
     #[test]
     fn selects_intersection_and_checks_the_reply() {
         let server = Settings::local(1300).unwrap();

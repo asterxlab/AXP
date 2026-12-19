@@ -35,19 +35,26 @@ fn negotiate(mut stream: impl Read + Write, client: bool) -> Result<Settings> {
     }
     let mut hello = [0; 7];
     stream.read_exact(&mut hello[..2])?;
-    if hello[..2] == [0, 2] {
-        stream.read_exact(&mut hello[2..4])?;
-        return Err(format!("AXP-IP negotiation rejected: {}", hello[3]).into());
-    }
-    if hello[..2] == [0, 5] {
-        stream.read_exact(&mut hello[2..])?;
-    }
-    match local.negotiate(hello, client) {
-        Ok(selected) => {
-            if !client {
-                stream.write_all(&selected.hello(true))?;
-                stream.flush()?;
-            }
+    use ip::session::Negotiated;
+    let size = match u16::from_be_bytes([hello[0], hello[1]]) {
+        2 => 4,
+        5 => 7,
+        _ => 2,
+    };
+    stream.read_exact(&mut hello[2..size])?;
+    let role = if client {
+        axp_core::Role::Client
+    } else {
+        axp_core::Role::Server
+    };
+    match local.process_handshake(role, &hello[..size]) {
+        Ok(Negotiated::Rejected(code)) => {
+            Err(format!("AXP-IP negotiation rejected: {code}").into())
+        }
+        Ok(Negotiated::Accepted(selected)) => Ok(selected),
+        Ok(Negotiated::Reply(selected, reply)) => {
+            stream.write_all(&reply)?;
+            stream.flush()?;
             Ok(selected)
         }
         Err(code) => {

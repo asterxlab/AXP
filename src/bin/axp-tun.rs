@@ -148,6 +148,7 @@ mod linux {
                 attach(interface, false)?,
                 tls::client(dir.as_ref())?,
                 address,
+                "axp.test".try_into()?,
             ),
             _ => Err("expected client or server".into()),
         }
@@ -157,11 +158,11 @@ mod linux {
         mut tunnel: File,
         mut cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
+        server_name: rustls::pki_types::ServerName<'static>,
     ) -> Result<()> {
         Arc::make_mut(&mut cfg).alpn_protocols = ip::protocols();
         loop {
-            let conn =
-                Connection::Client(ClientConnection::new(cfg.clone(), "axp.test".try_into()?)?);
+            let conn = Connection::Client(ClientConnection::new(cfg.clone(), server_name.clone())?);
             match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
                 Ok(socket) => {
                     if let Err(error) = session(&mut tunnel, conn, socket, "client") {

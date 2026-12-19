@@ -127,6 +127,25 @@ fn load(dir: &Path, role: &str) -> Result<Identity> {
 pub fn server(dir: &Path) -> Result<Arc<ServerConfig>> {
     server_config(load(dir, "server")?, read_der(dir, "client.cert")?.into())
 }
+/// Check the configured DNS identity against the same certificate used for mTLS.
+pub fn tunnel_client(
+    dir: &Path,
+    pinned: Option<Vec<u8>>,
+    name: &str,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    use rustls::pki_types::{DnsName, ServerName};
+    let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
+    let cert = match pinned {
+        Some(bytes) => bytes,
+        None => read_der(dir, "server.cert")?,
+    };
+    let cert = CertificateDer::from(cert);
+    let parsed = rustls::server::ParsedCertificate::try_from(&cert)?;
+    rustls::client::verify_server_name(&parsed, &name)
+        .map_err(|_| "server_name does not match server certificate")?;
+    Ok((client_config(load(dir, "client")?, cert)?, name))
+}
+
 pub fn client_with_server_cert(dir: &Path, cert: Vec<u8>) -> Result<Arc<ClientConfig>> {
     client_config(load(dir, "client")?, cert.into())
 }

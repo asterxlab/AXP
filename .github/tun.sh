@@ -102,11 +102,18 @@ ip -n "$client" route add default via 10.93.0.2
 before=$(ip -n "$client" route show)
 cat >"$work/profile" <<EOF
 interface=axp1
+server_name=localhost
 identity=client
 address=10.94.0.1/30
 server=10.93.0.2:9380
 routes=192.168.74.1/32
 EOF
+# A name mismatch must fail before installing an interface or a route.
+sed 's/server_name=localhost/server_name=wrong.invalid/' "$work/profile" >"$work/mismatch"
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/mismatch" 2>"$work/mismatch.log"; then exit 1; fi
+grep -F 'server_name does not match server certificate' "$work/mismatch.log"
+test "$(ip -n "$client" route show)" = "$before"
+rm "$work/mismatch" "$work/mismatch.log"
 # Fail on the second route after creating the interface and installing the first.
 ip -n "$client" route add blackhole 192.168.75.0/24
 sed 's|routes=.*|routes=192.168.74.1/32,192.168.75.0/24|' "$work/profile" >"$work/conflict"

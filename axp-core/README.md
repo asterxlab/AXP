@@ -37,6 +37,8 @@ From the workspace root, run `sudo bash .github/tun.sh` after a release build fo
 
 ### Managed Linux split tunnel
 
+The optional profile field `server_name` selects the authenticated DNS name of your AXP server. Its default is `axp.test`. The client checks it against server.cert or the embedded enrollment certificate before creating the TUN. TLS uses the same name for SNI and certificate verification. The TCP endpoint stays in the server field.
+
 With the server already listening and public certificates exchanged, save this client profile as office.conf. The identity directory resolves relative to the profile. Use a dedicated interface name and list destination IPv4 networks separated by commas.
 
 ```ini
