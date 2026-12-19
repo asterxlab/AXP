@@ -147,18 +147,37 @@ check_guarded() {
     if ip netns exec "$client" ping -6 -c 1 -W 1 fd93::2; then exit 1; fi
     ip netns exec "$client" python3 - <<'PY'
 import socket
+import json
+import subprocess
+
+def drops(kind):
+    protocol = "tcp" if kind == socket.SOCK_STREAM else "udp"
+    rules = json.loads(subprocess.check_output(["nft", "-j", "list", "ruleset"]))["nftables"]
+    for entry in rules:
+        rule = entry.get("rule", {})
+        if rule.get("chain") != "axp_guard_output":
+            continue
+        expressions = rule["expr"]
+        if any(expr.get("match", {}).get("left", {}).get("payload", {}).get("protocol") == protocol for expr in expressions):
+            assert {"drop": None} in expressions
+            return next(expr["counter"]["packets"] for expr in expressions if "counter" in expr)
+    raise AssertionError(protocol)
+
 for port in (53, 853):
     for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
         with socket.socket(type=kind) as sock:
-            sock.settimeout(2)
+            before = drops(kind)
+            sock.settimeout(0.5)
             try:
                 if kind == socket.SOCK_STREAM:
                     sock.connect(("10.93.0.2", port))
                 else:
                     sock.sendto(b"probe", ("10.93.0.2", port))
-            except PermissionError:
-                continue
-            raise AssertionError((port, kind))
+            except (PermissionError, TimeoutError):
+                pass
+            else:
+                raise AssertionError((port, kind))
+            assert drops(kind) > before, (port, kind)
 PY
 }
 check_open
