@@ -83,6 +83,7 @@ pub fn run(
     mut socket: TcpStream,
     mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
+    policy6: Option<&crate::profile::Ipv6Profile>,
 ) -> Result<()> {
     use ip::heartbeat::{Frame, Heartbeat};
     use std::time::{Duration, Instant};
@@ -168,6 +169,20 @@ pub fn run(
                     if let Frame::Ipv6(p) = frame {
                         if p.bytes().len() > settings.mtu {
                             return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+                        }
+                        if let Some(policy) = policy6 {
+                            if p.source() != policy.address {
+                                if p.source().is_unicast_link_local() || p.source().is_unspecified()
+                                {
+                                    continue;
+                                }
+                                return Err(
+                                    "IPv6 source address does not match authenticated peer".into(),
+                                );
+                            }
+                            if !policy.permits(p) {
+                                continue;
+                            }
                         }
                         if !write_v6(tun, p.bytes())? {
                             deferred_v6.extend_from_slice(p.bytes());
@@ -282,6 +297,7 @@ pub fn run(
                     if dual
                         && n <= settings.mtu
                         && let Ok(p) = ip::PacketV6::parse(&packet[..n])
+                        && policy6.is_none_or(|policy| p.destination() == policy.address)
                     {
                         tls.writer()
                             .write_all(ip::duplex::encode_v6_into(p, &mut frame))?;

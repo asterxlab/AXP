@@ -38,7 +38,7 @@ ping -6 fd94::2  # from another client shell
 
 Both roles require ALPN `axp-ip/0.5` without fallback. The session uses 0.4 controls and a 1280?1400 byte MTU. Keep both TUN MTUs equal to the negotiated value. Each length-prefixed data frame contains one IPv4 or IPv6 packet. The IPv6 base header must contain the matching payload length. The receiving network stack handles extension headers and upper-layer validation.
 
-Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles support optional dual-stack routes. Multi-peer policies remain IPv4-only. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
+Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles support optional dual-stack routes. Multi-peer IPv6 requires a manually configured server TUN. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
 
 ## Experimental Linux IPv4 tunnel
 
@@ -91,6 +91,14 @@ Create peers.conf with one client IPv4 address, server TUN name and client DER c
 10.99.2.1 tun2 bob.cert
 ```
 
+For dual-stack clients, preconfigure the server TUN with its IPv4 and IPv6 addresses and a route back to the client. For example, assign `fd99:1::2/64` to tun1, then use this manifest row with a `client-dual` or managed dual-stack client.
+
+```text
+10.99.1.1 tun1 client1/client.cert - 10.99.1.2/32 fd99:1::1/128 fd99:1::2/128
+```
+
+The last two fields bind a unique client IPv6 /128 and a comma-separated IPv6 destination allowlist to the certificate. The IPv4 allowlist is required for these rows. IPv6 ingress accepts direct TCP, UDP and ICMPv6 echo only. IPv6 extension headers and fragments are dropped. Server replies must target the assigned client. Peers without an IPv6 assignment cannot use AXP-IP/0.5. Edit the manifest and reload to change IPv6 policy. This closes the affected session. The `peer allow` command updates IPv4 only and preserves the IPv6 fields.
+
 Start the server with `axp tun serve-peers server-identity 10.97.0.1:9380 peers.conf`. Each client connects to this same endpoint using its own identity. The server verifies the client certificate, pins its leaf certificate to a manifest entry and checks the IPv4 source. Each entry allows one active session. Replies are read from its dedicated TUN and checked against its assigned destination. To update access, write a complete replacement manifest, rename it over peers.conf on the same filesystem, then run `kill -HUP "$server_pid"` for the running serve-peers process. Check stderr for the reload result. Unchanged entries keep their sessions. Removing or changing an entry closes its connection, including when its IP or certificate is reassigned. Invalid updates retain the active configuration; repair the file before a restart. An empty manifest revokes all peers. Startup always reads the current file from disk. The namespace integration test is in .github/tun-peers.sh.
 
 ### Manage peers with the Linux CLI
@@ -141,8 +149,8 @@ For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN 
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 9 or 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 |
-| 2 | N | IPv4 if N ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â°Ãƒâ€šÃ‚Â¥ 20 | Alternating | Independent directions | Independent directions |
+| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 | 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 | 9 or 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 |
+| 2 | N | IPv4 if N ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â°ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¥ 20 | Alternating | Independent directions | Independent directions |
 | 2 | 1 | Control tag if N = 9 | Reject | Reject | 1 PING, 2 PONG |
 | 3 | 8 | Unsigned big-endian nonce if N = 9 | Absent | Absent | Echo unchanged |
 

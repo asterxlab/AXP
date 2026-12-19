@@ -21,6 +21,7 @@ unsafe extern "C" {
 type Registry = HashMap<Vec<u8>, Arc<Peer>>;
 #[path = "peer_admin.rs"]
 mod admin;
+use crate::profile::Ipv6Profile;
 pub use admin::command;
 use ip::Destinations;
 struct Generation {
@@ -44,6 +45,7 @@ impl Drop for SessionGuard<'_> {
 }
 
 struct Peer {
+    ipv6: Option<Ipv6Profile>,
     address: Ipv4Addr,
     policy: std::sync::RwLock<Destinations>,
     interface: String,
@@ -63,7 +65,10 @@ fn exchange(
         tls.conn.complete_io(&mut tls.sock)?;
     }
     let duplex = tls.conn.alpn_protocol().is_some_and(|v| {
-        v == ip::session::ALPN || v == ip::duplex::ALPN || v == ip::heartbeat::ALPN
+        v == ip::duplex::DUAL_ALPN
+            || v == ip::session::ALPN
+            || v == ip::duplex::ALPN
+            || v == ip::heartbeat::ALPN
     });
     if !duplex && tls.conn.alpn_protocol() != Some(ip::ALPN) {
         return Err("AXP-IP protocol negotiation failed".into());
@@ -78,6 +83,9 @@ fn exchange(
         .cloned()
         .ok_or("unregistered peer certificate")?;
     drop(peers);
+    if tls.conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
+        return Err("peer has no IPv6 assignment".into());
+    }
     let mut tunnel = peer
         .tunnel
         .try_lock()
@@ -110,6 +118,7 @@ fn exchange(
             tls.sock,
             deliver,
             |p| p.destination() == peer.address,
+            peer.ipv6.as_ref(),
         );
     }
     let mut exchange = ip::Exchange::server(tls);
@@ -134,6 +143,7 @@ fn exchange(
 
 fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
     let mut peers = HashMap::new();
+    let mut addresses6 = HashSet::new();
     let mut addresses = HashSet::new();
     let mut policies = HashMap::new();
     let mut interfaces = HashSet::new();
@@ -145,6 +155,16 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         let parts: Vec<_> = line.split_whitespace().collect();
         let [ip, interface, cert, extra @ ..] = parts.as_slice() else {
             return Err("expected: client-ip server-tun certificate-path".into());
+        };
+        let (extra, ipv6) = match extra {
+            ["-", _, address, destinations] => {
+                let profile = Ipv6Profile::parse(address, destinations)?;
+                if !addresses6.insert(profile.address) {
+                    return Err("duplicate client IPv6 address".into());
+                }
+                (&extra[..2], Some(profile))
+            }
+            _ => (extra, None),
         };
         let cidr = match extra {
             [] => None,
@@ -165,10 +185,9 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         {
             return Err("duplicate client address, interface or certificate".into());
         }
-        let peer = if let Some(peer) = previous
-            .get(&cert)
-            .filter(|p| p.address == ip && p.interface == *interface && p.cidr == cidr)
-        {
+        let peer = if let Some(peer) = previous.get(&cert).filter(|p| {
+            p.ipv6 == ipv6 && p.address == ip && p.interface == *interface && p.cidr == cidr
+        }) {
             peer.clone()
         } else {
             let tunnel = match previous.values().find(|p| p.interface == *interface) {
@@ -183,6 +202,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
                 None => Arc::new(Mutex::new(super::linux::attach(interface, false)?)),
             };
             Arc::new(Peer {
+                ipv6,
                 address: ip,
                 policy: std::sync::RwLock::new(policy),
                 cidr,
@@ -198,6 +218,11 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
     } else {
         let mut config = tls::server_for_peers(dir, peers.keys().cloned())?;
         Arc::make_mut(&mut config).alpn_protocols = ip::protocols();
+        if !addresses6.is_empty() {
+            Arc::make_mut(&mut config)
+                .alpn_protocols
+                .insert(0, ip::duplex::DUAL_ALPN.to_vec());
+        }
         Some(config)
     };
     Ok(Generation {

@@ -113,12 +113,24 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                 "offline"
             };
             rows.push(format!(
-                "{} {} {state} destinations={}",
+                "{} {} {state} destinations={}{}",
                 peer.address,
                 peer.interface,
                 current.policies[&peer.address]
                     .as_config()
-                    .unwrap_or("unrestricted")
+                    .unwrap_or("unrestricted"),
+                peer.ipv6
+                    .as_ref()
+                    .map(|v| format!(
+                        " ipv6={} destinations6={}",
+                        v.address,
+                        v.routes
+                            .iter()
+                            .map(|(base, prefix)| format!("{base}/{prefix}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ))
+                    .unwrap_or_default()
             ));
         }
         if disk != current.text {
@@ -194,11 +206,16 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                     let parts: Vec<_> = line.split_whitespace().collect();
                     if parts.first().and_then(|s| s.parse().ok()) == Some(ip) {
                         format!(
-                            "{} {} {} {} {routes}\n",
+                            "{} {} {} {} {routes}{}\n",
                             parts[0],
                             parts[1],
                             parts[2],
-                            parts.get(3).unwrap_or(&"-")
+                            parts.get(3).unwrap_or(&"-"),
+                            if parts.len() == 7 {
+                                format!(" {} {}", parts[5], parts[6])
+                            } else {
+                                String::new()
+                            }
                         )
                     } else {
                         format!("{line}\n")

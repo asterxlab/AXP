@@ -42,6 +42,47 @@ start_server() {
     server_pid=$!
     pids+=("$server_pid")
 }
+# Two independent IPv6 assignments on manually configured TUNs.
+: >"$work/peers"
+for i in 1 2; do
+    ip -n "$server" -6 addr add "fd99:$i::2/64" dev "tun$i" nodad
+    ip -n "${spaces[$i]}" -6 addr add "fd99:$i::1/64" dev axp0 nodad
+    echo "10.99.$i.1 tun$i client$i/client.cert - 10.99.$i.2/32 fd99:$i::1/128 fd99:$i::2/128" >>"$work/peers"
+done
+start_server
+dual_clients=()
+for i in 1 2; do
+    ip netns exec "${spaces[$i]}" "$bin/axp-tun" client-dual "$work/client$i" 10.97.0.1:9380 axp0 &
+    dual_clients+=($!)
+    pids+=($!)
+done
+for i in 1 2; do
+    ip netns exec "${spaces[$i]}" ping -6 -c 2 -w 6 "fd99:$i::2"
+    ip netns exec "$server" ping -6 -c 1 -W 2 "fd99:$i::1"
+done
+ip netns exec "$server" "$bin/axp" peer allow "$work/peers" 10.99.1.1 10.99.1.2/32
+grep -F 'fd99:1::1/128 fd99:1::2/128' "$work/peers"
+ip -n "${spaces[1]}" -6 route add fd99:2::2/128 dev axp0
+if ip netns exec "${spaces[1]}" ping -6 -c 1 -W 1 fd99:2::2; then exit 1; fi
+sed 's|fd99:2::1/128|fd99:1::1/128|' "$work/peers" >"$work/next"
+mv "$work/next" "$work/peers"
+kill -HUP "$server_pid"
+for i in {1..100}; do grep -q 'duplicate client IPv6 address' "$work/server.log" && break; sleep .05; done
+grep 'duplicate client IPv6 address' "$work/server.log"
+ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 fd99:1::2
+ip -n "${spaces[1]}" -6 addr add fd99:2::1/128 dev lo nodad
+if ip netns exec "${spaces[1]}" ping -6 -I fd99:2::1 -c 1 -W 1 fd99:1::2; then exit 1; fi
+grep 'IPv6 source address does not match authenticated peer' "$work/server.log"
+ip netns exec "${spaces[2]}" ping -6 -c 1 -W 2 fd99:2::2
+kill "${dual_clients[@]}" "$server_pid"
+for pid in "${dual_clients[@]}" "$server_pid"; do wait "$pid" || true; done
+ip -n "${spaces[1]}" -6 addr del fd99:2::1/128 dev lo
+ip -n "${spaces[1]}" -6 route del fd99:2::2/128 dev axp0
+for i in 1 2; do
+    ip -n "$server" -6 addr del "fd99:$i::2/64" dev "tun$i"
+    ip -n "${spaces[$i]}" -6 addr del "fd99:$i::1/64" dev axp0
+done
+head -n 2 "$work/all" >"$work/peers"
 start_server
 mkdir "$work/www"
 head -c 262144 /dev/urandom >"$work/www/sample"

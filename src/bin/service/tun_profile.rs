@@ -11,13 +11,30 @@ use std::path::Path;
 use std::time::Duration;
 
 use axp_core::ip::network;
-struct Ipv6Profile {
-    address: Ipv6Addr,
-    routes: Vec<(Ipv6Addr, u8)>,
+#[derive(PartialEq, Eq)]
+pub(crate) struct Ipv6Profile {
+    pub(crate) address: Ipv6Addr,
+    pub(crate) routes: Vec<(Ipv6Addr, u8)>,
 }
 
 impl Ipv6Profile {
-    fn parse(address: &str, routes: &str) -> Result<Self> {
+    pub(crate) fn permits(&self, packet: axp_core::ip::PacketV6<'_>) -> bool {
+        // Restrict peer traffic to direct TCP, UDP and ICMPv6 echo packets.
+        let bytes = packet.bytes();
+        let allowed = match bytes[6] {
+            6 | 17 => true,
+            58 => matches!(bytes.get(40), Some(128 | 129)),
+            _ => false,
+        };
+        allowed
+            && packet.source() == self.address
+            && self.routes.iter().any(|(base, prefix)| {
+                u128::from(packet.destination()) & (u128::MAX << (128 - prefix))
+                    == u128::from(*base)
+            })
+    }
+
+    pub(crate) fn parse(address: &str, routes: &str) -> Result<Self> {
         let address: Ipv6Addr = address
             .strip_suffix("/128")
             .ok_or("address6 requires /128")?
