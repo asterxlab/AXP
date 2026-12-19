@@ -37,6 +37,29 @@ if ip -n "$client" link show invalid0; then exit 1; fi
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
 export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
+# Both families share one TLS session. No IPv6 path exists on the underlay.
+ip -n "$client" -6 addr add fd94::1/64 dev axp0 nodad
+ip -n "$server" -6 addr add fd94::2/64 dev axp0 nodad
+ip netns exec "$server" "$bin/axp-tun" server-dual "$work/server" 10.93.0.2:9381 axp0 >"$work/server.log" 2>&1 &
+dual_server=$!
+pids+=("$dual_server")
+for i in {1..50}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
+grep '^READY' "$work/server.log"
+ip netns exec "$client" "$bin/axp-tun" client-dual "$work/client" 10.93.0.2:9381 axp0 >"$work/client.log" 2>&1 &
+dual_client=$!
+pids+=("$dual_client")
+if ! ip netns exec "$client" ping -6 -c 2 -w 6 -M do -s 1352 fd94::2; then
+    cat "$work/client.log" "$work/server.log"
+    exit 1
+fi
+ip netns exec "$server" ping -6 -c 1 -W 2 fd94::1
+ip netns exec "$client" ping -4 -c 1 -W 2 10.94.0.2
+if grep -q 'session ended' "$work/client.log" "$work/server.log"; then exit 1; fi
+kill "$dual_client" "$dual_server"
+wait "$dual_client" || true
+wait "$dual_server" || true
+ip -n "$client" -6 addr del fd94::1/64 dev axp0
+ip -n "$server" -6 addr del fd94::2/64 dev axp0
 start_server() {
     ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
     server_pid=$!

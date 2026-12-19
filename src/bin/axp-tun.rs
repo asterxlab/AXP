@@ -110,7 +110,7 @@ mod linux {
         }
         if args == ["--help"] {
             println!(
-                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -125,14 +125,17 @@ mod linux {
             return super::profile::run(cmd, path.as_ref());
         }
         let [role, dir, address, interface] = args.as_slice() else {
-            return Err("usage: axp-tun client|server IDENTITY_DIR IP:PORT TUN".into());
+            return Err(
+                "usage: axp-tun client|server|client-dual|server-dual IDENTITY_DIR IP:PORT TUN"
+                    .into(),
+            );
         };
         let address: SocketAddr = address.parse()?;
         match role.as_str() {
             "serve-peers" => super::peers::serve(dir.as_ref(), address, interface.as_ref()),
-            "server" => {
+            "server" | "server-dual" => {
                 let mut cfg = tls::server(dir.as_ref())?;
-                Arc::make_mut(&mut cfg).alpn_protocols = ip::protocols();
+                Arc::make_mut(&mut cfg).alpn_protocols = protocols(role == "server-dual");
                 let mut tunnel = attach(interface, false)?;
                 let listener = TcpListener::bind(address)?;
                 println!("READY {}", listener.local_addr()?);
@@ -144,13 +147,22 @@ mod linux {
                     }
                 }
             }
-            "client" => client(
+            "client" | "client-dual" => client(
                 attach(interface, false)?,
                 tls::client(dir.as_ref())?,
                 address,
                 "axp.test".try_into()?,
+                role == "client-dual",
             ),
             _ => Err("expected client or server".into()),
+        }
+    }
+
+    fn protocols(dual: bool) -> Vec<Vec<u8>> {
+        if dual {
+            vec![ip::duplex::DUAL_ALPN.to_vec()]
+        } else {
+            ip::protocols()
         }
     }
 
@@ -159,8 +171,9 @@ mod linux {
         mut cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
+        dual: bool,
     ) -> Result<()> {
-        Arc::make_mut(&mut cfg).alpn_protocols = ip::protocols();
+        Arc::make_mut(&mut cfg).alpn_protocols = protocols(dual);
         loop {
             let conn = Connection::Client(ClientConnection::new(cfg.clone(), server_name.clone())?);
             match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
@@ -189,7 +202,10 @@ mod linux {
             conn.complete_io(&mut socket)?;
         }
         if conn.alpn_protocol().is_some_and(|v| {
-            v == ip::session::ALPN || v == ip::duplex::ALPN || v == ip::heartbeat::ALPN
+            v == ip::duplex::DUAL_ALPN
+                || v == ip::session::ALPN
+                || v == ip::duplex::ALPN
+                || v == ip::heartbeat::ALPN
         }) {
             return super::duplex::run(
                 tunnel,

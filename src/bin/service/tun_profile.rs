@@ -196,7 +196,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         resolver.configure(interface)?;
     }
     let worker = std::thread::spawn(move || {
-        if let Err(e) = super::linux::client(device, cfg, endpoint.into(), server_name) {
+        if let Err(e) = super::linux::client(device, cfg, endpoint.into(), server_name, false) {
             eprintln!("axp connect: {e}");
             std::process::exit(1);
         }

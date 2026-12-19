@@ -22,6 +22,24 @@ cargo run --locked --bin axp-lab -- check
 
 The AXP/0.2 payload is a synthetic probe. See the [workspace README](../README.md) for the wire format, certificate setup, separate client and server commands, and Linux and Windows service usage.
 
+## Experimental Linux dual-stack tunnel
+
+For trusted point-to-point peers with the identities and persistent IPv4 TUNs described below, add IPv6 addresses and start the two endpoints as follows.
+
+```sh
+# Server
+ip -6 addr add fd94::2/64 dev axp0 nodad
+axp-tun server-dual server-identity 10.93.0.2:9381 axp0
+# Client
+ip -6 addr add fd94::1/64 dev axp0 nodad
+axp-tun client-dual client-identity 10.93.0.2:9381 axp0
+ping -6 fd94::2  # from another client shell
+```
+
+Both roles require ALPN `axp-ip/0.5` without fallback. The session uses 0.4 controls and a 1280?1400 byte MTU. Keep both TUN MTUs equal to the negotiated value. Each length-prefixed data frame contains one IPv4 or IPv6 packet. The IPv6 base header must contain the matching payload length. The receiving network stack handles extension headers and upper-layer validation.
+
+Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles and multi-peer policies remain IPv4-only. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
+
 ## Experimental Linux IPv4 tunnel
 
 Build with `cargo build --release --locked --bins`. The axp-tun executable forwards IPv4 packets between a pair of Linux TUN devices over mutual TLS 1.3. Each endpoint uses the existing AXP identity directory and trusts its peer certificate. The TLS application protocol is axp-ip/0.1. Each message has a two-byte big-endian length followed by one IPv4 packet, up to 1400 bytes. Zero length polls for a packet. The client initiates each exchange. This early mode supports one peer per process at a time. The server accepts a new session after disconnect. The client keeps its TUN device and retries one second after each failed connection or ended session, authenticating the peer again. Packets in flight can be lost.
@@ -112,8 +130,8 @@ For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN 
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2 | Unsigned big-endian payload length N | 0 or 20Ã¢â‚¬â€œ1400 | 20Ã¢â‚¬â€œ1400 | 9 or 20Ã¢â‚¬â€œ1400 |
-| 2 | N | IPv4 if N Ã¢â€°Â¥ 20 | Alternating | Independent directions | Independent directions |
+| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 | 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 | 9 or 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 |
+| 2 | N | IPv4 if N ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ 20 | Alternating | Independent directions | Independent directions |
 | 2 | 1 | Control tag if N = 9 | Reject | Reject | 1 PING, 2 PONG |
 | 3 | 8 | Unsigned big-endian nonce if N = 9 | Absent | Absent | Echo unchanged |
 
@@ -170,7 +188,7 @@ A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Manage
 
 Set `kill_switch=on` in a managed profile to require locally generated IPv4 traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the IPv4 destinations in routes. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
 
-- `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. The tunnel carries IPv4 only.
+- `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. Managed profiles carry IPv4 only.
 - `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Without the optional DNS settings below, this does not change resolver settings or cover DNS over HTTPS or other ports. The AXP server must use a different port.
 
 Both options affect every process in the network namespace. Use separate namespaces for simultaneous sessions with independent DNS policies.

@@ -1,4 +1,4 @@
-//! Experimental point-to-point IPv4 packet exchange over an authenticated stream.
+//! Experimental point-to-point IP packet exchange over an authenticated stream.
 use std::io::{self, Read, Write};
 
 use std::net::Ipv4Addr;
@@ -8,6 +8,10 @@ mod exchange;
 mod policy;
 pub use exchange::Exchange;
 pub use policy::{Destinations, network};
+
+#[path = "ip_v6.rs"]
+mod ipv6;
+pub use ipv6::PacketV6;
 
 /// Borrowed IPv4 packet with a validated header and total length.
 #[derive(Clone, Copy, Debug)]

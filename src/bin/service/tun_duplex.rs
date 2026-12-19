@@ -94,7 +94,8 @@ pub fn run(
         };
         Ok(Duration::from_millis(n))
     };
-    let v4 = tls.alpn_protocol() == Some(session::ALPN);
+    let dual = tls.alpn_protocol() == Some(ip::duplex::DUAL_ALPN);
+    let v4 = dual || tls.alpn_protocol() == Some(session::ALPN);
     let settings = if v4 {
         match &mut tls {
             Connection::Client(c) => negotiate(rustls::Stream::new(c, &mut socket), true)?,
@@ -106,6 +107,9 @@ pub fn run(
             heartbeat: false,
         }
     };
+    if dual && settings.mtu < 1280 {
+        return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+    }
     let mut closing = None;
     let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
         Some(Heartbeat::new(
@@ -118,13 +122,16 @@ pub fn run(
     };
     socket.set_nonblocking(true)?;
     tls.set_buffer_limit(Some(16 * 1024));
+    let mut deferred_v6 = Vec::new();
     let mut delivery = ip::Delivery::default();
     let mut decoder = ip::duplex::Decoder::default();
     let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
     loop {
-        while !delivery.pending() {
-            let event = if v4 {
+        while !delivery.pending() && deferred_v6.is_empty() {
+            let event = if dual {
+                decoder.read_v5(&mut tls.reader())
+            } else if v4 {
                 decoder.read_v4(&mut tls.reader())
             } else if heartbeat.is_some() {
                 decoder.read_v3(&mut tls.reader()).map(Event::Traffic)
@@ -147,13 +154,24 @@ pub fn run(
                     if closing.is_some() {
                         continue;
                     }
-                    if v4 && !settings.heartbeat && !matches!(frame, Frame::Data(_)) {
+                    if v4
+                        && !settings.heartbeat
+                        && !matches!(frame, Frame::Data(_) | Frame::Ipv6(_))
+                    {
                         return finish(&mut tls, &mut socket, &Fault::Capabilities.encode());
                     }
                     if let Some(hb) = &mut heartbeat
                         && let Some(reply) = hb.received(Instant::now(), &frame)?
                     {
                         tls.writer().write_all(&reply.encode())?;
+                    }
+                    if let Frame::Ipv6(p) = frame {
+                        if p.bytes().len() > settings.mtu {
+                            return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+                        }
+                        if !write_v6(tun, p.bytes())? {
+                            deferred_v6.extend_from_slice(p.bytes());
+                        }
                     }
                     if let Frame::Data(p) = frame {
                         if p.bytes().len() > settings.mtu {
@@ -194,8 +212,16 @@ pub fn run(
             } else {
                 timeout
             };
-        let mut socket_events = if delivery.pending() { 0 } else { 1 };
-        let mut tun_events = if delivery.pending() { 4 } else { 0 };
+        let mut socket_events = if delivery.pending() || !deferred_v6.is_empty() {
+            0
+        } else {
+            1
+        };
+        let mut tun_events = if delivery.pending() || !deferred_v6.is_empty() {
+            4
+        } else {
+            0
+        };
         if tls.wants_write() {
             socket_events |= 4;
         } else if closing.is_none() {
@@ -220,10 +246,13 @@ pub fn run(
             }
             return Err(err.into());
         }
-        if delivery.pending() && fds[0].revents & (8 | 16) != 0 {
+        if (delivery.pending() || !deferred_v6.is_empty()) && fds[0].revents & (8 | 16) != 0 {
             return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
         }
         if fds[1].revents & 4 != 0 {
+            if !deferred_v6.is_empty() && write_v6(tun, &deferred_v6)? {
+                deferred_v6.clear();
+            }
             delivery.retry(|packet| deliver(tun, packet))?;
         }
         if fds[0].revents & (1 | 8 | 16) != 0 {
@@ -250,7 +279,13 @@ pub fn run(
         if fds[1].revents & 1 != 0 {
             match tun.read(&mut packet) {
                 Ok(n) => {
-                    if let Ok(p) = Packet::parse(&packet[..n])
+                    if dual
+                        && n <= settings.mtu
+                        && let Ok(p) = ip::PacketV6::parse(&packet[..n])
+                    {
+                        tls.writer()
+                            .write_all(ip::duplex::encode_v6_into(p, &mut frame))?;
+                    } else if let Ok(p) = Packet::parse(&packet[..n])
                         && n <= settings.mtu
                         && outgoing(p)
                     {
@@ -261,6 +296,17 @@ pub fn run(
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e.into()),
             }
+        }
+    }
+}
+
+fn write_v6(tun: &mut File, bytes: &[u8]) -> io::Result<bool> {
+    loop {
+        match super::linux::deliver(tun, bytes) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(e) => return Err(e),
         }
     }
 }

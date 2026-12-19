@@ -40,6 +40,7 @@ fn classify(version: u8, wire: &[u8]) -> io::Result<Outcome> {
             Frame::Ping(n) => Ping(n),
             Frame::Pong(n) => Pong(n),
             Frame::Data(_) => Data,
+            Frame::Ipv6(_) => unreachable!("IPv4-only decoder"),
         },
         _ => unreachable!(),
     };

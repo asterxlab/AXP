@@ -7,6 +7,7 @@ pub const ALPN: &[u8] = b"axp-ip/0.3";
 #[derive(Debug)]
 pub enum Frame<'a> {
     Data(Packet<'a>),
+    Ipv6(super::PacketV6<'a>),
     Ping(u64),
     Pong(u64),
 }

@@ -4,6 +4,7 @@ use super::session::Event;
 use super::{MTU, Packet, invalid};
 use std::io::{self, Read};
 
+pub const DUAL_ALPN: &[u8] = b"axp-ip/0.5";
 pub const ALPN: &[u8] = b"axp-ip/0.2";
 
 /// Largest frame on the AXP-IP/0.2 wire, including its length prefix.
@@ -12,7 +13,15 @@ pub const MAX_FRAME_LEN: usize = MTU + 2;
 /// Serialize a validated packet into caller-owned storage. Only the returned
 /// slice belongs on the wire; the unused tail may contain an earlier packet.
 pub fn encode_into<'a>(packet: Packet<'_>, storage: &'a mut [u8; MAX_FRAME_LEN]) -> &'a [u8] {
-    let payload = packet.bytes();
+    encode_payload(packet.bytes(), storage)
+}
+pub fn encode_v6_into<'a>(
+    packet: super::PacketV6<'_>,
+    storage: &'a mut [u8; MAX_FRAME_LEN],
+) -> &'a [u8] {
+    encode_payload(packet.bytes(), storage)
+}
+fn encode_payload<'a>(payload: &[u8], storage: &'a mut [u8; MAX_FRAME_LEN]) -> &'a [u8] {
     let frame = &mut storage[..payload.len() + 2];
     frame[..2].copy_from_slice(&(payload.len() as u16).to_be_bytes());
     frame[2..].copy_from_slice(payload);
@@ -39,25 +48,29 @@ impl Default for Decoder {
 impl Decoder {
     /// WouldBlock preserves progress. Other errors terminate this stream.
     pub fn read<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Packet<'a>> {
-        match self.read_frame(input, false, false)? {
+        match self.read_frame(input, false, false, false)? {
             Event::Traffic(Frame::Data(p)) => Ok(p),
             _ => unreachable!("control frames disabled"),
         }
     }
     pub fn read_v3<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Frame<'a>> {
-        match self.read_frame(input, true, false)? {
+        match self.read_frame(input, true, false, false)? {
             Event::Traffic(frame) => Ok(frame),
             _ => unreachable!("session controls disabled"),
         }
     }
     pub fn read_v4<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Event<'a>> {
-        self.read_frame(input, true, true)
+        self.read_frame(input, true, true, false)
+    }
+    pub fn read_v5<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Event<'a>> {
+        self.read_frame(input, true, true, true)
     }
     fn read_frame<'a>(
         &'a mut self,
         input: &mut impl Read,
         control: bool,
         session: bool,
+        dual: bool,
     ) -> io::Result<Event<'a>> {
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -96,6 +109,8 @@ impl Decoder {
                         2 => Frame::Pong(nonce),
                         _ => return Err(invalid()),
                     }
+                } else if dual && self.bytes[2] >> 4 == 6 {
+                    Frame::Ipv6(super::PacketV6::parse(&self.bytes[2..end])?)
                 } else {
                     Frame::Data(Packet::parse(&self.bytes[2..end])?)
                 };
