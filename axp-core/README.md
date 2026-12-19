@@ -38,7 +38,7 @@ ping -6 fd94::2  # from another client shell
 
 Both roles require ALPN `axp-ip/0.5` without fallback. The session uses 0.4 controls and a 1280?1400 byte MTU. Keep both TUN MTUs equal to the negotiated value. Each length-prefixed data frame contains one IPv4 or IPv6 packet. The IPv6 base header must contain the matching payload length. The receiving network stack handles extension headers and upper-layer validation.
 
-Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles and multi-peer policies remain IPv4-only. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
+Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles support optional dual-stack routes. Multi-peer policies remain IPv4-only. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
 
 ## Experimental Linux IPv4 tunnel
 
@@ -54,6 +54,17 @@ axp-tun client client-identity 10.93.0.2:9380 axp0
 From the workspace root, run `sudo bash .github/tun.sh` after a release build for a self-contained example. The integration test creates namespaces, identities and interfaces, checks ICMP and HTTP, and checks that stopping the tunnel breaks the overlay while keeping the underlay reachable. The AXP/0.2 probe client and server continue to use their original wire format.
 
 ### Managed Linux split tunnel
+
+To use a trusted `server-dual` peer, add both IPv6 fields to an existing IPv4 profile. This requires AXP-IP/0.5. The endpoint and managed DNS server still use IPv4.
+
+```ini
+address6=fd94::1/128
+routes6=fd94::2/128,fd96::/64
+kill_switch=on
+```
+
+Use a unique unicast /128 on the client and configure the return route on the server. Only explicit IPv6 networks are routed through the TUN. Each routes6 entry must be aligned with prefix length 1 through 128. Omit `block_ipv6` or set it to `off`. The optional kill switch covers both lists, including after a crash. Other IPv6 destinations retain their existing routes.
+
 
 The optional profile field `server_name` selects the authenticated DNS name of your AXP server. Its default is `axp.test`. The client checks it against server.cert or the embedded enrollment certificate before creating the TUN. TLS uses the same name for SNI and certificate verification. The TCP endpoint stays in the server field.
 
@@ -130,8 +141,8 @@ For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN 
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 | 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 | 9 or 20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“1400 |
-| 2 | N | IPv4 if N ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ 20 | Alternating | Independent directions | Independent directions |
+| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 9 or 20ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 |
+| 2 | N | IPv4 if N ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â°Ãƒâ€šÃ‚Â¥ 20 | Alternating | Independent directions | Independent directions |
 | 2 | 1 | Control tag if N = 9 | Reject | Reject | 1 PING, 2 PONG |
 | 3 | 8 | Unsigned big-endian nonce if N = 9 | Absent | Absent | Echo unchanged |
 
@@ -186,9 +197,9 @@ A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Manage
 
 ### Linux split-tunnel kill switch
 
-Set `kill_switch=on` in a managed profile to require locally generated IPv4 traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the IPv4 destinations in routes. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
+Set `kill_switch=on` in a managed profile to require locally generated IP traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the destinations in `routes` and `routes6`. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
 
-- `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. Managed profiles carry IPv4 only.
+- `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. This option conflicts with dual-stack profiles.
 - `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Without the optional DNS settings below, this does not change resolver settings or cover DNS over HTTPS or other ports. The AXP server must use a different port.
 
 Both options affect every process in the network namespace. Use separate namespaces for simultaneous sessions with independent DNS policies.

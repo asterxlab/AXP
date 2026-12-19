@@ -3,7 +3,7 @@ mod guard;
 use axp_lab::{Result, tls};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
@@ -11,6 +11,83 @@ use std::path::Path;
 use std::time::Duration;
 
 use axp_core::ip::network;
+struct Ipv6Profile {
+    address: Ipv6Addr,
+    routes: Vec<(Ipv6Addr, u8)>,
+}
+
+impl Ipv6Profile {
+    fn parse(address: &str, routes: &str) -> Result<Self> {
+        let address: Ipv6Addr = address
+            .strip_suffix("/128")
+            .ok_or("address6 requires /128")?
+            .parse()?;
+        if address.is_unspecified()
+            || address.is_loopback()
+            || address.is_multicast()
+            || address.is_unicast_link_local()
+            || address.to_ipv4_mapped().is_some()
+        {
+            return Err("address6 requires a unicast tunnel address".into());
+        }
+        let mut networks = Vec::new();
+        for route in routes.split(',').map(str::trim) {
+            let (base, prefix) = route.split_once('/').ok_or("expected IPv6/prefix")?;
+            let base: Ipv6Addr = base.parse()?;
+            let prefix: u8 = prefix.parse()?;
+            if !(1..=128).contains(&prefix)
+                || base.is_multicast()
+                || base.is_loopback()
+                || base.is_unicast_link_local()
+                || base.to_ipv4_mapped().is_some()
+                || u128::from(base) & !(u128::MAX << (128 - prefix)) != 0
+                || networks.contains(&(base, prefix))
+            {
+                return Err("invalid, misaligned or duplicate routes6 entry".into());
+            }
+            networks.push((base, prefix));
+        }
+        Ok(Self {
+            address,
+            routes: networks,
+        })
+    }
+
+    fn configure(&self, interface: &str) -> Result<()> {
+        let run = |args: &[&str]| -> Result<()> {
+            if !std::process::Command::new("ip")
+                .arg("-6")
+                .args(args)
+                .status()?
+                .success()
+            {
+                return Err("could not configure profile IPv6 address or route".into());
+            }
+            Ok(())
+        };
+        run(&[
+            "address",
+            "add",
+            &format!("{}/128", self.address),
+            "dev",
+            interface,
+            "nodad",
+        ])?;
+        for (base, prefix) in &self.routes {
+            run(&[
+                "route",
+                "add",
+                &format!("{base}/{prefix}"),
+                "dev",
+                interface,
+                "src",
+                &self.address.to_string(),
+            ])?;
+        }
+        Ok(())
+    }
+}
+
 struct Resolver {
     address: Ipv4Addr,
     tls_name: Option<String>,
@@ -113,6 +190,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if guard_dns && matches!(endpoint.port(), 53 | 853) {
         return Err("guard_dns conflicts with server port".into());
     }
+    let ipv6 = match (fields.remove("address6"), fields.remove("routes6")) {
+        (None, None) => None,
+        (Some(_), Some(_)) if block_ipv6 => return Err("block_ipv6 conflicts with address6".into()),
+        (Some(address), Some(routes)) => Some(Ipv6Profile::parse(address, routes)?),
+        _ => return Err("address6 and routes6 must be configured together".into()),
+    };
+    let dual = ipv6.is_some();
     let dns = fields
         .remove("dns")
         .map(str::parse::<Ipv4Addr>)
@@ -181,7 +265,16 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
     if protect {
-        guard.install(interface, &networks, block_ipv6, guard_dns)?;
+        guard.install(
+            interface,
+            &networks,
+            ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
+            block_ipv6,
+            guard_dns,
+        )?;
+    }
+    if let Some(profile) = ipv6 {
+        profile.configure(interface)?;
     }
     for route in networks {
         if !std::process::Command::new("ip")
@@ -196,7 +289,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         resolver.configure(interface)?;
     }
     let worker = std::thread::spawn(move || {
-        if let Err(e) = super::linux::client(device, cfg, endpoint.into(), server_name, false) {
+        if let Err(e) = super::linux::client(device, cfg, endpoint.into(), server_name, dual) {
             eprintln!("axp connect: {e}");
             std::process::exit(1);
         }

@@ -55,10 +55,62 @@ fi
 ip netns exec "$server" ping -6 -c 1 -W 2 fd94::1
 ip netns exec "$client" ping -4 -c 1 -W 2 10.94.0.2
 if grep -q 'session ended' "$work/client.log" "$work/server.log"; then exit 1; fi
-kill "$dual_client" "$dual_server"
+kill "$dual_client"
 wait "$dual_client" || true
-wait "$dual_server" || true
 ip -n "$client" -6 addr del fd94::1/64 dev axp0
+# Provide an independent fallback path to the same remote IPv6 address.
+ip -n "$client" -6 addr add fd95::1/64 dev underlay nodad
+ip -n "$server" -6 addr add fd95::2/64 dev other nodad
+ip -n "$client" -6 route add fd94::/48 via fd95::2
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+cat >"$work/dual" <<EOF
+interface=axp6
+identity=client
+server_name=localhost
+server=10.93.0.2:9381
+address=10.96.0.1/30
+routes=192.168.76.1/32
+address6=fd94::1/128
+routes6=fd94::2/128,fd96::/64
+kill_switch=on
+EOF
+for change in 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
+    sed "$change" "$work/dual" >"$work/bad6"
+    if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
+    grep -E 'routes6|block_ipv6 conflicts' "$work/error6"
+    if ip -n "$client" link show axp6; then exit 1; fi
+done
+for action in crash disconnect; do
+    ip netns exec "$client" "$bin/axp" connect "$work/dual" &
+    managed=$!
+    pids+=("$managed")
+    for i in {1..60}; do
+        if ip -n "$client" -6 route get fd96::1 | grep -q 'dev axp6'; then break; fi
+        sleep .1
+    done
+    ip -n "$client" -6 route get fd96::1 | grep 'dev axp6'
+    ip -n "$client" -6 route get fd94::2 | grep 'dev axp6'
+    ip netns exec "$client" ping -6 -c 2 -w 6 fd94::2
+    ip netns exec "$server" ping -6 -c 1 -W 2 fd94::1
+    if [[ "$action" == crash ]]; then
+        kill -KILL "$managed"
+        wait "$managed" || true
+        ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+        if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+        ip netns exec "$client" ping -6 -c 1 -W 2 fd95::2
+    else
+        ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
+        wait "$managed"
+        ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+        ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+    fi
+done
+rm "$work/dual" "$work/bad6" "$work/error6"
+ip -n "$client" -6 route del fd94::/48 via fd95::2
+ip -n "$client" -6 addr del fd95::1/64 dev underlay
+ip -n "$server" -6 addr del fd95::2/64 dev other
+kill "$dual_server"
+wait "$dual_server" || true
 ip -n "$server" -6 addr del fd94::2/64 dev axp0
 start_server() {
     ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &

@@ -52,6 +52,7 @@ impl Guard {
         &self,
         interface: &str,
         routes: &[&str],
+        routes6: &[(std::net::Ipv6Addr, u8)],
         block_ipv6: bool,
         guard_dns: bool,
     ) -> Result<()> {
@@ -65,6 +66,9 @@ impl Guard {
             let (net, mask) = axp_core::ip::network(route)?;
             let address = std::net::Ipv4Addr::from(net);
             script.push_str(&format!("add rule inet {} axp_guard_output ip daddr {address}/{} meta oif != {index} counter drop\n",self.table,mask.count_ones()));
+        }
+        for (base, prefix) in routes6 {
+            script.push_str(&format!("add rule inet {} axp_guard_output ip6 daddr {base}/{prefix} meta oif != {index} counter drop\n",self.table));
         }
         if block_ipv6 {
             script.push_str(&format!("add rule inet {} axp_guard_output meta nfproto ipv6 meta oifname != \"lo\" counter drop\n", self.table));
