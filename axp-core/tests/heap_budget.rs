@@ -335,3 +335,21 @@ fn heartbeat_errors_have_bounded_cost() {
     }
     eprintln!("heartbeat errors: peak requested bytes={peak}");
 }
+
+#[test]
+fn quic_packet_selection_and_reassembly_use_no_heap() {
+    use ip::quic::{Delivery, Payload, StreamPacket};
+    let mut bytes = [0u8; ip::MTU];
+    bytes[0] = 0x45;
+    bytes[2..4].copy_from_slice(&(ip::MTU as u16).to_be_bytes());
+    let (_, allocated) = measured(|| {
+        let packet = Payload::parse(std::hint::black_box(&bytes)).unwrap();
+        assert_eq!(packet.delivery(Some(1200)), Delivery::UniStream);
+        let mut stream = StreamPacket::default();
+        for chunk in packet.bytes().chunks(113) {
+            stream.push(chunk).unwrap();
+        }
+        assert_eq!(stream.finish().unwrap().bytes(), bytes);
+    });
+    assert_eq!(allocated, 0);
+}

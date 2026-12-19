@@ -62,6 +62,8 @@ pub use delivery::Delivery;
 pub mod duplex;
 #[path = "ip_heartbeat.rs"]
 pub mod heartbeat;
+#[path = "ip_quic.rs"]
+pub mod quic;
 #[path = "ip_session.rs"]
 pub mod session;
 pub fn protocols() -> Vec<Vec<u8>> {
