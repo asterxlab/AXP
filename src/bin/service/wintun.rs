@@ -1,0 +1,243 @@
+//! Optional Wintun 0.14.1 bindings. All handles stay on the session thread.
+use axp_core::ip::{self, Exchange};
+use axp_lab::Result;
+use std::ffi::c_void;
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::process::Command;
+use std::ptr::null_mut;
+
+type Handle = *mut c_void;
+type Close = unsafe extern "system" fn(Handle);
+type Receive = unsafe extern "system" fn(Handle, *mut u32) -> *mut u8;
+type Commit = unsafe extern "system" fn(Handle, *const u8);
+type Allocate = unsafe extern "system" fn(Handle, u32) -> *mut u8;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(module: Handle, name: *const u8) -> Handle;
+    fn FreeLibrary(module: Handle) -> i32;
+}
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn ConvertInterfaceLuidToIndex(luid: *const u64, index: *mut u32) -> u32;
+}
+
+struct Library(Handle);
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe {
+            FreeLibrary(self.0);
+        }
+    }
+}
+pub(super) struct Adapter {
+    adapter: Handle,
+    session: Handle,
+    end: Close,
+    close: Close,
+    receive: Receive,
+    release: Commit,
+    allocate: Allocate,
+    send: Commit,
+    _library: Library,
+}
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.session.is_null() {
+                (self.end)(self.session);
+            }
+            (self.close)(self.adapter);
+        }
+    }
+}
+
+impl Adapter {
+    pub(super) fn open(name: &str, cidr: &str, endpoint: std::net::SocketAddr) -> Result<Self> {
+        let (address, mask) = ip::network(cidr)?;
+        let prefix = mask.count_ones();
+        if !(24..=31).contains(&prefix)
+            || name.is_empty()
+            || name.len() > 32
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("expected a short adapter name and an IPv4 prefix /24 through /31".into());
+        }
+        let local = std::net::Ipv4Addr::from(address);
+        if local.is_loopback()
+            || local.is_unspecified()
+            || local.is_multicast()
+            || (prefix < 31 && (address & !mask == 0 || address & !mask == !mask))
+            || endpoint.ip().to_canonical().is_ipv4()
+                && matches!(endpoint.ip().to_canonical(),std::net::IpAddr::V4(a) if u32::from(a)&mask==address&mask)
+        {
+            return Err("invalid adapter address or tunnel endpoint overlaps subnet".into());
+        }
+        let path = std::env::current_exe()?.with_file_name("wintun.dll");
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Restrict dependency resolution to System32 and the absolute DLL directory.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), 0x900) };
+        if module.is_null() {
+            return Err(format!(
+                "cannot load {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            )
+            .into());
+        }
+        let library = Library(module);
+        macro_rules! symbol {
+            ($name:literal,$ty:ty) => {{
+                let ptr = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
+                if ptr.is_null() {
+                    return Err(concat!("missing Wintun export ", $name).into());
+                }
+                // Each signature matches the corresponding WINAPI typedef in wintun.h.
+                unsafe { std::mem::transmute::<Handle, $ty>(ptr) }
+            }};
+        }
+        let create = symbol!(
+            "WintunCreateAdapter",
+            unsafe extern "system" fn(*const u16, *const u16, Handle) -> Handle
+        );
+        let start = symbol!(
+            "WintunStartSession",
+            unsafe extern "system" fn(Handle, u32) -> Handle
+        );
+        let get_luid = symbol!(
+            "WintunGetAdapterLUID",
+            unsafe extern "system" fn(Handle, *mut u64)
+        );
+        let close = symbol!("WintunCloseAdapter", Close);
+        let end = symbol!("WintunEndSession", Close);
+        let receive = symbol!("WintunReceivePacket", Receive);
+        let release = symbol!("WintunReleaseReceivePacket", Commit);
+        let allocate = symbol!("WintunAllocateSendPacket", Allocate);
+        let send = symbol!("WintunSendPacket", Commit);
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let kind: Vec<_> = "AXP".encode_utf16().chain([0]).collect();
+        let adapter = unsafe { create(wide.as_ptr(), kind.as_ptr(), null_mut()) };
+        if adapter.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut dev = Self {
+            adapter,
+            session: null_mut(),
+            end,
+            close,
+            receive,
+            release,
+            allocate,
+            send,
+            _library: library,
+        };
+        dev.session = unsafe { start(adapter, 0x400000) };
+        if dev.session.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut luid = 0;
+        let mut index = 0;
+        unsafe {
+            get_luid(adapter, &mut luid);
+        }
+        let status = unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32).into());
+        }
+        let system = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
+        let netsh = std::path::PathBuf::from(system).join("System32/netsh.exe");
+        for args in [
+            vec![
+                "set".to_string(),
+                "subinterface".into(),
+                index.to_string(),
+                format!("mtu={}", ip::MTU),
+                "store=active".into(),
+            ],
+            vec![
+                "set".to_string(),
+                "address".into(),
+                format!("name={index}"),
+                "source=static".into(),
+                format!("address={local}"),
+                format!("mask={}", std::net::Ipv4Addr::from(mask)),
+                "store=active".into(),
+            ],
+        ] {
+            if !Command::new(&netsh)
+                .args(["interface", "ipv4"])
+                .args(args)
+                .status()?
+                .success()
+            {
+                return Err("Windows adapter configuration failed".into());
+            }
+        }
+        Ok(dev)
+    }
+
+    fn read(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
+        let mut n = 0;
+        let ptr = unsafe { (self.receive)(self.session, &mut n) };
+        if ptr.is_null() {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(259) {
+                Ok(0)
+            } else {
+                Err(e)
+            };
+        }
+        let n = n as usize;
+        // Wintun owns the receive ring until release. Never retain a borrowed pointer.
+        unsafe {
+            if n <= buf.len() {
+                std::ptr::copy_nonoverlapping(ptr, buf.as_mut_ptr(), n);
+            }
+            (self.release)(self.session, ptr);
+        }
+        Ok(if n <= buf.len() && ip::Packet::parse(&buf[..n]).is_ok() {
+            n
+        } else {
+            0
+        })
+    }
+    fn write(&self, packet: ip::Packet<'_>) -> io::Result<()> {
+        let data = packet.bytes();
+        let ptr = unsafe { (self.allocate)(self.session, data.len() as u32) };
+        if ptr.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+            (self.send)(self.session, ptr);
+        }
+        Ok(())
+    }
+    pub(super) fn pump(&self, stream: impl Read + Write, server: bool) -> Result<()> {
+        let mut wire = if server {
+            Exchange::server(stream)
+        } else {
+            Exchange::client(stream)
+        };
+        let mut buf = [0; ip::MTU];
+        eprintln!("AXP adapter ready");
+        loop {
+            if server && let Some(p) = wire.receive(&mut buf)? {
+                self.write(p)?;
+            }
+            let n = self.read(&mut buf)?;
+            wire.send(&buf[..n])?;
+            if !server {
+                if let Some(p) = wire.receive(&mut buf)? {
+                    self.write(p)?;
+                } else if n == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+    }
+}

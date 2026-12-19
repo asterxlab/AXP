@@ -8,7 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-const HELP: &str = "axp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+#[path = "wintun.rs"]
+mod wintun;
+const HELP: &str = "axp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX (Wintun, Administrator)\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
 
 fn connect(server: bool, dir: &Path, endpoint: SocketAddr) -> Result<(Connection, TcpStream)> {
     let (mut conn, mut socket) = if server {
@@ -67,6 +69,20 @@ pub fn run() -> Result<()> {
     if args == ["--help"] {
         println!("{HELP}");
         return Ok(());
+    }
+    if let [role, dir, endpoint, name, cidr] = args.as_slice() {
+        let server = match role.as_str() {
+            "server" => true,
+            "client" => false,
+            _ => return Err(HELP.into()),
+        };
+        let endpoint = endpoint.parse()?;
+        let adapter = wintun::Adapter::open(name, cidr, endpoint)?;
+        let (conn, socket) = connect(server, dir.as_ref(), endpoint)?;
+        return match conn {
+            Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false),
+            Connection::Server(c) => adapter.pump(StreamOwned::new(c, socket), true),
+        };
     }
     let [role, dir, endpoint] = args.as_slice() else {
         return Err(HELP.into());
