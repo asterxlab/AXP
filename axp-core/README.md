@@ -46,6 +46,28 @@ Run `axp tun serve-peers-quic server-identity 10.97.0.1:9381 peers.conf` for a U
 
 The server matches the authenticated leaf certificate against the current registry after the handshake. A peer can hold one session. Server-to-client traffic is restricted to the assigned client addresses. Inbound IPv4 and IPv6 packets must match the peer's assigned source and destination policy. IPv6 requires an explicit assignment. IPv4-only peers cannot inject IPv6 packets. Reload with SIGHUP or use `axp peer allow` and `axp peer revoke` to change access while other peers stay connected. The server accepts up to eight pending handshakes with an eight-second deadline.
 
+### Managed tunnel failover
+
+Linux and Windows profiles can list backup endpoints in priority order.
+
+```ini
+server=192.0.2.10:9380
+backup_servers=192.0.2.11:9380@secondary.cert,192.0.2.12:9380
+reconnect=on
+```
+
+Place secondary.cert in the client identity directory. Entries without a filename
+reuse the primary certificate. All servers must accept the client identity and
+match the same server_name. Linux requires IPv4 endpoints. Keep every endpoint
+outside the tunnel routes.
+
+A transient transport failure advances to the next endpoint while retaining the
+adapter and configured guard. Certificate validation failures stop selection.
+With reconnect off, selection ends after one pass. With reconnect on, exhausted
+rounds restart at the primary after a delay that doubles from 1 to 30 seconds.
+A healthy backup remains active. Switching creates a new session and packets in
+flight may be lost.
+
 ### Automatic transport selection
 
 Set `transport=auto` in a Linux or Windows managed client profile to try QUIC first. If the QUIC handshake has not completed within three seconds, the client tries TCP with mutual TLS on the same host and numeric port. Both paths use the profile's server name, trust settings, adapter and guard. A certificate error, protocol rejection or explicit remote close does not trigger TCP fallback.

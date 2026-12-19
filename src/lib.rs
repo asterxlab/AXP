@@ -3,6 +3,7 @@ pub use axp_core::*;
 
 pub mod cli;
 pub mod config;
+pub mod failover;
 mod logging;
 pub mod peer;
 mod resources;

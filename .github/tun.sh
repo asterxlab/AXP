@@ -11,8 +11,8 @@ cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     wait || true
     for ns in "${spaces[@]}"; do ip netns del "$ns"; done
-    rm -f "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
-    rmdir "$work"/{client,server} "$work" 2>/dev/null || true
+    rm -f "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
+    rmdir "$work"/{client,server,backup} "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
 for ns in "$client" "$server"; do
@@ -143,17 +143,21 @@ ip netns exec "$client" "$bin/axp" disconnect "$work/auto"
 wait "$managed"
 kill "$dual_server"
 wait "$dual_server" || true
-# Reuse the guarded dual-stack profile over UDP, then restart its server.
+# Switch to an independently provisioned QUIC endpoint after losing the primary.
+"$bin/axp-server" init-peer "$work/backup"
+cp "$work/client/client.cert" "$work/backup/"
+cp "$work/backup/server.cert" "$work/client/backup.cert"
+echo 'backup_servers=10.93.0.2:9383@backup.cert' >>"$work/dual"
 sed -i 's/:9381/:9382/' "$work/dual"
 printf 'transport=quic\nreconnect=on\n' >>"$work/dual"
 start_quic() {
-    ip netns exec "$server" "$bin/axp-tun" quic-server "$work/server" 10.93.0.2:9382 axp0 >"$work/server.log" 2>&1 &
+    ip netns exec "$server" "$bin/axp-tun" quic-server "$work/$1" "10.93.0.2:$2" axp0 >"$work/server.log" 2>&1 &
     qs=$!
     pids+=("$qs")
     for i in {1..60}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
     grep '^READY' "$work/server.log"
 }
-start_quic
+start_quic server 9382
 ip netns exec "$client" "$bin/axp" connect "$work/dual" >"$work/client.log" 2>&1 &
 managed=$!
 pids+=("$managed")
@@ -166,13 +170,14 @@ kill -KILL "$qs"
 wait "$qs" || true
 if ip netns exec "$client" "$bin/axp" release-guard "$work/dual"; then exit 1; fi
 if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
-start_quic
+start_quic backup 9383
 for i in {1..450}; do
     if [[ $(grep -c 'QUIC adapter ready' "$work/client.log") -ge 2 ]]; then break; fi
     kill -0 "$managed" || { cat "$work/client.log"; exit 1; }
     sleep .1
 done
 cat "$work/client.log"
+grep -q "Trying server 2 of 2" "$work/client.log"
 test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
@@ -180,6 +185,9 @@ ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
 wait "$managed"
 ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+kill "$qs"
+wait "$qs" || true
+start_quic server 9382
 sed -i 's/:9381/:9382/' "$work/auto"
 ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
 managed=$!

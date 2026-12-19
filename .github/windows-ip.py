@@ -122,7 +122,14 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             requests = []
             threading.Thread(target=echo, args=(server, source, requests), daemon=True).start()
             if name.startswith("AXPManaged"):
-                configure(endpoint, name)
+                if name == "AXPManaged":
+                    unavailable = stack.enter_context(socket.socket())
+                    unavailable.bind(("127.0.0.1", 0))
+                    configure(f"127.0.0.1:{unavailable.getsockname()[1]}", name)
+                    with profile.open("a", encoding="utf-8") as f:
+                        f.write(f"backup_servers={endpoint}@server.cert\n")
+                else:
+                    configure(endpoint, name)
                 if name == "AXPManaged2":
                     with profile.open("a", encoding="utf-8") as f:
                         f.write("transport=auto\n")
@@ -130,15 +137,20 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 stack.callback(stop, client)
             else:
                 client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
+            failover_seen = False
             fallback_seen = False
             for line in client.stderr:
                 print(line, flush=True)
+                if b"Trying server 2 of 2" in line:
+                    failover_seen = True
                 if b"trying TCP" in line:
                     fallback_seen = True
                 if b"adapter ready" in line:
                     break
             else:
                 raise RuntimeError("adapter setup failed")
+            if name == "AXPManaged":
+                assert failover_seen
             if name == "AXPManaged2":
                 assert fallback_seen
             for _ in range(40):
@@ -284,6 +296,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 if b"Reconnecting in 1000 ms" in line:
                     retried = True
                     assert subprocess.run(release, timeout=5).returncode != 0
+                if b"Trying server 2 of 2" in line:
+                    failover_seen = True
                 if b"trying TCP" in line:
                     fallback_seen = True
                 if b"adapter ready" in line:

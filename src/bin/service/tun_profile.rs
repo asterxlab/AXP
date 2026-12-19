@@ -1,6 +1,6 @@
 #[path = "tun_guard.rs"]
 mod guard;
-use axp_lab::{Result, tls};
+use axp_lab::{Result, failover};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
@@ -212,19 +212,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if !protect && (block_ipv6 || guard_dns) {
         return Err("block_ipv6 and guard_dns require kill_switch=on".into());
     }
-    if guard_dns && matches!(endpoint.port(), 53 | 853) {
-        return Err("guard_dns conflicts with server port".into());
-    }
     use axp_lab::quic::Transport;
     let transport = Transport::parse(fields.remove("transport"))?;
-    let reconnect = if transport != Transport::Tcp {
-        match fields.remove("reconnect") {
-            Some("off") => false,
-            None | Some("on") => true,
-            _ => return Err("reconnect must be on or off".into()),
-        }
-    } else {
-        false
+    let backups = fields.remove("backup_servers");
+    let reconnect = match fields.remove("reconnect") {
+        Some("off") => false,
+        None | Some("on") => true,
+        _ => return Err("reconnect must be on or off".into()),
     };
     let ipv6 = match (fields.remove("address6"), fields.remove("routes6")) {
         (None, None) => None,
@@ -262,15 +256,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
-    let peer = u32::from(*endpoint.ip());
     let (local, mask) = network(cidr)?;
-    if local & mask == peer & mask {
-        return Err("interface subnet overlaps server address".into());
-    }
     let mut networks = Vec::new();
     for route in routes.split(',').map(str::trim) {
         let (net, mask) = network(route)?;
-        if net & mask != net || peer & mask == net {
+        if net & mask != net {
             return Err("misaligned route or route covers server address".into());
         }
         networks.push(route);
@@ -297,7 +287,25 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         None
     };
     let cert = pinned.map(crate::enrollment::decode).transpose()?;
-    let (cfg, server_name) = tls::tunnel_client(&dir, cert, name)?;
+    let targets = failover::targets(endpoint.into(), backups, &dir, name, cert, |addr| {
+        let std::net::SocketAddr::V4(v4) = addr else {
+            return Err("Linux server endpoints require IPv4".into());
+        };
+        let peer = u32::from(*v4.ip());
+        if guard_dns && matches!(v4.port(), 53 | 853) {
+            return Err("guard_dns conflicts with server port".into());
+        }
+        if local & mask == peer & mask {
+            return Err("interface subnet overlaps server address".into());
+        }
+        if networks
+            .iter()
+            .any(|route| network(route).is_ok_and(|(net, mask)| peer & mask == net))
+        {
+            return Err("misaligned route or route covers server address".into());
+        }
+        Ok(())
+    })?;
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
     if protect {
@@ -325,22 +333,35 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         resolver.configure(interface)?;
     }
     let name = name.to_owned();
-    let mut tcp_device = if transport == Transport::Auto {
+    let mut tcp_device = if transport != Transport::Quic {
         Some(device.try_clone()?)
     } else {
         None
     };
     let worker = std::thread::spawn(move || {
-        let result = if transport != Transport::Tcp {
+        let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
+        let result = failover::run(&targets, reconnect, stop, |target| {
+            let mut tcp = || {
+                super::linux::client_once(
+                    tcp_device.as_mut().ok_or("missing TCP adapter")?,
+                    target.config.0.clone(),
+                    target.address,
+                    target.config.1.clone(),
+                    dual,
+                )
+            };
+            if transport == Transport::Tcp {
+                return tcp();
+            }
             let mut reader = &device;
             let mut writer = &device;
             use std::io::Write;
             let managed = axp_lab::quic::Managed {
-                endpoint: endpoint.into(),
-                tls: cfg.clone(),
-                name,
+                endpoint: target.address,
+                tls: target.config.0.clone(),
+                name: name.clone(),
                 dual,
-                reconnect,
+                reconnect: false,
             };
             let read = |buf: &mut [u8; axp_core::ip::MTU]| reader.read(buf);
             let write = |packet: &[u8]| {
@@ -349,23 +370,12 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 }
                 Ok(())
             };
-            let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
-            if let Some(tunnel) = tcp_device.as_mut() {
-                managed.run_auto(read, write, stop, || {
-                    super::linux::client_once(
-                        tunnel,
-                        cfg.clone(),
-                        endpoint.into(),
-                        server_name.clone(),
-                        dual,
-                    )
-                })
+            if transport == Transport::Auto {
+                managed.run_auto(read, write, stop, tcp)
             } else {
                 managed.run(read, write, stop)
             }
-        } else {
-            super::linux::client(device, cfg, endpoint.into(), server_name, dual)
-        };
+        });
         if let Err(e) = result {
             eprintln!("axp connect: {e}");
             std::process::exit(1);

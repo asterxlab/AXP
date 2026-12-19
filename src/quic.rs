@@ -162,7 +162,7 @@ pub struct Managed {
     pub reconnect: bool,
 }
 
-fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
+pub(crate) fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
     matches!(
         error.downcast_ref::<quinn::ConnectionError>(),
         Some(quinn::ConnectionError::TimedOut | quinn::ConnectionError::Reset)

@@ -1,6 +1,6 @@
 //! Windows managed IP client and per-profile shutdown events.
 use super::{guard::Guard, wintun::Adapter};
-use axp_lab::{Result, tls};
+use axp_lab::{Result, failover};
 use rustls::{Connection, StreamOwned};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -67,6 +67,7 @@ impl Event {
 
 struct Profile {
     endpoint: SocketAddr,
+    backups: Option<String>,
     identity: PathBuf,
     name: String,
     interface: String,
@@ -115,6 +116,7 @@ impl Profile {
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
         let transport = axp_lab::quic::Transport::parse(fields.remove("transport"))?;
+        let backups = fields.remove("backup_servers").map(str::to_owned);
         let reconnect = match fields.remove("reconnect") {
             None | Some("off") => false,
             Some("on") => true,
@@ -130,6 +132,7 @@ impl Profile {
         }
         Ok(Self {
             endpoint,
+            backups,
             identity,
             name,
             interface,
@@ -140,32 +143,6 @@ impl Profile {
             address6,
         })
     }
-}
-
-fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
-    use io::ErrorKind::*;
-    error.downcast_ref::<io::Error>().is_some_and(|e| {
-        matches!(
-            e.kind(),
-            ConnectionReset
-                | ConnectionAborted
-                | ConnectionRefused
-                | Interrupted
-                | NetworkDown
-                | NetworkUnreachable
-                | HostUnreachable
-                | NotConnected
-                | BrokenPipe
-                | TimedOut
-                | WouldBlock
-                | UnexpectedEof
-                | WriteZero
-        )
-    })
-}
-
-fn next_delay(current: u32) -> u32 {
-    (current * 2).min(30_000)
 }
 
 pub(super) fn run(command: &str, path: &Path) -> Result<()> {
@@ -187,7 +164,30 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let profile = Profile::parse(&path, &std::fs::read_to_string(&path)?)?;
     let done = Event::open(id, "done", true)?;
     let stop = Event::open(id, "stop", true)?;
-    let config = tls::tunnel_client(&profile.identity, None, &profile.name)?;
+    let (local, mask) = axp_core::ip::network(&profile.address)?;
+    let targets = failover::targets(
+        profile.endpoint,
+        profile.backups.as_deref(),
+        &profile.identity,
+        &profile.name,
+        None,
+        |addr| {
+            match addr.ip() {
+                std::net::IpAddr::V4(ip) if u32::from(ip) & mask == local & mask => {
+                    return Err("server overlaps tunnel subnet".into());
+                }
+                std::net::IpAddr::V6(ip)
+                    if profile
+                        .address6
+                        .is_some_and(|a| u128::from(a) >> 64 == u128::from(ip) >> 64) =>
+                {
+                    return Err("server overlaps tunnel subnet".into());
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+    )?;
     let guard = profile
         .protect
         .then(|| Guard::acquire(&profile.address))
@@ -199,62 +199,50 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         guard.as_ref(),
         profile.address6,
     )?;
-    let session = || -> Result<()> {
-        let (conn, socket) = super::connect(
-            false,
-            profile.address6.is_some(),
-            &profile.identity,
-            profile.endpoint,
-            Some(config.clone()),
-        )?;
-        if profile.address6.is_some() {
-            super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
-        } else {
-            let Connection::Client(client) = conn else {
-                unreachable!()
+    failover::run(
+        &targets,
+        profile.reconnect,
+        || stop.wait(0),
+        |target| {
+            let session = || -> Result<()> {
+                let (conn, socket) = super::connect(
+                    false,
+                    profile.address6.is_some(),
+                    &profile.identity,
+                    target.address,
+                    Some(target.config.clone()),
+                )?;
+                if profile.address6.is_some() {
+                    super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
+                } else {
+                    let Connection::Client(client) = conn else {
+                        unreachable!()
+                    };
+                    adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
+                }
             };
-            adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
-        }
-    };
-    use axp_lab::quic::{Managed, Transport};
-    if profile.transport != Transport::Tcp {
-        let managed = Managed {
-            endpoint: profile.endpoint,
-            tls: config.0.clone(),
-            name: profile.name,
-            dual: profile.address6.is_some(),
-            reconnect: profile.reconnect,
-        };
-        let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
-        let write = |packet: &[u8]| adapter.write(packet);
-        if profile.transport == Transport::Auto {
-            managed.run_auto(read, write, || stop.wait(0), session)?;
-        } else {
-            managed.run(read, write, || stop.wait(0))?;
-        }
-    } else {
-        let mut delay = 1000;
-        while !stop.wait(0)? {
-            let started = std::time::Instant::now();
-            let Err(error) = session() else {
-                break;
-            };
-            if stop.wait(0)? {
-                break;
+            use axp_lab::quic::{Managed, Transport};
+            if profile.transport != Transport::Tcp {
+                let managed = Managed {
+                    endpoint: target.address,
+                    tls: target.config.0.clone(),
+                    name: profile.name.clone(),
+                    dual: profile.address6.is_some(),
+                    reconnect: false,
+                };
+                let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
+                let write = |packet: &[u8]| adapter.write(packet);
+                if profile.transport == Transport::Auto {
+                    managed.run_auto(read, write, || stop.wait(0), session)?;
+                } else {
+                    managed.run(read, write, || stop.wait(0))?;
+                }
+            } else {
+                session()?;
             }
-            if !profile.reconnect || !transient(error.as_ref()) {
-                return Err(error);
-            }
-            if started.elapsed().as_secs() >= 60 {
-                delay = 1000;
-            }
-            eprintln!("AXP transport interrupted: {error}. Reconnecting in {delay} ms");
-            if stop.wait(delay)? {
-                break;
-            }
-            delay = next_delay(delay);
-        }
-    }
+            Ok(())
+        },
+    )?;
     drop(adapter);
     if let Some(guard) = guard {
         guard.update(None)?;
@@ -265,6 +253,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axp_lab::failover::{next_delay, transient};
     #[test]
     fn retry_only_transient_io_failures() {
         for kind in [
