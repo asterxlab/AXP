@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -121,15 +121,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                     .unwrap_or("unrestricted"),
                 peer.ipv6
                     .as_ref()
-                    .map(|v| format!(
-                        " ipv6={} destinations6={}",
-                        v.address,
-                        v.routes
-                            .iter()
-                            .map(|(base, prefix)| format!("{base}/{prefix}"))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ))
+                    .map(|v| format!(" ipv6={} destinations6={}", v.address, v.destinations()))
                     .unwrap_or_default()
             ));
         }
@@ -159,7 +151,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         let ip = ip.parse()?;
         let endpoint = endpoint.parse()?;
 
-        let (cert, _) = current
+        let (cert, peer) = current
             .peers
             .iter()
             .find(|(_, p)| p.address == ip)
@@ -172,14 +164,21 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         };
         enrollment::validate(ip, endpoint, routes)?;
         let server = fs::read(dir.join("server.cert"))?;
+        let (version, extra) = match &peer.ipv6 {
+            Some(v) => (2, format!("{}/128\n{}\n", v.address, v.destinations())),
+            None => (1, String::new()),
+        };
         return Ok(format!(
-            "AXP-ENROLL-1\n{ip}\n{endpoint}\n{routes}\n{}\n{}\n",
+            "AXP-ENROLL-{version}\n{ip}\n{endpoint}\n{routes}\n{extra}{}\n{}\n",
             enrollment::digest(cert)?,
             enrollment::hex(&server)
         ));
     }
     let text = match fields.as_slice() {
-        ["add", ip, interface, cert, cidr, destinations @ ..] if destinations.len() <= 1 => {
+        [verb, ip, interface, cert, cidr, destinations @ ..]
+            if (*verb == "add" && destinations.len() <= 1)
+                || (*verb == "add-dual" && (2..=3).contains(&destinations.len())) =>
+        {
             let client: std::net::Ipv4Addr = ip.parse()?;
             let (server, prefix) = cidr.split_once('/').ok_or("expected server CIDR")?;
             let server: std::net::Ipv4Addr = server.parse()?;
@@ -190,10 +189,19 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             {
                 return Err("expected distinct client and server addresses in one subnet".into());
             }
-            format!(
-                "{}\n{ip} {interface} {cert} {cidr} {}\n",
-                disk.trim_end(),
+            let fields = if *verb == "add-dual" {
+                let (client6, server6) = super::allocate6(destinations[1], client)?;
+                let extra = destinations
+                    .get(2)
+                    .map(|s| format!(",{s}"))
+                    .unwrap_or_default();
+                format!("{} {client6}/128 {server6}/128{extra}", destinations[0])
+            } else {
                 destinations.join("")
+            };
+            format!(
+                "{}\n{ip} {interface} {cert} {cidr} {fields}\n",
+                disk.trim_end()
             )
         }
         ["allow", ip, routes] => {

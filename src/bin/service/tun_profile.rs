@@ -70,7 +70,15 @@ impl Ipv6Profile {
         })
     }
 
-    fn configure(&self, interface: &str) -> Result<()> {
+    pub(crate) fn destinations(&self) -> String {
+        self.routes
+            .iter()
+            .map(|(base, prefix)| format!("{base}/{prefix}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub(crate) fn configure(&self, interface: &str) -> Result<()> {
         let run = |args: &[&str]| -> Result<()> {
             if !std::process::Command::new("ip")
                 .arg("-6")

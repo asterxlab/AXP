@@ -141,6 +141,18 @@ fn exchange(
     }
 }
 
+fn allocate6(pool: &str, client: Ipv4Addr) -> Result<(std::net::Ipv6Addr, std::net::Ipv6Addr)> {
+    let base: std::net::Ipv6Addr = pool
+        .strip_suffix("/64")
+        .ok_or("expected IPv6 pool /64")?
+        .parse()?;
+    if !matches!(base.octets()[0], 0xfd | 0x20..=0x3f) || u128::from(base) as u64 != 0 {
+        return Err("expected aligned ULA or global IPv6 pool /64".into());
+    }
+    let pair = u128::from(base) | (1u128 << 48) | (u128::from(u32::from(client)) << 1);
+    Ok((pair.into(), (pair + 1).into()))
+}
+
 fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
     let mut peers = HashMap::new();
     let mut addresses6 = HashSet::new();
@@ -157,7 +169,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
             return Err("expected: client-ip server-tun certificate-path".into());
         };
         let (extra, ipv6) = match extra {
-            ["-", _, address, destinations] => {
+            [_, _, address, destinations] => {
                 let profile = Ipv6Profile::parse(address, destinations)?;
                 if !addresses6.insert(profile.address) {
                     return Err("duplicate client IPv6 address".into());
@@ -173,6 +185,19 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
             _ => return Err("too many peer fields".into()),
         };
         let ip: Ipv4Addr = ip.parse()?;
+        let server6 = if let (Some(profile), Some(_)) = (&ipv6, &cidr) {
+            let base = std::net::Ipv6Addr::from(u128::from(profile.address) & (u128::MAX << 64));
+            let (client, server) = allocate6(&format!("{base}/64"), ip)?;
+            if client != profile.address || !addresses6.insert(server) {
+                return Err("invalid managed IPv6 assignment or duplicate server address".into());
+            }
+            Some(Ipv6Profile {
+                address: server,
+                routes: vec![(client, 128)],
+            })
+        } else {
+            None
+        };
         let policy = Destinations::parse(extra.get(1).copied())?;
         policies.insert(ip, policy.clone());
         let cert = tls::read_der(
@@ -191,14 +216,24 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
             peer.clone()
         } else {
             let tunnel = match previous.values().find(|p| p.interface == *interface) {
-                Some(p) if p.cidr == cidr => p.tunnel.clone(),
+                Some(p)
+                    if p.cidr == cidr
+                        && (cidr.is_none()
+                            || p.ipv6.as_ref().map(|v| v.address)
+                                == ipv6.as_ref().map(|v| v.address)) =>
+                {
+                    p.tunnel.clone()
+                }
                 Some(_) => {
                     return Err("revoke the old interface before changing its address".into());
                 }
-                None if cidr.is_some() => Arc::new(Mutex::new(super::linux::configured(
-                    interface,
-                    cidr.as_deref().unwrap(),
-                )?)),
+                None if cidr.is_some() => {
+                    let tun = super::linux::configured(interface, cidr.as_deref().unwrap())?;
+                    if let Some(server) = server6 {
+                        server.configure(interface)?;
+                    }
+                    Arc::new(Mutex::new(tun))
+                }
                 None => Arc::new(Mutex::new(super::linux::attach(interface, false)?)),
             };
             Arc::new(Peer {

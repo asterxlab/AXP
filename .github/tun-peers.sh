@@ -243,3 +243,42 @@ wait "$download"
 cmp "$work/body2" "$work/www/sample"
 ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/imported"
 wait "$enrolled"
+
+# Enroll the same identity with an automatically provisioned dual-stack TUN.
+admin revoke 10.99.1.1
+cp "$work/peers" "$work/before-dual"
+for pool in fd71::1/64 fd71::/63 fe80::/64; do
+    if admin add-dual 10.99.1.1 auto1 new-public.cert 10.99.1.2/30 10.99.1.2/32 "$pool"; then exit 1; fi
+    cmp "$work/peers" "$work/before-dual"
+done
+admin add-dual 10.99.1.1 auto1 new-public.cert 10.99.1.2/30 10.99.1.2/32 fd71::/64 fd72::/64
+ip -n "$server" -6 addr add fd72::1/128 dev lo nodad
+client6=fd71::1:0:14c6:202
+server6=fd71::1:0:14c6:203
+receipt=$(admin export 10.99.1.1 10.97.0.1:9380 "$work/enroll6")
+hash=$(awk '/^Bundle SHA-256:/ {print $3}' <<<"$receipt")
+grep -Fx AXP-ENROLL-2 "$work/enroll6"
+"$bin/axp" import "$work/enroll6" "$work/new-client" "$work/imported6" "$hash"
+grep -Fx "address6=$client6/128" "$work/imported6"
+grep -Fx "routes6=$server6/128,fd72::/64" "$work/imported6"
+ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/imported6" &
+enrolled=$!
+pids+=("$enrolled")
+for i in {1..100}; do ip -n "${spaces[1]}" -6 route get "$server6" 2>/dev/null | grep -q 'dev axp0' && break; sleep .05; done
+for stage in initial restart; do
+    if [[ "$stage" == restart ]]; then
+        kill "$server_pid"
+        wait "$server_pid" || true
+        start_server
+    fi
+    ping_peer 1
+    admin list | grep -F "ipv6=$client6 destinations6=$server6/128,fd72::/64"
+    ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 "$server6"
+    ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 fd72::1
+    ip netns exec "$server" ping -6 -c 1 -W 2 "$client6"
+done
+ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/imported6"
+wait "$enrolled"
+admin revoke 10.99.1.1
+if ip -n "$server" link show auto1; then exit 1; fi
+test -z "$(ip -n "$server" -6 route show "$client6/128")"

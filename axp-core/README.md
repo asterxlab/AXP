@@ -38,7 +38,7 @@ ping -6 fd94::2  # from another client shell
 
 Both roles require ALPN `axp-ip/0.5` without fallback. The session uses 0.4 controls and a 1280?1400 byte MTU. Keep both TUN MTUs equal to the negotiated value. Each length-prefixed data frame contains one IPv4 or IPv6 packet. The IPv6 base header must contain the matching payload length. The receiving network stack handles extension headers and upper-layer validation.
 
-Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles support optional dual-stack routes. Multi-peer IPv6 requires a manually configured server TUN. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
+Only configured routes use the tunnel. These direct roles trust the authenticated peer to send arbitrary IP packets and do not install a kill switch. Managed profiles support optional dual-stack routes. Multi-peer IPv6 supports managed and manually configured server TUNs. The public Rust Frame enum now includes Ipv6, so downstream exhaustive matches need an additional arm.
 
 ## Experimental Linux IPv4 tunnel
 
@@ -91,7 +91,19 @@ Create peers.conf with one client IPv4 address, server TUN name and client DER c
 10.99.2.1 tun2 bob.cert
 ```
 
-For dual-stack clients, preconfigure the server TUN with its IPv4 and IPv6 addresses and a route back to the client. For example, assign `fd99:1::2/64` to tun1, then use this manifest row with a `client-dual` or managed dual-stack client.
+For automatic dual-stack provisioning, reserve a dedicated aligned IPv6 /64 from fd00::/8 or 2000::/3. The server must be running with a writable manifest. For example, run the following in its network namespace.
+
+```sh
+axp peer add-dual peers.conf 10.99.1.1 auto1 client1/client.cert 10.99.1.2/30 10.99.1.2/32 fd71::/64
+axp peer list peers.conf
+axp peer export peers.conf 10.97.0.1:9380 client1.bundle
+```
+
+The host bits of the client address are 2^48 plus twice the numeric client IPv4 address. The next address belongs to the server. Each endpoint gets a /128 and a host route to the other endpoint. Reusing a client IPv4 in the same pool reuses the pair. An optional final argument adds comma-separated IPv6 destination prefixes to the server address already allowed. The manifest persists the assignment. Revoke before changing the pool. Revocation removes the managed TUN and its routes.
+
+Transfer the bundle and verify its SHA-256 through a trusted channel. Use the existing `axp import` command on the client. Dual-stack bundles require a client supporting AXP-ENROLL-2. IPv4-only bundles retain AXP-ENROLL-1.
+
+For manual dual-stack clients, preconfigure the server TUN with its IPv4 and IPv6 addresses and a route back to the client. For example, assign `fd99:1::2/64` to tun1, then use this manifest row with a `client-dual` or managed dual-stack client.
 
 ```text
 10.99.1.1 tun1 client1/client.cert - 10.99.1.2/32 fd99:1::1/128 fd99:1::2/128
@@ -149,8 +161,8 @@ For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN 
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 | 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 | 9 or 20ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“1400 |
-| 2 | N | IPv4 if N ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â°ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¥ 20 | Alternating | Independent directions | Independent directions |
+| 0 | 2 | Unsigned big-endian payload length N | 0 or 20ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 20ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 | 9 or 20ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ1400 |
+| 2 | N | IPv4 if N ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â°ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¥ 20 | Alternating | Independent directions | Independent directions |
 | 2 | 1 | Control tag if N = 9 | Reject | Reject | 1 PING, 2 PONG |
 | 3 | 8 | Unsigned big-endian nonce if N = 9 | Absent | Absent | Echo unchanged |
 

@@ -94,8 +94,31 @@ pub fn import(args: &[String]) -> Result<()> {
         return Err("bundle fingerprint mismatch".into());
     }
     let lines: Vec<_> = text.lines().collect();
-    let ["AXP-ENROLL-1", ip, endpoint, routes, client, server] = lines.as_slice() else {
-        return Err("invalid enrollment bundle".into());
+    let (ip, endpoint, routes, client, server, extra) = match lines.as_slice() {
+        ["AXP-ENROLL-1", ip, endpoint, routes, client, server] => {
+            (ip, endpoint, routes, client, server, String::new())
+        }
+        [
+            "AXP-ENROLL-2",
+            ip,
+            endpoint,
+            routes,
+            address6,
+            routes6,
+            client,
+            server,
+        ] => {
+            let v = crate::profile::Ipv6Profile::parse(address6, routes6)?;
+            (
+                ip,
+                endpoint,
+                routes,
+                client,
+                server,
+                format!("address6={}/128\nroutes6={}\n", v.address, v.destinations()),
+            )
+        }
+        _ => return Err("invalid enrollment bundle".into()),
     };
     let ip: Ipv4Addr = ip.parse()?;
     let endpoint: SocketAddrV4 = endpoint.parse()?;
@@ -111,7 +134,7 @@ pub fn import(args: &[String]) -> Result<()> {
         return Err("unsupported identity path".into());
     }
     let profile = format!(
-        "interface=axp0\nidentity={path}\naddress={ip}/32\nserver={endpoint}\nroutes={routes}\nserver_cert_der={server}\n"
+        "interface=axp0\nidentity={path}\naddress={ip}/32\nserver={endpoint}\nroutes={routes}\nserver_cert_der={server}\n{extra}"
     );
     println!("Server certificate SHA-256: {}", digest(&der)?);
     save_new(out.as_ref(), profile.as_bytes())
