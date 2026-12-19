@@ -134,5 +134,31 @@ ip netns exec "$client" ping -c 2 -w 5 192.168.74.1
 ip netns exec "$client" "$bin/axp" disconnect "$work/profile"
 wait "$managed"
 test "$(ip -n "$client" route show)" = "$before"
+# The default gateway can reach the private test IP directly.
+ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
+echo kill_switch=on >>"$work/profile"
+for action in crash disconnect; do
+    ip netns exec "$client" "$bin/axp" connect "$work/profile" &
+    managed=$!
+    pids+=("$managed")
+    for i in {1..60}; do
+        if ip -n "$client" route get 192.168.74.1 | grep -q 'dev axp1'; then break; fi
+        sleep .1
+    done
+    ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
+    ip netns exec "$client" ping -c 2 -w 6 192.168.74.1
+    if ip netns exec "$client" "$bin/axp" release-guard "$work/profile"; then exit 1; fi
+    if [[ "$action" == crash ]]; then
+        kill -KILL "$managed"
+        wait "$managed" || true
+        ip -n "$client" route get 192.168.74.1 | grep 'dev underlay'
+        if ip netns exec "$client" ping -c 1 -W 1 192.168.74.1; then exit 1; fi
+        ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
+    else
+        ip netns exec "$client" "$bin/axp" disconnect "$work/profile"
+        wait "$managed"
+        ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
+    fi
+done
 rm "$work/profile" "$work/conflict"
 ip netns exec "$client" python3 .github/ip-wire.py "$work/client" "$server" "$server_pid"

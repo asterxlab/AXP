@@ -165,3 +165,9 @@ After mutual TLS selects `axp-ip/0.4`, the client sends HELLO and waits for ACCE
 Linux uses AXP_MTU (576 through 1400, default 1400). Configure both TUN interfaces at or below the negotiated limit. The tunnel drops larger outgoing packets. An oversized incoming packet terminates the session. Interface MTU changes and IP fragmentation are outside this negotiation.
 
 A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Managed disconnect allows two seconds for the acknowledgement before falling back to termination. A two-byte error payload starts with tag 5 and ends with a code (1 unexpected message, 2 invalid MTU, 3 capability mismatch, 4 malformed frame). Older ALPN versions retain their original framing.
+
+### Linux split-tunnel kill switch
+
+Set `kill_switch=on` in a managed profile to require locally generated IPv4 traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the IPv4 destinations in routes. DNS, IPv6, forwarded traffic and other destinations are outside its scope.
+
+Use `axp disconnect PROFILE` for normal shutdown. After a crash, Ctrl+C or a setup error after guard installation, the guard stays active until reconnect or `axp release-guard PROFILE`. Use the same profile file and network namespace. The guard is keyed by the file's device and inode, so release it before deleting or replacing the profile. Rules are runtime-only and must be re-established after reboot.

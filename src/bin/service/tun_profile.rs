@@ -1,3 +1,5 @@
+#[path = "tun_guard.rs"]
+mod guard;
 use axp_lab::{Result, tls};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -16,6 +18,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let meta = path.metadata()?;
     let address =
         SocketAddr::from_abstract_name(format!("axp.profile.{}.{}", meta.dev(), meta.ino()))?;
+    let guard = guard::Guard::new(meta.dev(), meta.ino());
+    if command == "release-guard" {
+        let _exclusive = UnixListener::bind_addr(&address)?;
+        return guard.release();
+    }
     if command == "disconnect" {
         let mut control = UnixStream::connect_addr(&address)?;
         control.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -45,6 +52,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         .unwrap()
         .join(fields.remove("identity").ok_or("missing identity")?);
     let routes = fields.remove("routes").ok_or("missing routes")?;
+    let protect = match fields.remove("kill_switch") {
+        None | Some("off") => false,
+        Some("on") => true,
+        _ => return Err("kill_switch must be on or off".into()),
+    };
     let name = fields.remove("server_name").unwrap_or("axp.test");
     let pinned = fields.remove("server_cert_der");
     if !fields.is_empty() {
@@ -67,6 +79,9 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let (cfg, server_name) = tls::tunnel_client(&dir, cert, name)?;
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
+    if protect {
+        guard.install(interface, &networks)?;
+    }
     for route in networks {
         if !std::process::Command::new("ip")
             .args(["route", "add", route, "dev", interface])
@@ -89,6 +104,9 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             let deadline = std::time::Instant::now() + Duration::from_millis(2500);
             while !worker.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
+            }
+            if protect {
+                guard.release()?;
             }
             std::process::exit(0);
         } else {

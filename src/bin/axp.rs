@@ -8,6 +8,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   lab        Run experiments and protocol checks
   connect PROFILE     Start a Linux split tunnel in the foreground
   disconnect PROFILE  Stop the managed tunnel
+  release-guard PROFILE  Remove a stale Linux IPv4 guard
   import     Import a Linux client enrollment bundle
   peer       Add, list or revoke server peers (Linux)
   tun        Run the IPv4 tunnel (Linux)
@@ -29,7 +30,9 @@ fn run() -> io::Result<i32> {
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
-        Some("connect" | "disconnect" | "import" | "peer" | "tun") if cfg!(target_os = "linux") => {
+        Some("connect" | "disconnect" | "release-guard" | "import" | "peer" | "tun")
+            if cfg!(target_os = "linux") =>
+        {
             "axp-tun"
         }
         Some("tun") => {
@@ -46,7 +49,7 @@ fn run() -> io::Result<i32> {
     let mut child = Command::new(&path);
     if matches!(
         verb.as_deref().and_then(|v| v.to_str()),
-        Some("connect" | "disconnect" | "import" | "peer")
+        Some("connect" | "disconnect" | "release-guard" | "import" | "peer")
     ) {
         child.arg(verb.unwrap());
     }
