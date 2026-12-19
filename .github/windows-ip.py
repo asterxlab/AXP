@@ -101,13 +101,24 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                     break
             else:
                 raise RuntimeError("adapter setup failed")
+            for _ in range(40):
+                routes = subprocess.check_output(["route.exe", "print", "-4", "10.241.93.*"])
+                if b"10.241.93.0" in routes and f"10.241.93.{source}".encode() in routes:
+                    break
+                time.sleep(0.25)
+            print(routes.decode(errors="replace"))
+            subprocess.run(["netsh.exe", "interface", "ipv4", "show", "addresses", f"name={name}"])
             time.sleep(2)
             return client, requests
 
         def ping(source, requests, allowed):
             before = len(requests)
-            result = subprocess.run(["ping.exe", "-4", "-n", "1", "-w", "2500",
+            for _ in range(4 if allowed else 1):
+                result = subprocess.run(["ping.exe", "-4", "-n", "1", "-w", "2500",
                                      "-S", f"10.241.93.{source}", "10.241.93.2"], timeout=6)
+                if result.returncode == 0 or not allowed:
+                    break
+                time.sleep(1)
             assert (result.returncode == 0) == allowed
             assert (len(requests) > before) == allowed
 
