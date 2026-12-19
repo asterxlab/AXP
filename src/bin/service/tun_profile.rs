@@ -86,7 +86,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     for request in control.incoming() {
         let request = request?;
         if owner(&request)? {
-            // Terminate the worker and release the ephemeral TUN and its routes.
+            super::duplex::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+            let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+            while !worker.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             std::process::exit(0);
         } else {
             use std::io::Write;

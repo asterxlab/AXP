@@ -87,15 +87,18 @@ pub fn compatibility() -> Result<()> {
     let v1 = ip::ALPN.to_vec();
     let v2 = ip::duplex::ALPN.to_vec();
     let v3 = ip::heartbeat::ALPN.to_vec();
+    let v4 = ip::session::ALPN.to_vec();
     let legacy = vec![v2.clone(), v1.clone()];
     for (label, client, server, expected) in [
-        ("current", current.clone(), current.clone(), &v3),
+        ("current", current.clone(), current.clone(), &v4),
         (
             "reversed-client",
             current.iter().rev().cloned().collect(),
             current.clone(),
-            &v3,
+            &v4,
         ),
+        ("v3-client", vec![v3.clone()], current.clone(), &v3),
+        ("v3-server", current.clone(), vec![v3.clone()], &v3),
         ("v2-client", legacy.clone(), current.clone(), &v2),
         ("v2-server", current.clone(), legacy, &v2),
         ("v1-client", vec![v1.clone()], current.clone(), &v1),

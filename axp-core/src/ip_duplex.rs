@@ -1,5 +1,6 @@
 //! Independent IPv4 data frames for the negotiated AXP-IP/0.2 byte stream.
 use super::heartbeat::Frame;
+use super::session::Event;
 use super::{MTU, Packet, invalid};
 use std::io::{self, Read};
 
@@ -38,15 +39,26 @@ impl Default for Decoder {
 impl Decoder {
     /// WouldBlock preserves progress. Other errors terminate this stream.
     pub fn read<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Packet<'a>> {
-        match self.read_frame(input, false)? {
-            Frame::Data(p) => Ok(p),
+        match self.read_frame(input, false, false)? {
+            Event::Traffic(Frame::Data(p)) => Ok(p),
             _ => unreachable!("control frames disabled"),
         }
     }
     pub fn read_v3<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Frame<'a>> {
-        self.read_frame(input, true)
+        match self.read_frame(input, true, false)? {
+            Event::Traffic(frame) => Ok(frame),
+            _ => unreachable!("session controls disabled"),
+        }
     }
-    fn read_frame<'a>(&'a mut self, input: &mut impl Read, control: bool) -> io::Result<Frame<'a>> {
+    pub fn read_v4<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Event<'a>> {
+        self.read_frame(input, true, true)
+    }
+    fn read_frame<'a>(
+        &'a mut self,
+        input: &mut impl Read,
+        control: bool,
+        session: bool,
+    ) -> io::Result<Event<'a>> {
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -57,13 +69,26 @@ impl Decoder {
                 2
             } else {
                 let size = usize::from(u16::from_be_bytes([self.bytes[0], self.bytes[1]]));
-                if !(20..=MTU).contains(&size) && !(control && size == 9) {
+                if !(20..=MTU).contains(&size)
+                    && !(control && size == 9)
+                    && !(session && matches!(size, 1 | 2))
+                {
                     return Err(invalid());
                 }
                 size + 2
             };
             if self.used == end {
                 self.used = 0;
+                if session && end <= 4 {
+                    let event = match &self.bytes[2..end] {
+                        [3] => Event::Close,
+                        [4] => Event::Closed,
+                        [5, code] => Event::Error(*code),
+                        _ => return Err(invalid()),
+                    };
+                    self.failed = false;
+                    return Ok(event);
+                }
                 let packet = if control && end == 11 {
                     let nonce = u64::from_be_bytes(self.bytes[3..11].try_into().unwrap());
                     match self.bytes[2] {
@@ -75,7 +100,7 @@ impl Decoder {
                     Frame::Data(Packet::parse(&self.bytes[2..end])?)
                 };
                 self.failed = false;
-                return Ok(packet);
+                return Ok(Event::Traffic(packet));
             }
             // Reject an unknown control tag before waiting for its nonce.
             let read_end = if control && end == 11 && self.used == 2 {
@@ -87,7 +112,7 @@ impl Decoder {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => {
                     self.used += n;
-                    if read_end == 3 && !matches!(self.bytes[2], 1 | 2) {
+                    if end == 11 && read_end == 3 && !matches!(self.bytes[2], 1 | 2) {
                         return Err(invalid());
                     }
                 }

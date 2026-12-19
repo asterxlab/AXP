@@ -106,7 +106,7 @@ Each listed CIDR permits the authenticated peer to send IPv4 packets to that des
 
 AXP Lab 0.2 and AXP-IP 0.2 are separate protocols. The Lab header is 11 bytes (magic, version, kind, lane, sequence, length). Its probes and acknowledgements are synthetic. Never interpret a Lab acknowledgement as proof of IP delivery.
 
-For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN identifier for the entire connection. The current server preference is `axp-ip/0.3`, `axp-ip/0.2`, `axp-ip/0.1`. Missing or unsupported negotiation ends the connection before processing data. Version selection does not inspect the first frame.
+For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN identifier for the entire connection. The current server preference is `axp-ip/0.4`, `axp-ip/0.3`, `axp-ip/0.2`, `axp-ip/0.1`. Missing or unsupported negotiation ends the connection before processing data. Version selection does not inspect the first frame.
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
@@ -136,7 +136,7 @@ A malformed frame, truncated read or failed stream write ends the exchange. Reco
 
 ### AXP-IP/0.2 independent data frames
 
-AXP-IP/0.2 negotiates the TLS ALPN identifier axp-ip/0.2. Current endpoints prefer axp-ip/0.3, then axp-ip/0.2, then axp-ip/0.1. Version 0.3 adds ping and pong frames to check idle sessions. Run `axp-lab compat` to check version negotiation in memory without opening a tunnel. Both directions can send immediately after authentication and ALPN negotiation. Each record is a two-byte big-endian length followed by one structurally valid IPv4 packet of 20 to 1400 bytes. Zero-length polls and invalid packets terminate the stream. A slow TCP writer pauses local TUN reads while the opposite direction can still receive. The Linux pump retains one partial input frame and configures a 16 KiB rustls outgoing buffer limit. Kernel socket and interface buffers are separate. Reconnection starts a fresh authenticated session.
+AXP-IP/0.2 negotiates the TLS ALPN identifier axp-ip/0.2. Current endpoints prefer axp-ip/0.4, then axp-ip/0.3, then axp-ip/0.2, then axp-ip/0.1. Version 0.3 adds ping and pong frames to check idle sessions. Run `axp-lab compat` to check version negotiation in memory without opening a tunnel. Both directions can send immediately after authentication and ALPN negotiation. Each record is a two-byte big-endian length followed by one structurally valid IPv4 packet of 20 to 1400 bytes. Zero-length polls and invalid packets terminate the stream. A slow TCP writer pauses local TUN reads while the opposite direction can still receive. The Linux pump retains one partial input frame and configures a 16 KiB rustls outgoing buffer limit. Kernel socket and interface buffers are separate. Reconnection starts a fresh authenticated session.
 
 ### AXP-IP/0.3 heartbeat
 
@@ -155,3 +155,11 @@ The 0.3 data format is identical to 0.2. Controls use the reserved length 9. The
 Both durations must be positive and at most one day. Linux defaults are 15 seconds idle and 5 seconds waiting. Deadlines use monotonic time. The heartbeat helper reports errors to the owner. The owner must discard the session after an error. An isolated helper does not own connection closure.
 
 Run cargo test -p axp-core --locked conformance from the workspace root. Fixed examples and expected classifications live in src/conformance.rs. The bounded model checks finite traces, not a mathematical proof over all possible executions.
+
+### AXP-IP/0.4 session negotiation
+
+After mutual TLS selects `axp-ip/0.4`, the client sends HELLO and waits for ACCEPT before IPv4 traffic. Every frame starts with the same big-endian two-byte payload length. HELLO and ACCEPT have length 5, tag 6 or 7 respectively, then a 16-bit MTU and 16-bit capability mask in network order. Bit 0 enables the 0.3 heartbeat. The server selects the smaller MTU and common bits. The client rejects increased limits and unoffered bits.
+
+Linux uses AXP_MTU (576 through 1400, default 1400). Configure both TUN interfaces at or below the negotiated limit. The tunnel drops larger outgoing packets. An oversized incoming packet terminates the session. Interface MTU changes and IP fragmentation are outside this negotiation.
+
+A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Managed disconnect allows two seconds for the acknowledgement before falling back to termination. A two-byte error payload starts with tag 5 and ends with a code (1 unexpected message, 2 invalid MTU, 3 capability mismatch, 4 malformed frame). Older ALPN versions retain their original framing.

@@ -55,8 +55,11 @@ pub fn receive_into<'a>(
 pub mod duplex;
 #[path = "ip_heartbeat.rs"]
 pub mod heartbeat;
+#[path = "ip_session.rs"]
+pub mod session;
 pub fn protocols() -> Vec<Vec<u8>> {
     vec![
+        session::ALPN.to_vec(),
         heartbeat::ALPN.to_vec(),
         duplex::ALPN.to_vec(),
         ALPN.to_vec(),

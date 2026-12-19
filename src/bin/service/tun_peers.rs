@@ -62,10 +62,9 @@ fn exchange(
     while tls.conn.is_handshaking() {
         tls.conn.complete_io(&mut tls.sock)?;
     }
-    let duplex = tls
-        .conn
-        .alpn_protocol()
-        .is_some_and(|v| v == ip::duplex::ALPN || v == ip::heartbeat::ALPN);
+    let duplex = tls.conn.alpn_protocol().is_some_and(|v| {
+        v == ip::session::ALPN || v == ip::duplex::ALPN || v == ip::heartbeat::ALPN
+    });
     if !duplex && tls.conn.alpn_protocol() != Some(ip::ALPN) {
         return Err("AXP-IP protocol negotiation failed".into());
     }

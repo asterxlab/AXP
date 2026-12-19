@@ -17,6 +17,59 @@ unsafe extern "C" {
     fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32;
 }
 
+use ip::session::{self, Event, Fault, Settings};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub static STOP: AtomicBool = AtomicBool::new(false);
+
+fn negotiate(mut stream: impl Read + Write, client: bool) -> Result<Settings> {
+    let mtu = match std::env::var("AXP_MTU") {
+        Ok(value) => value.parse()?,
+        Err(std::env::VarError::NotPresent) => ip::MTU,
+        Err(e) => return Err(e.into()),
+    };
+    let local = Settings::local(mtu).map_err(|_| "AXP_MTU must be 576..1400")?;
+    if client {
+        stream.write_all(&local.hello(false))?;
+        stream.flush()?;
+    }
+    let mut hello = [0; 7];
+    stream.read_exact(&mut hello[..2])?;
+    if hello[..2] == [0, 2] {
+        stream.read_exact(&mut hello[2..4])?;
+        return Err(format!("AXP-IP negotiation rejected: {}", hello[3]).into());
+    }
+    if hello[..2] == [0, 5] {
+        stream.read_exact(&mut hello[2..])?;
+    }
+    match local.negotiate(hello, client) {
+        Ok(selected) => {
+            if !client {
+                stream.write_all(&selected.hello(true))?;
+                stream.flush()?;
+            }
+            Ok(selected)
+        }
+        Err(code) => {
+            stream.write_all(&code.encode())?;
+            stream.flush()?;
+            Err(format!("AXP-IP negotiation: {code:?}").into())
+        }
+    }
+}
+
+fn finish(tls: &mut Connection, socket: &mut TcpStream, control: &[u8]) -> Result<()> {
+    socket.set_nonblocking(false)?;
+    tls.writer().write_all(control)?;
+    tls.send_close_notify();
+    while tls.wants_write() {
+        if tls.write_tls(socket)? == 0 {
+            return Err("TLS output closed".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn run(
     tun: &mut File,
     mut tls: Connection,
@@ -34,7 +87,20 @@ pub fn run(
         };
         Ok(Duration::from_millis(n))
     };
-    let mut heartbeat = if tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
+    let v4 = tls.alpn_protocol() == Some(session::ALPN);
+    let settings = if v4 {
+        match &mut tls {
+            Connection::Client(c) => negotiate(rustls::Stream::new(c, &mut socket), true)?,
+            Connection::Server(c) => negotiate(rustls::Stream::new(c, &mut socket), false)?,
+        }
+    } else {
+        Settings {
+            mtu: ip::MTU,
+            heartbeat: false,
+        }
+    };
+    let mut closing = None;
+    let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
         Some(Heartbeat::new(
             Instant::now(),
             interval("AXP_IDLE_MS", 15000)?,
@@ -50,27 +116,62 @@ pub fn run(
     let mut packet = [0u8; ip::MTU + 1];
     loop {
         loop {
-            let event = if heartbeat.is_some() {
-                decoder.read_v3(&mut tls.reader())
+            let event = if v4 {
+                decoder.read_v4(&mut tls.reader())
+            } else if heartbeat.is_some() {
+                decoder.read_v3(&mut tls.reader()).map(Event::Traffic)
             } else {
-                decoder.read(&mut tls.reader()).map(Frame::Data)
+                decoder
+                    .read(&mut tls.reader())
+                    .map(Frame::Data)
+                    .map(Event::Traffic)
             };
             match event {
-                Ok(frame) => {
+                Ok(Event::Close) => return finish(&mut tls, &mut socket, &session::CLOSED),
+                Ok(Event::Closed) if closing.is_some() => {
+                    return finish(&mut tls, &mut socket, &[]);
+                }
+                Ok(Event::Closed) => {
+                    return finish(&mut tls, &mut socket, &Fault::Unexpected.encode());
+                }
+                Ok(Event::Error(code)) => return Err(format!("AXP-IP peer error {code}").into()),
+                Ok(Event::Traffic(frame)) => {
+                    if closing.is_some() {
+                        continue;
+                    }
+                    if v4 && !settings.heartbeat && !matches!(frame, Frame::Data(_)) {
+                        return finish(&mut tls, &mut socket, &Fault::Capabilities.encode());
+                    }
                     if let Some(hb) = &mut heartbeat
                         && let Some(reply) = hb.received(Instant::now(), &frame)?
                     {
                         tls.writer().write_all(&reply.encode())?;
                     }
                     if let Frame::Data(p) = frame {
+                        if p.bytes().len() > settings.mtu {
+                            return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+                        }
                         deliver(tun, p)?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if v4 && e.kind() == io::ErrorKind::InvalidData => {
+                    finish(&mut tls, &mut socket, &Fault::Malformed.encode())?;
+                    return Err(e.into());
+                }
                 Err(e) => return Err(e.into()),
             }
         }
-        let timeout = if let Some(hb) = &mut heartbeat {
+        if v4 && closing.is_none() && STOP.load(Ordering::Relaxed) {
+            tls.writer().write_all(&session::CLOSE)?;
+            closing = Some(Instant::now() + Duration::from_secs(2));
+        }
+        let timeout = if let Some(deadline) = closing {
+            if Instant::now() >= deadline {
+                return Err("AXP-IP close timeout".into());
+            }
+            100
+        } else if let Some(hb) = &mut heartbeat {
             let now = Instant::now();
             if let Some(ping) = hb.tick(now)? {
                 tls.writer().write_all(&ping.encode())?;
@@ -79,6 +180,12 @@ pub fn run(
         } else {
             -1
         };
+        let timeout =
+            if v4 && matches!(tls, Connection::Client(_)) && (timeout < 0 || timeout > 100) {
+                100
+            } else {
+                timeout
+            };
         let mut fds = [
             PollFd {
                 fd: socket.as_raw_fd(),
@@ -86,7 +193,7 @@ pub fn run(
                 revents: 0,
             },
             PollFd {
-                fd: if tls.wants_write() {
+                fd: if closing.is_some() || tls.wants_write() {
                     -1
                 } else {
                     tun.as_raw_fd()
@@ -127,6 +234,7 @@ pub fn run(
             match tun.read(&mut packet) {
                 Ok(n) => {
                     if let Ok(p) = Packet::parse(&packet[..n])
+                        && n <= settings.mtu
                         && outgoing(p)
                     {
                         tls.writer()

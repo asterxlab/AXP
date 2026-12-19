@@ -170,6 +170,9 @@ mod linux {
                 }
                 Err(error) => eprintln!("AXP-IP connection failed: {error}"),
             }
+            if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_secs(1));
         }
     }
@@ -184,10 +187,9 @@ mod linux {
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
         }
-        if conn
-            .alpn_protocol()
-            .is_some_and(|v| v == ip::duplex::ALPN || v == ip::heartbeat::ALPN)
-        {
+        if conn.alpn_protocol().is_some_and(|v| {
+            v == ip::session::ALPN || v == ip::duplex::ALPN || v == ip::heartbeat::ALPN
+        }) {
             return super::duplex::run(
                 tunnel,
                 conn,
