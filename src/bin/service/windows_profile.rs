@@ -72,6 +72,7 @@ struct Profile {
     interface: String,
     address: String,
     protect: bool,
+    address6: Option<std::net::Ipv6Addr>,
 }
 impl Profile {
     fn parse(path: &Path, text: &str) -> Result<Self> {
@@ -107,6 +108,10 @@ impl Profile {
             .remove("address")
             .ok_or("missing address")?
             .to_owned();
+        let address6 = fields
+            .remove("address6")
+            .map(|s| super::dual::address(s, endpoint))
+            .transpose()?;
         let protect = match fields.remove("kill_switch") {
             None | Some("off") => false,
             Some("on") => true,
@@ -122,6 +127,7 @@ impl Profile {
             interface,
             address,
             protect,
+            address6,
         })
     }
 }
@@ -155,12 +161,23 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         &profile.address,
         profile.endpoint,
         guard.as_ref(),
+        profile.address6,
     )?;
-    let (conn, socket) = super::connect(false, &profile.identity, profile.endpoint, Some(config))?;
-    let Connection::Client(client) = conn else {
-        unreachable!()
-    };
-    adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))?;
+    let (conn, socket) = super::connect(
+        false,
+        profile.address6.is_some(),
+        &profile.identity,
+        profile.endpoint,
+        Some(config),
+    )?;
+    if profile.address6.is_some() {
+        super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))?;
+    } else {
+        let Connection::Client(client) = conn else {
+            unreachable!()
+        };
+        adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))?;
+    }
     drop(adapter);
     if let Some(guard) = guard {
         guard.update(None)?;

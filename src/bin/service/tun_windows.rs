@@ -8,16 +8,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "windows_dual.rs"]
+mod dual;
 #[path = "windows_guard.rs"]
 mod guard;
 #[path = "windows_profile.rs"]
 mod profile;
 #[path = "wintun.rs"]
 mod wintun;
-const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
+const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [IPV6/64] [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";
 
 fn connect(
     server: bool,
+    dual: bool,
     dir: &Path,
     endpoint: SocketAddr,
     client_config: Option<(
@@ -25,9 +28,14 @@ fn connect(
         rustls::pki_types::ServerName<'static>,
     )>,
 ) -> Result<(Connection, TcpStream)> {
+    let protocol = if dual {
+        ip::duplex::DUAL_ALPN
+    } else {
+        ip::ALPN
+    };
     let (mut conn, mut socket) = if server {
         let mut cfg = tls::server(dir)?;
-        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        Arc::make_mut(&mut cfg).alpn_protocols = vec![protocol.to_vec()];
         let listener = TcpListener::bind(endpoint)?;
         eprintln!("READY {}", listener.local_addr()?);
         (
@@ -39,7 +47,7 @@ fn connect(
             Some(c) => c,
             None => tls::tunnel_client(dir, None, "axp.test")?,
         };
-        Arc::make_mut(&mut cfg).alpn_protocols = vec![ip::ALPN.to_vec()];
+        Arc::make_mut(&mut cfg).alpn_protocols = vec![protocol.to_vec()];
         (
             Connection::Client(ClientConnection::new(cfg, name)?),
             TcpStream::connect_timeout(&endpoint, Duration::from_secs(5))?,
@@ -49,7 +57,7 @@ fn connect(
     while conn.is_handshaking() {
         conn.complete_io(&mut socket)?;
     }
-    if conn.alpn_protocol() != Some(ip::ALPN) {
+    if conn.alpn_protocol() != Some(protocol) {
         return Err("AXP-IP negotiation failed".into());
     }
     Ok((conn, socket))
@@ -96,6 +104,13 @@ pub fn run() -> Result<()> {
         return guard::Guard::acquire(cidr)?.update(None);
     }
     if let [role, dir, endpoint, name, cidr, options @ ..] = args.as_slice() {
+        let endpoint = endpoint.parse()?;
+        let (address6, options) = match options {
+            [addr, rest @ ..] if !addr.starts_with("--") => {
+                (Some(dual::address(addr, endpoint)?), rest)
+            }
+            _ => (None, options),
+        };
         let guard = match options {
             [] => None,
             [flag] if flag == "--kill-switch" => Some(guard::Guard::acquire(cidr)?),
@@ -106,9 +121,11 @@ pub fn run() -> Result<()> {
             "client" => false,
             _ => return Err(HELP.into()),
         };
-        let endpoint = endpoint.parse()?;
-        let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref())?;
-        let (conn, socket) = connect(server, dir.as_ref(), endpoint, None)?;
+        let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6)?;
+        let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint, None)?;
+        if address6.is_some() {
+            return dual::pump(&adapter, conn, socket, server, || Ok(false));
+        }
         return match conn {
             Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false, || Ok(false)),
             Connection::Server(c) => adapter.pump(StreamOwned::new(c, socket), true, || Ok(false)),
@@ -122,7 +139,7 @@ pub fn run() -> Result<()> {
         "pipe-client" => false,
         _ => return Err(HELP.into()),
     };
-    let (conn, socket) = connect(server, dir.as_ref(), endpoint.parse()?, None)?;
+    let (conn, socket) = connect(server, false, dir.as_ref(), endpoint.parse()?, None)?;
     match conn {
         Connection::Client(c) => bridge(StreamOwned::new(c, socket), false),
         Connection::Server(c) => bridge(StreamOwned::new(c, socket), true),

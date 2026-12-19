@@ -1,4 +1,4 @@
-//! Windows Filtering Platform outbound IPv4 guard. Non-dynamic filters
+//! Windows Filtering Platform outbound IP guard. Non-dynamic filters
 //! survive process exit but are not persisted across BFE restarts.
 use axp_lab::Result;
 use std::{
@@ -135,46 +135,76 @@ impl Guard {
         Ok(guard)
     }
 
-    pub(super) fn update(&self, interface: Option<u64>) -> Result<()> {
+    pub(super) fn update(
+        &self,
+        interface: Option<(u64, Option<std::net::Ipv6Addr>)>,
+    ) -> Result<()> {
         let mut raw = null_mut();
         // A normal engine session leaves committed filters installed after exit.
         check(unsafe { FwpmEngineOpen0(null(), 10, null_mut(), null_mut(), &mut raw) })?;
         let engine = Engine(raw);
         check(unsafe { FwpmTransactionBegin0(engine.0, 0) })?;
-        let status = unsafe { FwpmFilterDeleteByKey0(engine.0, &self.key) };
-        if status != 0x80320003 {
-            check(status)?;
-        } // FWP_E_FILTER_NOT_FOUND
-        if let Some(luid) = interface {
-            let name: Vec<_> = "AXP IPv4 tunnel guard".encode_utf16().chain([0]).collect();
-            let conditions = [
-                Condition {
-                    key: REMOTE,
-                    op: 0,
-                    value: Value {
-                        kind: 0x100,
-                        data: self.network.as_ptr().cast(),
+        let mut key6 = self.key;
+        key6.0 ^= 0x01000000;
+        for (key, v6) in [(self.key, false), (key6, true)] {
+            let status = unsafe { FwpmFilterDeleteByKey0(engine.0, &key) };
+            if status != 0x80320003 {
+                check(status)?;
+            } // FWP_E_FILTER_NOT_FOUND
+            if let Some((luid, address6)) = interface {
+                let mut network6 = [0u8; 17];
+                if v6 {
+                    let Some(address) = address6 else {
+                        continue;
+                    };
+                    network6[..8].copy_from_slice(&address.octets()[..8]);
+                    network6[16] = 64;
+                }
+                let name: Vec<_> = if v6 {
+                    "AXP IPv6 tunnel guard"
+                } else {
+                    "AXP IPv4 tunnel guard"
+                }
+                .encode_utf16()
+                .chain([0])
+                .collect();
+                let conditions = [
+                    Condition {
+                        key: REMOTE,
+                        op: 0,
+                        value: Value {
+                            kind: if v6 { 0x101 } else { 0x100 },
+                            data: if v6 {
+                                network6.as_ptr().cast()
+                            } else {
+                                self.network.as_ptr().cast()
+                            },
+                        },
                     },
-                },
-                Condition {
-                    key: INTERFACE,
-                    op: 10,
-                    value: Value {
-                        kind: 4,
-                        data: (&luid as *const u64).cast(),
+                    Condition {
+                        key: INTERFACE,
+                        op: 10,
+                        value: Value {
+                            kind: 4,
+                            data: (&luid as *const u64).cast(),
+                        },
                     },
-                },
-            ];
-            // Unused FWPM_FILTER0 fields are null pointers or zero integers.
-            let mut filter: Filter = unsafe { std::mem::zeroed() };
-            filter.key = self.key;
-            filter.name = name.as_ptr();
-            filter.layer = OUTBOUND;
-            filter.sublayer = UNIVERSAL;
-            filter.count = 2;
-            filter.conditions = conditions.as_ptr();
-            filter.action = 0x1001; // FWP_ACTION_BLOCK
-            check(unsafe { FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut()) })?;
+                ];
+                // Unused FWPM_FILTER0 fields are null pointers or zero integers.
+                let mut filter: Filter = unsafe { std::mem::zeroed() };
+                filter.key = key;
+                filter.name = name.as_ptr();
+                filter.layer = if v6 {
+                    guid(0xa3b3ab6b_3564_488c_9117_f34e82142763)
+                } else {
+                    OUTBOUND
+                };
+                filter.sublayer = UNIVERSAL;
+                filter.count = 2;
+                filter.conditions = conditions.as_ptr();
+                filter.action = 0x1001; // FWP_ACTION_BLOCK
+                check(unsafe { FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut()) })?;
+            }
         }
         // Closing an engine with an unfinished transaction rolls back changes.
         check(unsafe { FwpmTransactionCommit0(engine.0) })

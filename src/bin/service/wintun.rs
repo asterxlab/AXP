@@ -60,6 +60,7 @@ impl Adapter {
         cidr: &str,
         endpoint: std::net::SocketAddr,
         guard: Option<&super::guard::Guard>,
+        address6: Option<std::net::Ipv6Addr>,
     ) -> Result<Self> {
         let (address, mask) = ip::network(cidr)?;
         let prefix = mask.count_ones();
@@ -154,9 +155,9 @@ impl Adapter {
             return Err(io::Error::from_raw_os_error(status as i32).into());
         }
         if let Some(guard) = guard {
-            guard.update(Some(luid))?;
+            guard.update(Some((luid, address6)))?;
             eprintln!(
-                "AXP IPv4 guard installed for {cidr}. Remove after exit with axp tun release-guard {cidr}"
+                "AXP guard installed for {cidr}. Remove after exit with axp tun release-guard {cidr}"
             );
         }
         let system = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
@@ -188,10 +189,37 @@ impl Adapter {
                 return Err("Windows adapter configuration failed".into());
             }
         }
+        if let Some(address) = address6 {
+            for args in [
+                vec![
+                    "set".to_string(),
+                    "subinterface".into(),
+                    index.to_string(),
+                    format!("mtu={}", ip::MTU),
+                    "store=active".into(),
+                ],
+                vec![
+                    "add".to_string(),
+                    "address".into(),
+                    format!("interface={index}"),
+                    format!("address={address}/64"),
+                    "store=active".into(),
+                ],
+            ] {
+                if !Command::new(&netsh)
+                    .args(["interface", "ipv6"])
+                    .args(args)
+                    .status()?
+                    .success()
+                {
+                    return Err("Windows IPv6 adapter configuration failed".into());
+                }
+            }
+        }
         Ok(dev)
     }
 
-    fn read(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
+    pub(super) fn read(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
         let mut n = 0;
         let ptr = unsafe { (self.receive)(self.session, &mut n) };
         if ptr.is_null() {
@@ -210,14 +238,9 @@ impl Adapter {
             }
             (self.release)(self.session, ptr);
         }
-        Ok(if n <= buf.len() && ip::Packet::parse(&buf[..n]).is_ok() {
-            n
-        } else {
-            0
-        })
+        Ok(if n <= buf.len() { n } else { 0 })
     }
-    fn write(&self, packet: ip::Packet<'_>) -> io::Result<()> {
-        let data = packet.bytes();
+    pub(super) fn write(&self, data: &[u8]) -> io::Result<()> {
         let ptr = unsafe { (self.allocate)(self.session, data.len() as u32) };
         if ptr.is_null() {
             return Err(io::Error::last_os_error());
@@ -246,13 +269,17 @@ impl Adapter {
                 return Ok(());
             }
             if server && let Some(p) = wire.receive(&mut buf)? {
-                self.write(p)?;
+                self.write(p.bytes())?;
             }
             let n = self.read(&mut buf)?;
-            wire.send(&buf[..n])?;
+            wire.send(if ip::Packet::parse(&buf[..n]).is_ok() {
+                &buf[..n]
+            } else {
+                &[]
+            })?;
             if !server {
                 if let Some(p) = wire.receive(&mut buf)? {
-                    self.write(p)?;
+                    self.write(p.bytes())?;
                 } else if n == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }

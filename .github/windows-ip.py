@@ -1,6 +1,10 @@
 """Exercise Windows packet framing and TLS and optional Wintun fallback protection."""
 from contextlib import ExitStack
 from pathlib import Path
+import base64
+import socket
+import ssl
+from ipaddress import IPv6Address
 import shutil
 import sys
 import struct
@@ -75,7 +79,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
 
     for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
                          ("kill_switch=maybe", "kill_switch must be"),
-                         ("server_name=localhost\naddress6=fd71::1/128", "unsupported Windows"),
+                         ("server_name=localhost\naddress6=fd71::1/128", "requires /64"),
                          ("server_name=localhost\ninterface=duplicate", "duplicate")):
         configure("127.0.0.1:9380")
         key = bad.split("=")[0]
@@ -177,3 +181,77 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         assert subprocess.run(disconnect, timeout=5).returncode != 0
         ping(5, backup, True)
         print("Windows managed profile crash, restart and clean shutdown passed")
+
+    def dual_echo(listener, replies):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.set_alpn_protocols(["axp-ip/0.5"])
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert((root / "client/client.cert").read_bytes()))
+        (root / "cert.pem").write_text(ssl.DER_cert_to_PEM_cert((root / "server/server.cert").read_bytes()))
+        key = base64.encodebytes((root / "server/server.key").read_bytes())
+        (root / "key.pem").write_bytes(b"-----BEGIN PRIVATE KEY-----\n" + key + b"-----END PRIVATE KEY-----\n")
+        ctx.load_cert_chain(root / "cert.pem", root / "key.pem")
+        with listener.accept()[0] as sock, ctx.wrap_socket(sock, server_side=True) as tls:
+            assert tls.selected_alpn_protocol() == "axp-ip/0.5"
+            tls.settimeout(15)
+            with tls.makefile("rb") as reader:
+                assert reader.read(7) == bytes.fromhex("00050605780001")
+                tls.sendall(bytes.fromhex("00050705780001"))
+                tls.sendall(bytes.fromhex("0009010000000000000001"))
+                while True:
+                    prefix = reader.read(2)
+                    assert len(prefix) == 2
+                    p = bytearray(reader.read(int.from_bytes(prefix, "big")))
+                    if p == bytes([3]):
+                        tls.sendall(bytes([0, 1, 4]))
+                        replies.append("closed")
+                        return
+                    if p == bytes.fromhex("020000000000000001"):
+                        replies.append("pong")
+                        continue
+                    if len(p) == 9 and p[0] == 1:
+                        p[0] = 2
+                    elif len(p) >= 28 and p[0] == 69 and p[9] == 1 and p[20] == 8:
+                        p[12:20] = p[16:20] + p[12:16]
+                        p[20:24] = bytes(4)
+                        p[22:24] = checksum(p[20:])
+                        replies.append("ipv4")
+                    elif len(p) >= 48 and p[0] >> 4 == 6 and p[6] == 58 and p[40] == 128:
+                        assert p[8:24] == IPv6Address("fd71:93::1").packed
+                        assert p[24:40] == IPv6Address("fd71:93::2").packed
+                        p[8:40] = p[24:40] + p[8:24]
+                        p[40:44] = bytes([129, 0, 0, 0])
+                        pseudo = p[8:40] + struct.pack("!II", len(p)-40, 58)
+                        p[42:44] = checksum(pseudo + p[40:])
+                        replies.append("ipv6")
+                    else:
+                        continue
+                    tls.sendall(prefix + p)
+
+    if "--wintun" in sys.argv:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            replies = []
+            worker = threading.Thread(target=dual_echo, args=(listener, replies), daemon=True)
+            worker.start()
+            configure(f"127.0.0.1:{listener.getsockname()[1]}", "AXPDual")
+            with profile.open("a", encoding="utf-8") as f:
+                f.write("address6=fd71:93::1/64\n")
+            managed = subprocess.Popen(connect, stderr=subprocess.PIPE)
+            stack.callback(stop, managed)
+            for line in managed.stderr:
+                print(line, flush=True)
+                if b"adapter ready" in line:
+                    break
+            else:
+                raise RuntimeError("dual-stack adapter setup failed")
+            time.sleep(4)
+            ping(1, replies, True)
+            subprocess.run(["ping.exe", "-6", "-n", "1", "-w", "4000", "-S", "fd71:93::1", "fd71:93::2"], check=True, timeout=7)
+            subprocess.run(disconnect, check=True, timeout=20)
+            assert managed.wait(timeout=5) == 0
+            worker.join(5)
+            assert set(replies) == {"pong", "ipv4", "ipv6", "closed"}, replies
+            print("Windows AXP-IP/0.5 dual-stack session passed")
