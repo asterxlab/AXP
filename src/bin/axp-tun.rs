@@ -119,7 +119,7 @@ mod linux {
         }
         if args == ["--help"] {
             println!(
-                "axp-tun serve-peers IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers|serve-peers-quic IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -152,7 +152,12 @@ mod linux {
                     |bytes| deliver(&mut writer, bytes),
                 )
             }
-            "serve-peers" => super::peers::serve(dir.as_ref(), address, interface.as_ref()),
+            "serve-peers" | "serve-peers-quic" => super::peers::serve(
+                dir.as_ref(),
+                address,
+                interface.as_ref(),
+                role == "serve-peers-quic",
+            ),
             "server" | "server-dual" => {
                 let mut cfg = tls::server(dir.as_ref())?;
                 Arc::make_mut(&mut cfg).alpn_protocols = protocols(role == "server-dual");

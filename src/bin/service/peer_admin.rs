@@ -107,7 +107,8 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
     if fields == ["list"] {
         let mut rows = Vec::new();
         for peer in current.peers.values() {
-            let state = if peer.access.lock().unwrap().socket.is_some() {
+            let access = peer.access.lock().unwrap();
+            let state = if access.socket.is_some() || access.quic.is_some() {
                 "online"
             } else {
                 "offline"

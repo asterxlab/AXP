@@ -1,4 +1,4 @@
-//! Single-peer AXP-IP QUIC transport for trusted point-to-point adapters.
+//! AXP-IP QUIC endpoints and packet transport.
 use crate::{Result, tls};
 use axp_core::ip::{
     MTU,
@@ -24,11 +24,15 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
-pub fn server(addr: SocketAddr, mut tls: Arc<rustls::ServerConfig>) -> Result<Endpoint> {
+pub fn server_config(mut tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(transport());
-    Ok(Endpoint::server(config, addr)?)
+    Ok(config)
+}
+
+pub fn server(addr: SocketAddr, tls: Arc<rustls::ServerConfig>) -> Result<Endpoint> {
+    Ok(Endpoint::server(server_config(tls)?, addr)?)
 }
 
 pub fn client(addr: SocketAddr, mut tls: Arc<rustls::ClientConfig>) -> Result<Endpoint> {

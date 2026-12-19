@@ -77,6 +77,59 @@ ip netns exec "${spaces[2]}" ping -6 -c 1 -W 2 fd99:2::2
 kill "${dual_clients[@]}" "$server_pid"
 for pid in "${dual_clients[@]}" "$server_pid"; do wait "$pid" || true; done
 ip -n "${spaces[1]}" -6 addr del fd99:2::1/128 dev lo
+# Start with an empty registry, then authorize three peers via SIGHUP.
+: >"$work/udp-peers"
+ip netns exec "$server" "$bin/axp" tun serve-peers-quic "$work/server" 10.97.0.1:9381 "$work/udp-peers" >"$work/quic.log" 2>&1 &
+udp_server=$!
+pids+=("$udp_server")
+for i in {1..60}; do grep -q '^READY' "$work/quic.log" && break; sleep .1; done
+grep '^READY' "$work/quic.log"
+for i in 1 2; do
+    echo "10.99.$i.1 tun$i client$i/client.cert - 10.99.$i.2/32 fd99:$i::1/128 fd99:$i::2/128" >>"$work/udp-peers"
+done
+tail -n 1 "$work/all" >>"$work/udp-peers"
+kill -HUP "$udp_server"
+for i in {1..80}; do grep -q 'reloaded 3 peers' "$work/quic.log" && break; sleep .1; done
+grep 'reloaded 3 peers' "$work/quic.log"
+quic_admin() { ip netns exec "$server" "$bin/axp" peer "$1" "$work/udp-peers" "${@:2}"; }
+quic_clients=()
+for i in 1 2 3; do
+    ip netns exec "${spaces[$i]}" "$bin/axp-tun" quic-client "$work/client$i" 10.97.0.1:9381 axp0 &
+    quic_clients+=($!)
+    pids+=($!)
+done
+for i in 1 2 3; do
+    if ! ip netns exec "${spaces[$i]}" ping -c 2 -w 6 "10.99.$i.2"; then cat "$work/quic.log"; exit 1; fi
+done
+test "$(quic_admin list | grep -c ' online ')" = 3
+for i in 1 2; do
+    ip netns exec "${spaces[$i]}" ping -6 -c 1 -W 2 -M do -s 1352 "fd99:$i::2"
+done
+if ip netns exec "${spaces[1]}" ping -6 -c 1 -W 1 fd99:2::2; then exit 1; fi
+quic_admin allow 10.99.1.1 192.168.77.1/32
+if ip netns exec "${spaces[1]}" ping -c 1 -W 1 10.99.1.2; then exit 1; fi
+quic_admin allow 10.99.1.1 10.99.1.2/32
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
+quic_admin revoke 10.99.3.1
+if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
+test "$(quic_admin list | grep -c ' online ')" = 2
+if ip netns exec "${spaces[3]}" timeout 5 "$bin/axp-tun" quic-client "$work/client1" 10.97.0.1:9381 axp0; then exit 1; fi
+grep 'peer revoked or already connected' "$work/quic.log"
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
+ip -n "${spaces[1]}" -6 addr add fd99:2::1/128 dev lo nodad
+if ip netns exec "${spaces[1]}" ping -6 -I fd99:2::1 -c 1 -W 1 fd99:1::2; then exit 1; fi
+grep 'QUIC IPv6 source does not match peer' "$work/quic.log"
+ip -n "${spaces[1]}" -6 addr del fd99:2::1/128 dev lo
+ip netns exec "${spaces[2]}" ping -6 -c 1 -W 2 fd99:2::2
+ip -n "${spaces[2]}" addr add 10.99.1.1/32 dev lo
+if ip netns exec "${spaces[2]}" ping -I 10.99.1.1 -c 1 -W 1 10.99.2.2; then exit 1; fi
+grep 'QUIC IPv4 source does not match peer' "$work/quic.log"
+ip -n "${spaces[2]}" addr del 10.99.1.1/32 dev lo
+for pid in "${quic_clients[@]}" "$udp_server"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+done
+echo 'QUIC concurrent peer isolation, policy changes and revocation passed'
 ip -n "${spaces[1]}" -6 route del fd99:2::2/128 dev axp0
 for i in 1 2; do
     ip -n "$server" -6 addr del "fd99:$i::2/64" dev "tun$i"

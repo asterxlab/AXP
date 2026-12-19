@@ -21,6 +21,8 @@ unsafe extern "C" {
 type Registry = HashMap<Vec<u8>, Arc<Peer>>;
 #[path = "peer_admin.rs"]
 mod admin;
+#[path = "quic_peers.rs"]
+mod quic_peers;
 use crate::profile::Ipv6Profile;
 pub use admin::command;
 use ip::Destinations;
@@ -35,12 +37,15 @@ struct Generation {
 struct Access {
     revoked: bool,
     socket: Option<TcpStream>,
+    quic: Option<quinn::Connection>,
 }
 
 struct SessionGuard<'a>(&'a Mutex<Access>);
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        self.0.lock().unwrap().socket.take();
+        let mut access = self.0.lock().unwrap();
+        access.socket.take();
+        access.quic.take();
     }
 }
 
@@ -275,6 +280,9 @@ fn apply(current: &mut Generation, next: Generation) {
         }
         let mut access = peer.access.lock().unwrap();
         access.revoked = true;
+        if let Some(conn) = &access.quic {
+            conn.close(1u32.into(), b"peer revoked");
+        }
         if let Some(socket) = &access.socket {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
@@ -285,7 +293,29 @@ fn apply(current: &mut Generation, next: Generation) {
     *current = next;
 }
 
-pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
+fn update(
+    control: &std::os::unix::net::UnixListener,
+    dir: &Path,
+    manifest: &Path,
+    current: &mut Generation,
+) -> Result<()> {
+    admin::poll(control, dir, manifest, current)?;
+    if RELOAD.swap(false, Ordering::Relaxed) {
+        match std::fs::read_to_string(manifest)
+            .map_err(Into::into)
+            .and_then(|text| load(dir, manifest, &current.peers, text))
+        {
+            Ok(next) => {
+                apply(current, next);
+                eprintln!("AXP-IP reloaded {} peers", current.peers.len());
+            }
+            Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
+        }
+    }
+    Ok(())
+}
+
+pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Result<()> {
     let canonical_manifest = manifest.canonicalize()?;
     let manifest = canonical_manifest.as_path();
     let mut current = load(
@@ -299,24 +329,15 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     let control = admin::listen(manifest)?;
+    if quic {
+        return quic_peers::serve(dir, address, manifest, current, control);
+    }
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     println!("READY {}", listener.local_addr()?);
     let mut sessions = Vec::<std::thread::JoinHandle<()>>::new();
     loop {
-        admin::poll(&control, dir, manifest, &mut current)?;
-        if RELOAD.swap(false, Ordering::Relaxed) {
-            match std::fs::read_to_string(manifest)
-                .map_err(Into::into)
-                .and_then(|text| load(dir, manifest, &current.peers, text))
-            {
-                Ok(next) => {
-                    apply(&mut current, next);
-                    eprintln!("AXP-IP reloaded {} peers", current.peers.len());
-                }
-                Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
-            }
-        }
+        update(&control, dir, manifest, &mut current)?;
         let socket = match listener.accept() {
             Ok((socket, _)) => socket,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
