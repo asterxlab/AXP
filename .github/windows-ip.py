@@ -127,6 +127,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                     unavailable.bind(("127.0.0.1", 0))
                     configure(f"127.0.0.1:{unavailable.getsockname()[1]}", name)
                     with profile.open("a", encoding="utf-8") as f:
+                        f.write("server_selection=adaptive\n")
                         f.write(f"backup_servers={endpoint}@server.cert\n")
                 else:
                     configure(endpoint, name)
@@ -137,10 +138,13 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 stack.callback(stop, client)
             else:
                 client = launch("client", endpoint, name, f"10.241.93.{source}/{prefix}", *flags)
+            setup_seen = False
             failover_seen = False
             fallback_seen = False
             for line in client.stderr:
                 print(line, flush=True)
+                if b"AXP health server=2 setup_ms=" in line:
+                    setup_seen = True
                 if b"Trying server 2 of 2" in line:
                     failover_seen = True
                 if b"trying TCP" in line:
@@ -150,7 +154,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             else:
                 raise RuntimeError("adapter setup failed")
             if name == "AXPManaged":
-                assert failover_seen
+                assert failover_seen and setup_seen
             if name == "AXPManaged2":
                 assert fallback_seen
             for _ in range(40):

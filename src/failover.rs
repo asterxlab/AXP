@@ -1,4 +1,4 @@
-//! Ordered server selection for managed tunnel profiles.
+//! Ordered and adaptive server selection for managed tunnel profiles.
 use crate::{Result, tls};
 use std::{
     io,
@@ -104,6 +104,73 @@ pub fn next_delay(current: u32) -> u32 {
     current.saturating_mul(2).min(30_000)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    Ordered,
+    Adaptive,
+}
+
+impl Selection {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("ordered") => Ok(Self::Ordered),
+            Some("adaptive") => Ok(Self::Adaptive),
+            _ => Err("server_selection must be ordered or adaptive".into()),
+        }
+    }
+}
+
+/// Observations are scoped to one dial, including any automatic TCP fallback.
+pub struct Observation {
+    started: Instant,
+    index: usize,
+    cost: std::cell::Cell<Option<u64>>,
+}
+
+impl Observation {
+    fn new(index: usize) -> Self {
+        Self {
+            started: Instant::now(),
+            index: index + 1,
+            cost: std::cell::Cell::new(None),
+        }
+    }
+    pub fn connected(&self) {
+        let ms = self.started.elapsed().as_millis() as u64;
+        self.cost.set(Some(ms.min(30000)));
+        eprintln!("AXP health server={} setup_ms={ms}", self.index);
+    }
+    pub(crate) fn path(&self, rtt: Duration, lost: u64, sent: u64) {
+        let loss = (u128::from(lost) * 10000 / u128::from(sent.max(1))).min(10000) as u64;
+        let ms = rtt.as_millis() as u64;
+        self.cost.set(Some(ms.min(30000) + loss / 2));
+        eprintln!(
+            "AXP health server={} rtt_ms={ms} lost={lost} sent={sent}",
+            self.index
+        );
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct History {
+    score: Option<u64>,
+    failures: u32,
+}
+impl History {
+    fn record(&mut self, sample: Option<u64>) {
+        self.failures = if sample.is_some() {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
+        let cost = sample.unwrap_or(40000);
+        self.score = Some(self.score.map_or(cost, |old| (old + cost * 3) / 4));
+    }
+    fn rank(&self) -> (u32, u64) {
+        (self.failures, self.score.unwrap_or_default())
+    }
+}
+
 /// A round tries each target once. Only repeat complete rounds when requested.
 pub fn run<T>(
     targets: &[T],
@@ -111,17 +178,37 @@ pub fn run<T>(
     stop: impl Fn() -> Result<bool>,
     mut session: impl FnMut(&T) -> Result<()>,
 ) -> Result<()> {
+    run_selected(targets, Selection::Ordered, reconnect, stop, |target, _| {
+        session(target)
+    })
+}
+
+pub fn run_selected<T>(
+    targets: &[T],
+    selection: Selection,
+    reconnect: bool,
+    stop: impl Fn() -> Result<bool>,
+    mut session: impl FnMut(&T, Option<&Observation>) -> Result<()>,
+) -> Result<()> {
     if targets.is_empty() {
         return Err("missing server".into());
     }
     let mut delay = 1000;
+    let mut history = vec![History::default(); targets.len()];
+    let mut order: Vec<_> = (0..targets.len()).collect();
     loop {
-        for (index, target) in targets.iter().enumerate() {
+        if selection == Selection::Adaptive {
+            order.sort_unstable_by_key(|&i| (history[i].rank(), i));
+            eprintln!("AXP health first_server={}", order[0] + 1);
+        }
+        for (position, &index) in order.iter().enumerate() {
+            let target = &targets[index];
             if stop()? {
                 return Ok(());
             }
             let started = Instant::now();
-            let Err(error) = session(target) else {
+            let observation = (selection == Selection::Adaptive).then(|| Observation::new(index));
+            let Err(error) = session(target, observation.as_ref()) else {
                 return Ok(());
             };
             if stop()? {
@@ -133,10 +220,18 @@ pub fn run<T>(
             if started.elapsed().as_secs() >= 60 {
                 delay = 1000;
             }
-            if index + 1 < targets.len() {
+            if let Some(sample) = observation {
+                history[index].record(sample.cost.get());
+                eprintln!(
+                    "AXP health server={} consecutive_setup_failures={}",
+                    index + 1,
+                    history[index].failures
+                );
+            }
+            if position + 1 < targets.len() {
                 eprintln!(
                     "AXP transport interrupted: {error}. Trying server {} of {}",
-                    index + 2,
+                    order[position + 1] + 1,
                     targets.len()
                 );
                 continue;
@@ -160,6 +255,44 @@ pub fn run<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adaptive_ranking_prioritizes_reachability_then_path_quality() {
+        assert!(Selection::parse(Some("random")).is_err());
+        assert!(Selection::parse(None).unwrap() == Selection::Ordered);
+        let mut h = [History::default(); 3];
+        let sample = Observation::new(0);
+        sample.path(Duration::from_millis(20), 10, 100);
+        h[0].record(sample.cost.get());
+        h[1].record(Some(80));
+        h[2].record(None);
+        assert!(h[1].rank() < h[0].rank() && h[0].rank() < h[2].rank());
+        h[2].record(Some(1));
+        assert_eq!(h[2].failures, 0);
+    }
+
+    #[test]
+    fn adaptive_reorders_only_after_full_round() {
+        let mut tried = vec![];
+        run_selected(
+            &[1, 2],
+            Selection::Adaptive,
+            true,
+            || Ok(false),
+            |n, observation| {
+                tried.push(*n);
+                if tried.len() == 3 {
+                    return Ok(());
+                }
+                if *n == 2 {
+                    observation.unwrap().connected();
+                }
+                Err(io::Error::from(io::ErrorKind::ConnectionReset).into())
+            },
+        )
+        .unwrap();
+        assert_eq!(tried, [1, 2, 2]);
+    }
+
     #[test]
     fn validates_all_entries() {
         let a = "127.0.0.1:9380".parse().unwrap();

@@ -68,6 +68,7 @@ impl Event {
 struct Profile {
     endpoint: SocketAddr,
     backups: Option<String>,
+    selection: failover::Selection,
     identity: PathBuf,
     name: String,
     interface: String,
@@ -116,6 +117,7 @@ impl Profile {
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
         let transport = axp_lab::quic::Transport::parse(fields.remove("transport"))?;
+        let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let backups = fields.remove("backup_servers").map(str::to_owned);
         let reconnect = match fields.remove("reconnect") {
             None | Some("off") => false,
@@ -133,6 +135,7 @@ impl Profile {
         Ok(Self {
             endpoint,
             backups,
+            selection,
             identity,
             name,
             interface,
@@ -199,11 +202,12 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         guard.as_ref(),
         profile.address6,
     )?;
-    failover::run(
+    failover::run_selected(
         &targets,
+        profile.selection,
         profile.reconnect,
         || stop.wait(0),
-        |target| {
+        |target, observation| {
             let session = || -> Result<()> {
                 let (conn, socket) = super::connect(
                     false,
@@ -212,6 +216,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     target.address,
                     Some(target.config.clone()),
                 )?;
+                if let Some(sample) = observation {
+                    sample.connected();
+                }
                 if profile.address6.is_some() {
                     super::dual::pump(&adapter, conn, socket, false, || stop.wait(0))
                 } else {
@@ -232,11 +239,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 };
                 let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
                 let write = |packet: &[u8]| adapter.write(packet);
-                if profile.transport == Transport::Auto {
-                    managed.run_auto(read, write, || stop.wait(0), session)?;
-                } else {
-                    managed.run(read, write, || stop.wait(0))?;
-                }
+                managed.drive(
+                    read,
+                    write,
+                    || stop.wait(0),
+                    (profile.transport == Transport::Auto).then_some(session),
+                    observation,
+                )?;
             } else {
                 session()?;
             }

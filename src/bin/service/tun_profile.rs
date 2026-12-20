@@ -214,6 +214,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     }
     use axp_lab::quic::Transport;
     let transport = Transport::parse(fields.remove("transport"))?;
+    let selection = failover::Selection::parse(fields.remove("server_selection"))?;
     let backups = fields.remove("backup_servers");
     let reconnect = match fields.remove("reconnect") {
         Some("off") => false,
@@ -340,42 +341,51 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     };
     let worker = std::thread::spawn(move || {
         let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
-        let result = failover::run(&targets, reconnect, stop, |target| {
-            let mut tcp = || {
-                super::linux::client_once(
-                    tcp_device.as_mut().ok_or("missing TCP adapter")?,
-                    target.config.0.clone(),
-                    target.address,
-                    target.config.1.clone(),
-                    dual,
-                )
-            };
-            if transport == Transport::Tcp {
-                return tcp();
-            }
-            let mut reader = &device;
-            let mut writer = &device;
-            use std::io::Write;
-            let managed = axp_lab::quic::Managed {
-                endpoint: target.address,
-                tls: target.config.0.clone(),
-                name: name.clone(),
-                dual,
-                reconnect: false,
-            };
-            let read = |buf: &mut [u8; axp_core::ip::MTU]| reader.read(buf);
-            let write = |packet: &[u8]| {
-                if writer.write(packet)? != packet.len() {
-                    return Err(std::io::Error::other("short TUN write"));
+        let result = failover::run_selected(
+            &targets,
+            selection,
+            reconnect,
+            stop,
+            |target, observation| {
+                let mut tcp = || {
+                    super::linux::client_once(
+                        tcp_device.as_mut().ok_or("missing TCP adapter")?,
+                        target.config.0.clone(),
+                        target.address,
+                        target.config.1.clone(),
+                        dual,
+                        observation,
+                    )
+                };
+                if transport == Transport::Tcp {
+                    return tcp();
                 }
-                Ok(())
-            };
-            if transport == Transport::Auto {
-                managed.run_auto(read, write, stop, tcp)
-            } else {
-                managed.run(read, write, stop)
-            }
-        });
+                let mut reader = &device;
+                let mut writer = &device;
+                use std::io::Write;
+                let managed = axp_lab::quic::Managed {
+                    endpoint: target.address,
+                    tls: target.config.0.clone(),
+                    name: name.clone(),
+                    dual,
+                    reconnect: false,
+                };
+                let read = |buf: &mut [u8; axp_core::ip::MTU]| reader.read(buf);
+                let write = |packet: &[u8]| {
+                    if writer.write(packet)? != packet.len() {
+                        return Err(std::io::Error::other("short TUN write"));
+                    }
+                    Ok(())
+                };
+                managed.drive(
+                    read,
+                    write,
+                    stop,
+                    (transport == Transport::Auto).then_some(tcp),
+                    observation,
+                )
+            },
+        );
         if let Err(e) = result {
             eprintln!("axp connect: {e}");
             std::process::exit(1);

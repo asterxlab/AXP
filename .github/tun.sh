@@ -147,6 +147,7 @@ wait "$dual_server" || true
 "$bin/axp-server" init-peer "$work/backup"
 cp "$work/client/client.cert" "$work/backup/"
 cp "$work/backup/server.cert" "$work/client/backup.cert"
+echo 'server_selection=adaptive' >>"$work/dual"
 echo 'backup_servers=10.93.0.2:9383@backup.cert' >>"$work/dual"
 sed -i 's/:9381/:9382/' "$work/dual"
 printf 'transport=quic\nreconnect=on\n' >>"$work/dual"
@@ -178,6 +179,8 @@ for i in {1..450}; do
 done
 cat "$work/client.log"
 grep -q "Trying server 2 of 2" "$work/client.log"
+grep -E 'AXP health server=1 rtt_ms=[0-9]+ lost=[0-9]+ sent=[0-9]+' "$work/client.log"
+grep 'AXP health server=2 setup_ms=' "$work/client.log"
 test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2

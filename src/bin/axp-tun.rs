@@ -167,7 +167,7 @@ mod linux {
                 loop {
                     let (socket, _) = listener.accept()?;
                     let conn = Connection::Server(ServerConnection::new(cfg.clone())?);
-                    if let Err(error) = session(&mut tunnel, conn, socket, role) {
+                    if let Err(error) = session(&mut tunnel, conn, socket, role, None) {
                         eprintln!("AXP-IP server session ended: {error}");
                     }
                 }
@@ -197,11 +197,12 @@ mod linux {
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
         dual: bool,
+        observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
         Arc::make_mut(&mut cfg).alpn_protocols = protocols(dual);
         let conn = Connection::Client(ClientConnection::new(cfg, server_name)?);
         let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
-        session(tunnel, conn, socket, "client")
+        session(tunnel, conn, socket, "client", observation)
     }
 
     pub(super) fn client(
@@ -212,9 +213,14 @@ mod linux {
         dual: bool,
     ) -> Result<()> {
         loop {
-            if let Err(error) =
-                client_once(&mut tunnel, cfg.clone(), address, server_name.clone(), dual)
-            {
+            if let Err(error) = client_once(
+                &mut tunnel,
+                cfg.clone(),
+                address,
+                server_name.clone(),
+                dual,
+                None,
+            ) {
                 eprintln!("AXP-IP client session ended: {error}");
             }
             if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -229,10 +235,14 @@ mod linux {
         mut conn: Connection,
         mut socket: TcpStream,
         role: &str,
+        observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
         tls::configure(&socket)?;
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
+        }
+        if let Some(sample) = observation {
+            sample.connected();
         }
         if conn.alpn_protocol().is_some_and(|v| {
             v == ip::duplex::DUAL_ALPN

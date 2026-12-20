@@ -68,6 +68,21 @@ rounds restart at the primary after a delay that doubles from 1 to 30 seconds.
 A healthy backup remains active. Switching creates a new session and packets in
 flight may be lost.
 
+### Adaptive server selection
+
+Set `server_selection=adaptive` with `reconnect=on` to rank endpoints after
+each exhausted round. The default is `ordered`. The first round follows
+profile order. No extra probes are sent and a working session stays connected.
+
+The client first prefers fewer consecutive setup failures. Ties use a
+weighted cost (75% latest sample, 25% previous score), then profile order.
+TCP uses setup time through TLS in milliseconds, including any QUIC fallback
+delay. QUIC uses its latest RTT in milliseconds plus 50 ms per percentage
+point of packets declared lost by the transport. A failed setup costs 40000.
+The client logs QUIC path counters every 15 seconds and on transport failure.
+TCP setup failures do not measure packet loss. Server numbers in health logs
+refer to profile positions, starting at 1. History resets on process exit.
+
 ### Automatic transport selection
 
 Set `transport=auto` in a Linux or Windows managed client profile to try QUIC first. If the QUIC handshake has not completed within three seconds, the client tries TCP with mutual TLS on the same host and numeric port. Both paths use the profile's server name, trust settings, adapter and guard. A certificate error, protocol rejection or explicit remote close does not trigger TCP fallback.

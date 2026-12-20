@@ -185,7 +185,7 @@ impl Managed {
         write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
     ) -> Result<()> {
-        self.drive(read, write, stop, None::<fn() -> Result<()>>)
+        self.drive(read, write, stop, None::<fn() -> Result<()>>, None)
     }
 
     pub fn run_auto(
@@ -195,32 +195,34 @@ impl Managed {
         stop: impl Fn() -> Result<bool>,
         tcp: impl FnMut() -> Result<()>,
     ) -> Result<()> {
-        self.drive(read, write, stop, Some(tcp))
+        self.drive(read, write, stop, Some(tcp), None)
     }
 
-    fn drive(
+    pub fn drive(
         &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         mut tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
     ) -> Result<()> {
         let mut delay = 1u64;
         while !stop()? {
             let start = std::time::Instant::now();
             let mut using_tcp = false;
-            let result = match self.attempt(&mut read, &mut write, &stop, tcp.is_some()) {
-                Ok(Outcome::Stopped) => break,
-                Ok(Outcome::TryTcp) => {
-                    if stop()? {
-                        break;
+            let result =
+                match self.attempt(&mut read, &mut write, &stop, tcp.is_some(), observation) {
+                    Ok(Outcome::Stopped) => break,
+                    Ok(Outcome::TryTcp) => {
+                        if stop()? {
+                            break;
+                        }
+                        using_tcp = true;
+                        eprintln!("AXP auto: QUIC handshake timed out, trying TCP with mutual TLS");
+                        tcp.as_mut().ok_or("no TCP session handler")?()
                     }
-                    using_tcp = true;
-                    eprintln!("AXP auto: QUIC handshake timed out, trying TCP with mutual TLS");
-                    tcp.as_mut().ok_or("no TCP session handler")?()
-                }
-                Err(e) => Err(e),
-            };
+                    Err(e) => Err(e),
+                };
             let Err(error) = result else { break };
             if stop()? {
                 break;
@@ -263,6 +265,7 @@ impl Managed {
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         automatic: bool,
+        observation: Option<&crate::failover::Observation>,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -297,7 +300,23 @@ impl Managed {
                         Err(_) if automatic => return Ok(Outcome::TryTcp),
                         result => result??,
                     };
-                    pump(conn, &mut receive, &mut deliver).await?;
+                    if let Some(sample) = observation {
+                        sample.connected();
+                        let report = || {
+                            let path = conn.stats().path;
+                            sample.path(conn.rtt(), path.lost_packets, path.sent_packets);
+                        };
+                        let transfer = pump(conn.clone(), &mut receive, &mut deliver);
+                        tokio::pin!(transfer);
+                        loop {
+                            tokio::select! {
+                                result = &mut transfer => {report();result?;break;}
+                                _ = tokio::time::sleep(Duration::from_secs(15)) => report(),
+                            }
+                        }
+                    } else {
+                        pump(conn, &mut receive, &mut deliver).await?;
+                    }
                     Ok(Outcome::Stopped)
                 };
                 let shutdown = async {
