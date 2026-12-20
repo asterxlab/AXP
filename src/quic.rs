@@ -14,7 +14,7 @@ use tokio::{task::JoinSet, time::timeout};
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(0u32.into())
-        .max_concurrent_uni_streams(32u32.into())
+        .max_concurrent_uni_streams(crate::transport::QUIC_STREAMS.into())
         .stream_receive_window(2048u32.into())
         .receive_window(65536u32.into())
         .send_window(65536)
@@ -94,7 +94,7 @@ pub async fn pump(
                 let data=data?;
                 write(Payload::parse(&data)?.bytes())?;
             }
-            stream=conn.accept_uni(),if inbound.len()<32=>{
+            stream=conn.accept_uni(),if inbound.len()<crate::transport::QUIC_STREAMS as usize=>{
                 let stream=stream?;
                 inbound.spawn(async move {timeout(Duration::from_secs(5),collect(stream)).await?});
             }
@@ -103,8 +103,8 @@ pub async fn pump(
                 write(packet.finish()?.bytes())?;
             }
             Some(result)=outbound.join_next(),if !outbound.is_empty()=>{result??;}
-            _=tick.tick(),if outbound.len()<32=>{
-                for _ in 0..32-outbound.len(){
+            _=tick.tick(),if outbound.len()<crate::transport::QUIC_STREAMS as usize=>{
+                for _ in 0..crate::transport::QUIC_STREAMS as usize-outbound.len(){
                     let n=match read(&mut buf){
                         Ok(0)=>break,
                         Ok(n)=>n,
@@ -123,22 +123,7 @@ pub async fn pump(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
-    Tcp,
-    Quic,
-    Auto,
-}
-impl Transport {
-    pub fn parse(value: Option<&str>) -> Result<Self> {
-        match value {
-            None | Some("tcp") => Ok(Self::Tcp),
-            Some("quic") => Ok(Self::Quic),
-            Some("auto") => Ok(Self::Auto),
-            _ => Err("transport must be tcp, quic or auto".into()),
-        }
-    }
-}
+pub use crate::transport::Transport;
 
 /// Strict transport selector retained for callers without a TCP fallback.
 pub fn selected(value: Option<&str>) -> Result<bool> {
@@ -160,22 +145,6 @@ pub struct Managed {
     pub name: String,
     pub dual: bool,
     pub reconnect: bool,
-}
-
-pub(crate) fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
-    matches!(
-        error.downcast_ref::<quinn::ConnectionError>(),
-        Some(quinn::ConnectionError::TimedOut | quinn::ConnectionError::Reset)
-    ) || error.is::<tokio::time::error::Elapsed>()
-        || error.downcast_ref::<io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                io::ErrorKind::NetworkUnreachable
-                    | io::ErrorKind::HostUnreachable
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::NetworkDown
-            )
-        })
 }
 
 impl Managed {
@@ -227,19 +196,7 @@ impl Managed {
             if stop()? {
                 break;
             }
-            let tcp_interrupted = using_tcp
-                && error.downcast_ref::<io::Error>().is_some_and(|e| {
-                    matches!(
-                        e.kind(),
-                        io::ErrorKind::ConnectionRefused
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::WouldBlock
-                    )
-                });
-            if !self.reconnect || !(retryable(error.as_ref()) || tcp_interrupted) {
+            if !self.reconnect || !crate::transport::classify(error.as_ref()).retryable() {
                 return Err(error);
             }
             if start.elapsed().as_secs() >= 60 {

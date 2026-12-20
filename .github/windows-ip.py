@@ -79,6 +79,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         )
 
     for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
+                         ("server_name=localhost\ntransport=auto\nrequired_delivery=ordered", "cannot guarantee"),
                          ("kill_switch=maybe", "kill_switch must be"),
                          ("server_name=localhost\naddress6=fd71::1/128", "requires /64"),
                          ("server_name=localhost\ninterface=duplicate", "duplicate")):

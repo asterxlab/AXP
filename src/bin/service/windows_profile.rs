@@ -116,7 +116,10 @@ impl Profile {
             .remove("address6")
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
-        let transport = axp_lab::quic::Transport::parse(fields.remove("transport"))?;
+        let transport = axp_lab::quic::Transport::profile(
+            fields.remove("transport"),
+            fields.remove("required_delivery"),
+        )?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let backups = fields.remove("backup_servers").map(str::to_owned);
         let reconnect = match fields.remove("reconnect") {
@@ -209,12 +212,18 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         || stop.wait(0),
         |target, observation| {
             let session = || -> Result<()> {
-                let (conn, socket) = super::connect(
-                    false,
-                    profile.address6.is_some(),
-                    &profile.identity,
+                use axp_lab::transport::tcp::{self, Mode};
+                let mode = if profile.address6.is_some() {
+                    Mode::Dual
+                } else {
+                    Mode::Legacy
+                };
+                let (conn, socket) = tcp::dial_until(
+                    target.config.0.clone(),
                     target.address,
-                    Some(target.config.clone()),
+                    target.config.1.clone(),
+                    mode,
+                    || stop.wait(0),
                 )?;
                 if let Some(sample) = observation {
                     sample.connected();

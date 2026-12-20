@@ -1,0 +1,114 @@
+//! AXP-IP transport selection and failure policy shared by managed clients.
+use crate::Result;
+use std::{error::Error, io};
+#[path = "transport_tcp.rs"]
+pub mod tcp;
+
+pub const QUIC_STREAMS: u32 = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Tcp,
+    Quic,
+    Auto,
+}
+impl Transport {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("tcp") => Ok(Self::Tcp),
+            Some("quic") => Ok(Self::Quic),
+            Some("auto") => Ok(Self::Auto),
+            _ => Err("transport must be tcp, quic or auto".into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub max_packet: usize,
+    pub ordered_bytes: bool,
+    pub independent_streams: u32,
+    pub opportunistic_datagrams: bool,
+}
+
+impl Transport {
+    /// Auto guarantees only the intersection of the two possible transports.
+    pub fn capabilities(self) -> Capabilities {
+        Capabilities {
+            max_packet: axp_core::ip::MTU,
+            ordered_bytes: self == Self::Tcp,
+            independent_streams: if self == Self::Quic { QUIC_STREAMS } else { 0 },
+            opportunistic_datagrams: self == Self::Quic,
+        }
+    }
+
+    pub fn profile(value: Option<&str>, requirement: Option<&str>) -> Result<Self> {
+        let mode = Self::parse(value)?;
+        let caps = mode.capabilities();
+        match requirement {
+            None | Some("any") => Ok(mode),
+            Some("ordered") if caps.ordered_bytes => Ok(mode),
+            Some("independent") if caps.independent_streams > 1 => Ok(mode),
+            Some("ordered" | "independent") => {
+                Err("transport cannot guarantee required_delivery".into())
+            }
+            _ => Err("required_delivery must be any, ordered or independent".into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Cancelled,
+    Timeout,
+    PeerClosed,
+    Network,
+    Authentication,
+    Protocol,
+    Other,
+}
+impl Failure {
+    pub fn retryable(self) -> bool {
+        matches!(self, Self::Timeout | Self::PeerClosed | Self::Network)
+    }
+}
+
+pub fn classify(error: &(dyn Error + 'static)) -> Failure {
+    use io::ErrorKind::*;
+    if error.is::<tcp::Cancelled>() {
+        return Failure::Cancelled;
+    }
+    if let Some(e) = error.downcast_ref::<io::Error>() {
+        if e.get_ref().is_some_and(|e| e.is::<tcp::Cancelled>()) {
+            return Failure::Cancelled;
+        }
+        if let Some(inner) = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+            return classify(inner);
+        }
+        return match e.kind() {
+            TimedOut | WouldBlock => Failure::Timeout,
+            UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted => Failure::PeerClosed,
+            NetworkUnreachable | HostUnreachable | NetworkDown | ConnectionRefused
+            | NotConnected | Interrupted | WriteZero => Failure::Network,
+            InvalidData => Failure::Protocol,
+            _ => Failure::Other,
+        };
+    }
+    if let Some(e) = error.downcast_ref::<rustls::Error>() {
+        return match e {
+            rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+                Failure::Authentication
+            }
+            _ => Failure::Protocol,
+        };
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return Failure::Timeout;
+    }
+    match error.downcast_ref::<quinn::ConnectionError>() {
+        Some(quinn::ConnectionError::TimedOut) => Failure::Timeout,
+        Some(quinn::ConnectionError::Reset) => Failure::PeerClosed,
+        Some(_) => Failure::Protocol,
+        None => Failure::Other,
+    }
+}

@@ -1,12 +1,11 @@
 //! Windows packet bridge. Keep stdout exclusively for length-prefixed frames.
 use axp_core::ip::{self, Exchange};
+use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
-use rustls::{ClientConnection, Connection, ServerConnection, StreamOwned};
+use rustls::{Connection, StreamOwned};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
 
 #[path = "windows_dual.rs"]
 mod dual;
@@ -23,44 +22,17 @@ fn connect(
     dual: bool,
     dir: &Path,
     endpoint: SocketAddr,
-    client_config: Option<(
-        Arc<rustls::ClientConfig>,
-        rustls::pki_types::ServerName<'static>,
-    )>,
 ) -> Result<(Connection, TcpStream)> {
-    let protocol = if dual {
-        ip::duplex::DUAL_ALPN
-    } else {
-        ip::ALPN
-    };
-    let (mut conn, mut socket) = if server {
-        let mut cfg = tls::server(dir)?;
-        Arc::make_mut(&mut cfg).alpn_protocols = vec![protocol.to_vec()];
+    let mode = if dual { Mode::Dual } else { Mode::Legacy };
+    if server {
+        let config = mode.server(tls::server(dir)?);
         let listener = TcpListener::bind(endpoint)?;
         eprintln!("READY {}", listener.local_addr()?);
-        (
-            Connection::Server(ServerConnection::new(cfg)?),
-            listener.accept()?.0,
-        )
+        tcp::accept(config, listener.accept()?.0)
     } else {
-        let (mut cfg, name) = match client_config {
-            Some(c) => c,
-            None => tls::tunnel_client(dir, None, "axp.test")?,
-        };
-        Arc::make_mut(&mut cfg).alpn_protocols = vec![protocol.to_vec()];
-        (
-            Connection::Client(ClientConnection::new(cfg, name)?),
-            TcpStream::connect_timeout(&endpoint, Duration::from_secs(5))?,
-        )
-    };
-    tls::configure(&socket)?;
-    while conn.is_handshaking() {
-        conn.complete_io(&mut socket)?;
+        let (config, name) = tls::tunnel_client(dir, None, "axp.test")?;
+        tcp::dial(config, endpoint, name, mode)
     }
-    if conn.alpn_protocol() != Some(protocol) {
-        return Err("AXP-IP negotiation failed".into());
-    }
-    Ok((conn, socket))
 }
 
 fn bridge(stream: impl Read + Write, server: bool) -> Result<()> {
@@ -131,7 +103,7 @@ pub fn run() -> Result<()> {
                 |data| adapter.write(data),
             );
         }
-        let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint, None)?;
+        let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint)?;
         if address6.is_some() {
             return dual::pump(&adapter, conn, socket, server, || Ok(false));
         }
@@ -148,7 +120,7 @@ pub fn run() -> Result<()> {
         "pipe-client" => false,
         _ => return Err(HELP.into()),
     };
-    let (conn, socket) = connect(server, false, dir.as_ref(), endpoint.parse()?, None)?;
+    let (conn, socket) = connect(server, false, dir.as_ref(), endpoint.parse()?)?;
     match conn {
         Connection::Client(c) => bridge(StreamOwned::new(c, socket), false),
         Connection::Server(c) => bridge(StreamOwned::new(c, socket), true),

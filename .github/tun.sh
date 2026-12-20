@@ -92,10 +92,10 @@ address6=fd94::1/128
 routes6=fd94::2/128,fd96::/64
 kill_switch=on
 EOF
-for change in 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
+for change in '/^server_name=/a required_delivery=independent' 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
     sed "$change" "$work/dual" >"$work/bad6"
     if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
-    grep -E 'routes6|block_ipv6 conflicts' "$work/error6"
+    grep -E 'required_delivery|routes6|block_ipv6 conflicts' "$work/error6"
     if ip -n "$client" link show axp6; then exit 1; fi
 done
 for action in crash disconnect; do

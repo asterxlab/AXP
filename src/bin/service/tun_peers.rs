@@ -1,6 +1,7 @@
 use axp_core::ip;
+use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
-use rustls::{ServerConnection, StreamOwned};
+use rustls::StreamOwned;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
@@ -64,20 +65,11 @@ fn exchange(
     config: Arc<rustls::ServerConfig>,
     peers: Arc<Registry>,
 ) -> Result<()> {
-    tls::configure(&socket)?;
-    let mut tls = StreamOwned::new(ServerConnection::new(config)?, socket);
-    while tls.conn.is_handshaking() {
-        tls.conn.complete_io(&mut tls.sock)?;
-    }
-    let duplex = tls.conn.alpn_protocol().is_some_and(|v| {
-        v == ip::duplex::DUAL_ALPN
-            || v == ip::session::ALPN
-            || v == ip::duplex::ALPN
-            || v == ip::heartbeat::ALPN
-    });
-    if !duplex && tls.conn.alpn_protocol() != Some(ip::ALPN) {
-        return Err("AXP-IP protocol negotiation failed".into());
-    }
+    let (rustls::Connection::Server(conn), socket) = tcp::accept(config, socket)? else {
+        unreachable!()
+    };
+    let duplex = conn.alpn_protocol().is_some_and(tcp::is_duplex);
+    let tls = StreamOwned::new(conn, socket);
     let cert = tls
         .conn
         .peer_certificates()
@@ -256,13 +248,12 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
     let config = if peers.is_empty() {
         None
     } else {
-        let mut config = tls::server_for_peers(dir, peers.keys().cloned())?;
-        Arc::make_mut(&mut config).alpn_protocols = ip::protocols();
-        if !addresses6.is_empty() {
-            Arc::make_mut(&mut config)
-                .alpn_protocols
-                .insert(0, ip::duplex::DUAL_ALPN.to_vec());
-        }
+        let mode = if addresses6.is_empty() {
+            Mode::Ipv4
+        } else {
+            Mode::Mixed
+        };
+        let config = mode.server(tls::server_for_peers(dir, peers.keys().cloned())?);
         Some(config)
     };
     Ok(Generation {

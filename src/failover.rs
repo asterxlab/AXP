@@ -1,7 +1,6 @@
 //! Ordered and adaptive server selection for managed tunnel profiles.
 use crate::{Result, tls};
 use std::{
-    io,
     net::SocketAddr,
     path::Path,
     sync::Arc,
@@ -82,22 +81,7 @@ pub fn targets(
 }
 
 pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
-    use io::ErrorKind::*;
-    crate::quic::retryable(error)
-        || error.downcast_ref::<io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                ConnectionAborted
-                    | ConnectionRefused
-                    | Interrupted
-                    | NotConnected
-                    | BrokenPipe
-                    | TimedOut
-                    | WouldBlock
-                    | UnexpectedEof
-                    | WriteZero
-            )
-        })
+    crate::transport::classify(error).retryable()
 }
 
 pub fn next_delay(current: u32) -> u32 {
@@ -255,6 +239,7 @@ pub fn run_selected<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
     #[test]
     fn adaptive_ranking_prioritizes_reachability_then_path_quality() {
         assert!(Selection::parse(Some("random")).is_err());

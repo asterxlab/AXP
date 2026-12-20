@@ -34,8 +34,9 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use axp_core::ip;
+    use axp_lab::transport::tcp::{self, Mode};
     use axp_lab::{Result, tls};
-    use rustls::{ClientConnection, Connection, ServerConnection, StreamOwned};
+    use rustls::{Connection, StreamOwned};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -159,15 +160,20 @@ mod linux {
                 role == "serve-peers-quic",
             ),
             "server" | "server-dual" => {
-                let mut cfg = tls::server(dir.as_ref())?;
-                Arc::make_mut(&mut cfg).alpn_protocols = protocols(role == "server-dual");
+                let mode = if role == "server-dual" {
+                    Mode::Dual
+                } else {
+                    Mode::Ipv4
+                };
+                let cfg = mode.server(tls::server(dir.as_ref())?);
                 let mut tunnel = attach(interface, false)?;
                 let listener = TcpListener::bind(address)?;
                 println!("READY {}", listener.local_addr()?);
                 loop {
                     let (socket, _) = listener.accept()?;
-                    let conn = Connection::Server(ServerConnection::new(cfg.clone())?);
-                    if let Err(error) = session(&mut tunnel, conn, socket, role, None) {
+                    if let Err(error) = tcp::accept(cfg.clone(), socket)
+                        .and_then(|(conn, socket)| session(&mut tunnel, conn, socket, role))
+                    {
                         eprintln!("AXP-IP server session ended: {error}");
                     }
                 }
@@ -183,26 +189,22 @@ mod linux {
         }
     }
 
-    fn protocols(dual: bool) -> Vec<Vec<u8>> {
-        if dual {
-            vec![ip::duplex::DUAL_ALPN.to_vec()]
-        } else {
-            ip::protocols()
-        }
-    }
-
     pub(super) fn client_once(
         tunnel: &mut File,
-        mut cfg: Arc<rustls::ClientConfig>,
+        cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
         dual: bool,
         observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
-        Arc::make_mut(&mut cfg).alpn_protocols = protocols(dual);
-        let conn = Connection::Client(ClientConnection::new(cfg, server_name)?);
-        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
-        session(tunnel, conn, socket, "client", observation)
+        let mode = if dual { Mode::Dual } else { Mode::Ipv4 };
+        let (conn, socket) = tcp::dial_until(cfg, address, server_name, mode, || {
+            Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed))
+        })?;
+        if let Some(sample) = observation {
+            sample.connected();
+        }
+        session(tunnel, conn, socket, "client")
     }
 
     pub(super) fn client(
@@ -230,26 +232,8 @@ mod linux {
         }
     }
 
-    fn session(
-        tunnel: &mut File,
-        mut conn: Connection,
-        mut socket: TcpStream,
-        role: &str,
-        observation: Option<&axp_lab::failover::Observation>,
-    ) -> Result<()> {
-        tls::configure(&socket)?;
-        while conn.is_handshaking() {
-            conn.complete_io(&mut socket)?;
-        }
-        if let Some(sample) = observation {
-            sample.connected();
-        }
-        if conn.alpn_protocol().is_some_and(|v| {
-            v == ip::duplex::DUAL_ALPN
-                || v == ip::session::ALPN
-                || v == ip::duplex::ALPN
-                || v == ip::heartbeat::ALPN
-        }) {
+    fn session(tunnel: &mut File, conn: Connection, socket: TcpStream, role: &str) -> Result<()> {
+        if conn.alpn_protocol().is_some_and(tcp::is_duplex) {
             return super::duplex::run(
                 tunnel,
                 conn,

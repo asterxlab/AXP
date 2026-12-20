@@ -46,6 +46,21 @@ Run `axp tun serve-peers-quic server-identity 10.97.0.1:9381 peers.conf` for a U
 
 The server matches the authenticated leaf certificate against the current registry after the handshake. A peer can hold one session. Server-to-client traffic is restricted to the assigned client addresses. Inbound IPv4 and IPv6 packets must match the peer's assigned source and destination policy. IPv6 requires an explicit assignment. IPv4-only peers cannot inject IPv6 packets. Reload with SIGHUP or use `axp peer allow` and `axp peer revoke` to change access while other peers stay connected. The server accepts up to eight pending handshakes with an eight-second deadline.
 
+### Transport requirements
+
+Managed Linux and Windows clients accept `required_delivery=any` (default),
+`ordered` (TCP byte stream) or `independent` (QUIC independent streams).
+Automatic selection accepts only `any` since it may fall back to TCP.
+The check runs before adapter creation. Independent stream support does
+not force every packet onto a stream. QUIC can still use unreliable
+datagrams when the negotiated path allows it. Both transports cap AXP-IP
+packets at 1400 bytes.
+
+TCP connection setup and the TLS handshake each have a five-second budget.
+Managed clients check for cancellation between TLS socket operations with
+a 200 ms socket timeout. An outstanding TCP connect can still wait for its
+own timeout.
+
 ### Managed tunnel failover
 
 Linux and Windows profiles can list backup endpoints in priority order.
