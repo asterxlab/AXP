@@ -10,6 +10,9 @@ mod peers;
 #[cfg(target_os = "linux")]
 #[path = "service/tun_profile.rs"]
 mod profile;
+#[cfg(any(target_os = "linux", windows))]
+#[path = "service/shutdown_stats.rs"]
+mod shutdown_stats;
 
 #[cfg(target_os = "linux")]
 fn main() -> axp_lab::Result<()> {

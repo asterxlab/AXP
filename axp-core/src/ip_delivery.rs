@@ -36,6 +36,11 @@ impl Delivery {
         self.len != 0
     }
 
+    /// Release a blocked packet without retrying it. Returns its IP byte length.
+    pub fn discard_pending(&mut self) -> usize {
+        std::mem::take(&mut self.len)
+    }
+
     /// The callback must deliver a whole packet or consume none on WouldBlock.
     pub fn submit(
         &mut self,
@@ -102,6 +107,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(seen, [0, 42]);
+        assert!(!delivery.pending());
+    }
+
+    #[test]
+    fn discard_is_idempotent_and_releases_the_slot() {
+        let mut bytes = [0; 20];
+        bytes[0] = 0x45;
+        bytes[3] = 20;
+        let packet = Packet::parse(&bytes).unwrap();
+        let mut delivery = Delivery::default();
+        delivery
+            .submit(packet, |_| Err(io::ErrorKind::WouldBlock.into()))
+            .unwrap();
+        assert_eq!(delivery.discard_pending(), bytes.len());
+        assert_eq!(delivery.discard_pending(), 0);
+        delivery
+            .retry(|_| panic!("discarded packet was replayed"))
+            .unwrap();
+        delivery.submit(packet, |_| Ok(())).unwrap();
         assert!(!delivery.pending());
     }
 

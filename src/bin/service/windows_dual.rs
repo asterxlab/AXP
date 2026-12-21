@@ -48,6 +48,7 @@ pub(super) fn pump(
     let mut packet = [0; ip::MTU];
     let mut frame = [0; duplex::MAX_FRAME_LEN];
     let mut shutdown = session::Shutdown::default();
+    let mut stats = crate::shutdown_stats::ShutdownStats::default();
     eprintln!("AXP adapter ready (AXP-IP/0.5)");
     loop {
         let mut busy = false;
@@ -109,6 +110,7 @@ pub(super) fn pump(
                 }
                 Event::Traffic(f) => {
                     if shutdown.local() {
+                        stats.record_late(&f);
                         continue;
                     }
                     if let Some(h) = &mut hb

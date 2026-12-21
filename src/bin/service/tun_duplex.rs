@@ -80,6 +80,7 @@ pub fn run(
         }
     };
     let mut shutdown = session::Shutdown::default();
+    let mut stats = crate::shutdown_stats::ShutdownStats::default();
     let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
         Some(Heartbeat::new(
             Instant::now(),
@@ -101,11 +102,7 @@ pub fn run(
             && let Some(close) = shutdown.request(Instant::now())
         {
             // A blocked device must not prevent reading the peer's CLOSED frame.
-            if delivery.pending() || !deferred_v6.is_empty() {
-                eprintln!("AXP-IP shutdown discarded one pending device packet");
-                delivery = ip::Delivery::default();
-                deferred_v6.clear();
-            }
+            stats.discard_pending(&mut delivery, &mut deferred_v6);
             tls.writer().write_all(&close)?;
         }
         while !delivery.pending() && deferred_v6.is_empty() {
@@ -142,6 +139,7 @@ pub fn run(
                 Ok(Event::Error(code)) => return Err(format!("AXP-IP peer error {code}").into()),
                 Ok(Event::Traffic(frame)) => {
                     if shutdown.local() {
+                        stats.record_late(&frame);
                         continue;
                     }
                     if v4
@@ -329,5 +327,81 @@ fn write_v6(tun: &mut File, bytes: &[u8]) -> io::Result<bool> {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axp_lab::{
+        tls,
+        transport::tcp::{self, Mode},
+    };
+    use std::{
+        net::TcpListener,
+        os::{fd::OwnedFd, unix::net::UnixDatagram},
+    };
+
+    #[test]
+    fn blocked_device_does_not_prevent_close_acknowledgement() -> Result<()> {
+        // Fill a packet-preserving descriptor until neither write nor POLLOUT
+        // can progress. Keep its receiver alive without draining the queue.
+        let (device, _receiver) = UnixDatagram::pair()?;
+        device.set_nonblocking(true)?;
+        let mut bytes = [0; 20];
+        bytes[0] = 0x45;
+        bytes[3] = 20;
+        loop {
+            match device.send(&bytes) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut tun = File::from(OwnedFd::from(device));
+        let (cc, sc) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let peer = std::thread::spawn(move || -> Result<TcpStream> {
+            let (mut conn, mut socket) = tcp::accept(Mode::Ipv4.server(sc), listener.accept()?.0)?;
+            tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+            let Connection::Server(mut server) = conn else {
+                unreachable!()
+            };
+            let mut stream = rustls::Stream::new(&mut server, &mut socket);
+            let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
+            let data = ip::duplex::encode_into(Packet::parse(&bytes)?, &mut frame);
+            stream.write_all(data)?;
+            stream.flush()?;
+            let mut close = [0; 3];
+            stream.read_exact(&mut close)?;
+            assert_eq!(close, session::CLOSE);
+            // A late packet must not be submitted to the blocked device.
+            stream.write_all(data)?;
+            stream.write_all(&session::CLOSED)?;
+            stream.flush()?;
+            Ok(socket)
+        });
+        let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4)?;
+        let mut attempts = 0;
+        let result = run(
+            &mut tun,
+            conn,
+            socket,
+            |file, packet| {
+                attempts += 1;
+                let err = crate::linux::deliver(file, packet.bytes()).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+                STOP.store(true, Ordering::Relaxed);
+                Err(err)
+            },
+            |_| true,
+            None,
+        );
+        STOP.store(false, Ordering::Relaxed);
+        let _peer_socket = peer.join().unwrap()?;
+        result?;
+        assert_eq!(attempts, 1);
+        Ok(())
     }
 }
