@@ -263,3 +263,35 @@ fn stalled_tls_writer_applies_backpressure_on_both_roles() -> Result<()> {
     peer.join().unwrap()?;
     Ok(())
 }
+
+#[test]
+fn ordered_profile_accepts_each_ipv4_alpn_and_rejects_unknown_versions() -> Result<()> {
+    let mode = Transport::profile(Some("tcp"), Some("ordered"))?;
+    assert_eq!(mode, Transport::Tcp);
+    for version in [
+        "axp-ip/0.1",
+        "axp-ip/0.2",
+        "axp-ip/0.3",
+        "axp-ip/0.4",
+        "axp-ip/0.5",
+        "axp-ip/9.9",
+    ] {
+        let (cc, mut sc) = tls::configs(false, false)?;
+        std::sync::Arc::make_mut(&mut sc).alpn_protocols = vec![version.as_bytes().to_vec()];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let peer = thread::spawn(move || tcp::accept(sc, listener.accept().unwrap().0));
+        let result = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4);
+        let remote = peer.join().unwrap();
+        if matches!(version, "axp-ip/0.5" | "axp-ip/9.9") {
+            // The client may see EOF before receiving the server's TLS alert.
+            assert!(result.is_err());
+            assert_eq!(classify(remote.err().unwrap().as_ref()), Failure::Protocol);
+        } else {
+            for (conn, _) in [result?, remote?] {
+                assert_eq!(conn.alpn_protocol(), Some(version.as_bytes()));
+            }
+        }
+    }
+    Ok(())
+}

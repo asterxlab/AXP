@@ -213,10 +213,9 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         return Err("block_ipv6 and guard_dns require kill_switch=on".into());
     }
     use axp_lab::quic::Transport;
-    let transport = Transport::profile(
-        fields.remove("transport"),
-        fields.remove("required_delivery"),
-    )?;
+    let requirement = fields.remove("required_delivery");
+    let independent = requirement == Some("independent");
+    let transport = Transport::profile(fields.remove("transport"), requirement)?;
     let selection = failover::Selection::parse(fields.remove("server_selection"))?;
     let backups = fields.remove("backup_servers");
     let reconnect = match fields.remove("reconnect") {
@@ -389,12 +388,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     }
                     Ok(())
                 };
-                managed.drive(
+                managed.drive_profile(
                     read,
                     write,
                     stop,
                     (transport == Transport::Auto).then_some(tcp),
                     observation,
+                    independent,
                 )
             },
         );

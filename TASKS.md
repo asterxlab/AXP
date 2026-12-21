@@ -1,6 +1,6 @@
 # AXP · Kế hoạch phát triển giao thức
 
-Mốc rà soát 21/12/2026 · AXP Lab 0.21.0 · Core 0.6.1 · Linux x64, Linux ARM64 và Windows x64.
+Mốc rà soát 22/12/2026 · AXP Lab 0.21.0 · Core 0.6.1 · Linux x64, Linux ARM64 và Windows x64.
 
 Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ công việc chưa nghiệm thu đủ, kể cả phần đã có mã. Chỉ đánh dấu hoàn thành sau khi có mã, kiểm thử và kết quả tái lập được. Các mục nghiên cứu cần ghi quyết định tiếp tục hoặc dừng trước khi bổ sung thư viện.
 
@@ -52,7 +52,7 @@ P0 là nền tảng cần kiểm chứng trước khi mở rộng. P1 hoàn thi�
 
 Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test transport --test quic --lib --bin axp-tun` đạt 26 ca, 2 ca bỏ qua theo cấu hình. [Bảy ca transport](tests/transport.rs) kiểm tra cấu hình, phân loại lỗi, bắt tay TLS, hủy, hết hạn và xử lý gói qua bộ nhớ. Kiểm tra chéo Linux musl bằng `cargo check --locked --target x86_64-unknown-linux-musl --bin axp-tun`.
 
-- AXP-18 còn cần đối chiếu khả năng đã thương lượng thực tế với yêu cầu profile trên các phiên bản cũ.
+- AXP-18 · 22/12/2026 · Windows x64, AXP Lab 0.21.0, Core 0.6.1. `cargo test --offline --locked --test transport --test quic` đạt 19 ca, 2 ca bỏ qua theo cấu hình. TCP IPv4 với yêu cầu ordered bắt tay riêng từng ALPN 0.1–0.4, từ chối 0.5 chỉ dành cho dual và phiên bản lạ. QUIC 0.1 với independent yêu cầu mở được hai luồng một chiều ngay sau bắt tay, trước khi đọc adapter. Thử máy chủ cấp 0, 1 và 2 luồng, kiểm tra ba gói khi không có datagram. Profile any giữ hành vi cũ. Còn cần chạy đối chiếu bằng binary AXP-IP cũ ở cả hai vai trò trong AXP-21. Bản v0.20.0 chưa có axp-tun.
 - AXP-19, 22 · 21/12/2026 · [Kiểm thử QUIC](tests/quic.rs) chặn datagram và không cấp luồng gửi trên loopback. Kiểm tra giới hạn 32 gói, hủy tác vụ và đóng từ peer. [AXP-IP 0.4/0.5](axp-core/src/ip_session.rs) dùng chung thời hạn đóng hai giây. Linux bỏ và báo một gói chờ nếu thiết bị đang nghẽn khi dừng. Windows trả lời một lần khi hai đầu cùng đóng. Chạy `cargo test --locked --test quic saturated_sender` và `cargo test --locked -p axp-core repeated_and_crossed_close`. Còn cần kiểm thử TUN bị nghẽn trên thiết bị thật, thống kê dữ liệu tồn và kiểm tra hủy khi mở socket TCP.
 - AXP-20 còn cần chạy cùng kịch bản lỗi trên cả hai đường truyền thật. Datagram nguyên tử không có trường hợp đọc ngắn như luồng byte.
 - AXP-21 còn cần đối chiếu tunnel hai chiều với bản cũ cho từng ALPN. Phần xử lý gói sau bắt tay vẫn dùng kiểu socket cụ thể.

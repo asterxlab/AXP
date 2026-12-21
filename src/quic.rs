@@ -66,7 +66,10 @@ pub async fn send(conn: &Connection, payload: Payload<'_>) -> Result<Delivery> {
 }
 
 async fn send_stream(conn: &Connection, bytes: &[u8]) -> Result<Delivery> {
-    let mut stream = conn.open_uni().await?;
+    write_stream(conn.open_uni().await?, bytes).await
+}
+
+async fn write_stream(mut stream: quinn::SendStream, bytes: &[u8]) -> Result<Delivery> {
     stream.write_all(bytes).await?;
     stream.finish()?;
     Ok(Delivery::UniStream)
@@ -82,8 +85,43 @@ async fn collect(mut stream: quinn::RecvStream) -> Result<StreamPacket> {
 
 pub async fn pump(
     conn: Connection,
+    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<()> {
+    pump_reserved(conn, read, write, Vec::new()).await
+}
+
+// Keep both streams for real packets. Dropping probe streams would send
+// empty frames to the peer and consume its initial stream credit.
+fn reserve_independent(conn: &Connection) -> Result<Vec<quinn::SendStream>> {
+    use std::task::{Context, Poll, Waker};
+    let mut streams = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let mut opening = std::pin::pin!(conn.open_uni());
+        match opening
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(stream) => streams.push(stream?),
+            Poll::Pending => {
+                conn.close(0u32.into(), b"insufficient stream credit");
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "required_delivery=independent needs two initial QUIC unidirectional streams",
+                )
+                .into());
+            }
+        }
+    }
+    streams.reverse();
+    Ok(streams)
+}
+
+async fn pump_reserved(
+    conn: Connection,
     mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
+    mut reserved: Vec<quinn::SendStream>,
 ) -> Result<()> {
     let mut inbound: JoinSet<Result<StreamPacket>> = JoinSet::new();
     let mut outbound: JoinSet<Result<Delivery>> = JoinSet::new();
@@ -119,7 +157,13 @@ pub async fn pump(
                     if try_datagram(&conn,packet)? {continue;}
                     let owned=bytes.to_vec();
                     let connection=conn.clone();
-                    outbound.spawn(async move {timeout(Duration::from_secs(5),send_stream(&connection,&owned)).await?});
+                    let stream=reserved.pop();
+                    outbound.spawn(async move {timeout(Duration::from_secs(5),async {
+                        match stream {
+                            Some(stream)=>write_stream(stream,&owned).await,
+                            None=>send_stream(&connection,&owned).await,
+                        }
+                    }).await?});
                 }
             }
         }
@@ -172,29 +216,50 @@ impl Managed {
 
     pub fn drive(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+    ) -> Result<()> {
+        self.drive_profile(read, write, stop, tcp, observation, false)
+    }
+
+    pub fn drive_profile(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         mut tcp: Option<impl FnMut() -> Result<()>>,
         observation: Option<&crate::failover::Observation>,
+        independent: bool,
     ) -> Result<()> {
+        if independent && tcp.is_some() {
+            return Err("independent delivery cannot fall back to TCP".into());
+        }
         let mut delay = 1u64;
         while !stop()? {
             let start = std::time::Instant::now();
             let mut using_tcp = false;
-            let result =
-                match self.attempt(&mut read, &mut write, &stop, tcp.is_some(), observation) {
-                    Ok(Outcome::Stopped) => break,
-                    Ok(Outcome::TryTcp) => {
-                        if stop()? {
-                            break;
-                        }
-                        using_tcp = true;
-                        eprintln!("AXP auto: QUIC handshake timed out, trying TCP with mutual TLS");
-                        tcp.as_mut().ok_or("no TCP session handler")?()
+            let result = match self.attempt(
+                &mut read,
+                &mut write,
+                &stop,
+                tcp.is_some(),
+                observation,
+                independent,
+            ) {
+                Ok(Outcome::Stopped) => break,
+                Ok(Outcome::TryTcp) => {
+                    if stop()? {
+                        break;
                     }
-                    Err(e) => Err(e),
-                };
+                    using_tcp = true;
+                    eprintln!("AXP auto: QUIC handshake timed out, trying TCP with mutual TLS");
+                    tcp.as_mut().ok_or("no TCP session handler")?()
+                }
+                Err(e) => Err(e),
+            };
             let Err(error) = result else { break };
             if stop()? {
                 break;
@@ -226,6 +291,7 @@ impl Managed {
         stop: impl Fn() -> Result<bool>,
         automatic: bool,
         observation: Option<&crate::failover::Observation>,
+        independent: bool,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -260,13 +326,19 @@ impl Managed {
                         Err(_) if automatic => return Ok(Outcome::TryTcp),
                         result => result??,
                     };
+                    let reserved = if independent {
+                        reserve_independent(&conn)?
+                    } else {
+                        Vec::new()
+                    };
                     if let Some(sample) = observation {
                         sample.connected();
                         let report = || {
                             let path = conn.stats().path;
                             sample.path(conn.rtt(), path.lost_packets, path.sent_packets);
                         };
-                        let transfer = pump(conn.clone(), &mut receive, &mut deliver);
+                        let transfer =
+                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved);
                         tokio::pin!(transfer);
                         loop {
                             tokio::select! {
@@ -275,7 +347,7 @@ impl Managed {
                             }
                         }
                     } else {
-                        pump(conn, &mut receive, &mut deliver).await?;
+                        pump_reserved(conn, &mut receive, &mut deliver, reserved).await?;
                     }
                     Ok(Outcome::Stopped)
                 };

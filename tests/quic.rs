@@ -467,3 +467,68 @@ async fn unfinished_streams_exhaust_credit_then_resume_without_partial_delivery(
     })
     .await?
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn independent_profile_checks_initial_peer_credit_before_reading() -> Result<()> {
+    use axp_lab::transport::{Failure, classify};
+    use std::sync::Arc;
+    for credit in [0u32, 1, 2] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let mut config = quic::server_config(sc)?;
+        let mut limits = quinn::TransportConfig::default();
+        limits
+            .max_concurrent_uni_streams(credit.into())
+            .datagram_receive_buffer_size(None);
+        config.transport_config(Arc::new(limits));
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
+        let managed = quic::Managed {
+            endpoint: server.local_addr()?,
+            tls: cc,
+            name: "axp.test".into(),
+            dual: false,
+            reconnect: false,
+        };
+        let task = tokio::task::spawn_blocking(move || {
+            let mut sent = 0;
+            managed.drive_profile(
+                |buf| {
+                    assert_eq!(credit, 2, "adapter read before delivery validation");
+                    if sent == 3 {
+                        return Ok(0);
+                    }
+                    sent += 1;
+                    buf[..64].copy_from_slice(&packet(64, false));
+                    Ok(64)
+                },
+                |_| panic!("unexpected incoming packet"),
+                || Ok(false),
+                None::<fn() -> Result<()>>,
+                None,
+                true,
+            )
+        });
+        let peer = timeout(Duration::from_secs(5), async {
+            server.accept().await.unwrap().await
+        })
+        .await?;
+        if credit == 2 {
+            let peer = peer?;
+            timeout(Duration::from_secs(5), async {
+                for _ in 0..3 {
+                    let mut stream = peer.accept_uni().await?;
+                    assert_eq!(stream.read_to_end(ip::MTU).await?, packet(64, false));
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })
+            .await??;
+            peer.close(0u32.into(), b"done");
+        }
+        let result = timeout(Duration::from_secs(5), task).await??;
+        if credit < 2 {
+            let err = result.unwrap_err();
+            assert_eq!(classify(err.as_ref()), Failure::Protocol);
+            assert!(err.to_string().contains("required_delivery=independent"));
+        }
+    }
+    Ok(())
+}

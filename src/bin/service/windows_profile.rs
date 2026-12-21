@@ -77,6 +77,7 @@ struct Profile {
     address: String,
     protect: bool,
     reconnect: bool,
+    independent: bool,
     transport: axp_lab::quic::Transport,
     address6: Option<std::net::Ipv6Addr>,
 }
@@ -118,10 +119,9 @@ impl Profile {
             .remove("address6")
             .map(|s| super::dual::address(s, endpoint))
             .transpose()?;
-        let transport = axp_lab::quic::Transport::profile(
-            fields.remove("transport"),
-            fields.remove("required_delivery"),
-        )?;
+        let requirement = fields.remove("required_delivery");
+        let independent = requirement == Some("independent");
+        let transport = axp_lab::quic::Transport::profile(fields.remove("transport"), requirement)?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let server_ca = fields.remove("server_ca").map(str::to_owned);
         let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
@@ -151,6 +151,7 @@ impl Profile {
             address,
             protect,
             reconnect,
+            independent,
             transport,
             address6,
         })
@@ -258,12 +259,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 };
                 let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
                 let write = |packet: &[u8]| adapter.write(packet);
-                managed.drive(
+                managed.drive_profile(
                     read,
                     write,
                     || stop.wait(0),
                     (profile.transport == Transport::Auto).then_some(session),
                     observation,
+                    profile.independent,
                 )?;
             } else {
                 session()?;

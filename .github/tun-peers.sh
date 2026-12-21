@@ -467,6 +467,7 @@ server_ca=ca.cert
 reconnect=off
 EOF
     if [[ "$mode" == serve-peers ]]; then
+        echo required_delivery=ordered >>"$work/pki-profile"
         sed 's/identity=alice/identity=guest/' "$work/pki-profile" >"$work/guest-profile"
         if timeout 8 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/guest-profile"; then exit 1; fi
         grep 'unregistered peer certificate' "$work/pki.log"
