@@ -263,6 +263,23 @@ fn validity(
     }
 }
 
+pub fn validate_server_leaf(bytes: &[u8], name: &str) -> Result<()> {
+    use rustls::pki_types::{DnsName, ServerName};
+    let name = ServerName::DnsName(DnsName::try_from(name)?);
+    let leaf = CertificateDer::from(bytes);
+    let parsed = rustls::server::ParsedCertificate::try_from(&leaf)?;
+    rustls::client::verify_server_name(&parsed, &name)?;
+    let roots = trust(leaf.clone().into_owned())?;
+    rustls::client::verify_server_cert_signed_by_trust_anchor(
+        &parsed,
+        &roots,
+        &[],
+        UnixTime::now(),
+        provider().signature_verification_algorithms.all,
+    )?;
+    Ok(())
+}
+
 /// Preflight an explicitly pinned client leaf with the same TLS client
 /// authentication policy used by the multi-peer server.
 pub fn validate_client_leaf(bytes: &[u8]) -> Result<()> {
@@ -277,11 +294,21 @@ pub fn server_for_peers(
     dir: &Path,
     certs: impl Iterator<Item = Vec<u8>>,
 ) -> Result<Arc<ServerConfig>> {
+    Ok(peer_server_identity(dir, certs)?.0)
+}
+
+/// Return the exact public leaf installed in the TLS configuration.
+pub fn peer_server_identity(
+    dir: &Path,
+    certs: impl Iterator<Item = Vec<u8>>,
+) -> Result<(Arc<ServerConfig>, Vec<u8>)> {
     let mut roots = RootCertStore::empty();
     for cert in certs {
         roots.add(cert.into())?;
     }
-    server_with_roots(load(dir, "server")?, roots)
+    let identity = load(dir, "server")?;
+    let leaf = identity.0.as_ref().to_vec();
+    Ok((server_with_roots(identity, roots)?, leaf))
 }
 
 fn server_with_roots(
@@ -340,6 +367,23 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn server_rotation_checks_key_name_usage_and_dates() -> Result<()> {
+        let (leaf, _) = identity()?;
+        validate_server_leaf(&leaf, "axp.test")?;
+        assert!(validate_server_leaf(&leaf, "unrelated.invalid").is_err());
+        let (other, key) = identity()?;
+        assert!(server_config((leaf, key), other).is_err());
+        let key = rcgen::KeyPair::generate()?;
+        let mut params = rcgen::CertificateParams::new(vec!["axp.test".into()])?;
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+        assert!(validate_server_leaf(params.self_signed(&key)?.der(), "axp.test").is_err());
+        params.extended_key_usages.clear();
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        assert!(validate_server_leaf(params.self_signed(&key)?.der(), "axp.test").is_err());
         Ok(())
     }
 

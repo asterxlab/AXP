@@ -308,6 +308,38 @@ by IP, including offline peers. It reads the in-memory registry even when
 a staged file has changed. Successful reports exit 0 regardless of individual
 statuses. Inspect each status for warnings. Both commands run on demand.
 
+### Rotate a running Linux server certificate
+
+Use `axp peer rotate-server MANIFEST SLOT DNS_NAME SHA256` on a Linux
+multi-peer TCP or QUIC server with at least one registered client. Stage the
+new server.cert and server.key in a private subdirectory of the identity
+directory used to launch the server. For a lab server launched with
+`serve-peers server ... peers.conf`, the following example creates a fresh
+identity for axp.test. Verify the displayed fingerprints and distribute only
+the new public certificate over an authenticated channel before switching.
+
+```sh
+axp server init-peer server/next
+sha256sum server/server.cert server/next/server.cert
+axp peer rotate-server peers.conf next axp.test "$NEW_SHA256"
+```
+
+Set NEW_SHA256 to the verified fingerprint of server/next/server.cert.
+The server checks the DNS name, validity period, server usage, fingerprint,
+key pair and peer registry before updating the manifest. The
+`server-identity` line selects the directory on subsequent loads. Keep both
+directories protected. Older versions cannot parse this directive.
+
+Established sessions remain open. New handshakes use the selected identity.
+Clients pinned to the previous certificate will fail to reconnect until
+reprovisioned. Update the client identity directory or export and import a
+new bundle for profiles with an embedded certificate. Imported profiles use
+axp.test by default. Set server_name explicitly for other DNS names.
+To restore the original directory, use
+`axp peer rotate-server peers.conf . axp.test "$OLD_SHA256"` with its verified
+fingerprint and restore the corresponding client pins. Rotation does not
+revoke existing sessions after a key compromise.
+
 ### Rotate a Linux peer certificate
 
 For TCP and QUIC multi-peer servers, generate a fresh client identity on the

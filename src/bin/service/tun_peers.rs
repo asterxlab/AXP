@@ -30,6 +30,8 @@ use ip::Destinations;
 struct Generation {
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
+    server_cert: Option<Vec<u8>>,
+    quic_config: Option<quinn::ServerConfig>,
     peers: Arc<Registry>,
     config: Option<Arc<rustls::ServerConfig>>,
 }
@@ -156,12 +158,25 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
     let mut addresses = HashSet::new();
     let mut policies = HashMap::new();
     let mut interfaces = HashSet::new();
+    let mut identity = None;
     for line in text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let parts: Vec<_> = line.split_whitespace().collect();
+        if let ["server-identity", slot, name, pin] = parts.as_slice() {
+            if identity.is_some()
+                || *slot == ".."
+                || slot.contains('/')
+                || pin.len() != 64
+                || !pin.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err("invalid or duplicate server-identity".into());
+            }
+            identity = Some((*slot, *name, *pin));
+            continue;
+        }
         let [ip, interface, cert, extra @ ..] = parts.as_slice() else {
             return Err("expected: client-ip server-tun certificate-path".into());
         };
@@ -245,18 +260,32 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         };
         peers.insert(cert, peer);
     }
-    let config = if peers.is_empty() {
-        None
+    let (config, server_cert) = if peers.is_empty() {
+        (None, None)
     } else {
         let mode = if addresses6.is_empty() {
             Mode::Ipv4
         } else {
             Mode::Mixed
         };
-        let config = mode.server(tls::server_for_peers(dir, peers.keys().cloned())?);
-        Some(config)
+        let selected = identity.map_or_else(|| dir.to_owned(), |(slot, _, _)| dir.join(slot));
+        let (config, leaf) = tls::peer_server_identity(&selected, peers.keys().cloned())?;
+        if let Some((_, name, pin)) = identity {
+            if !crate::enrollment::digest(&leaf)?.eq_ignore_ascii_case(pin) {
+                return Err("server certificate SHA-256 mismatch".into());
+            }
+            tls::validate_server_leaf(&leaf, name)?;
+        }
+        (Some(mode.server(config)), Some(leaf))
     };
+    // Prepare both transports before updating persistent or active state.
+    let quic_config = config
+        .clone()
+        .map(axp_lab::quic::server_config)
+        .transpose()?;
     Ok(Generation {
+        server_cert,
+        quic_config,
         policies,
         text,
         peers: Arc::new(peers),
@@ -289,8 +318,9 @@ fn update(
     dir: &Path,
     manifest: &Path,
     current: &mut Generation,
+    publish: impl Fn(&Generation),
 ) -> Result<()> {
-    admin::poll(control, dir, manifest, current)?;
+    admin::poll(control, dir, manifest, current, &publish)?;
     if RELOAD.swap(false, Ordering::Relaxed) {
         match std::fs::read_to_string(manifest)
             .map_err(Into::into)
@@ -298,6 +328,7 @@ fn update(
         {
             Ok(next) => {
                 apply(current, next);
+                publish(current);
                 eprintln!("AXP-IP reloaded {} peers", current.peers.len());
             }
             Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
@@ -328,7 +359,7 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
     println!("READY {}", listener.local_addr()?);
     let mut sessions = Vec::<std::thread::JoinHandle<()>>::new();
     loop {
-        update(&control, dir, manifest, &mut current)?;
+        update(&control, dir, manifest, &mut current, |_| {})?;
         let socket = match listener.accept() {
             Ok((socket, _)) => socket,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

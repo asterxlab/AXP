@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate-server MANIFEST SLOT DNS_NAME SHA256\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -223,6 +223,34 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
     if disk != current.text {
         return Err("manifest has unapplied edits; reload or restore it first".into());
     }
+    if let ["rotate-server", slot, name, pin] = fields.as_slice() {
+        if current.peers.is_empty() {
+            return Err("register a peer before rotating the server".into());
+        }
+        let mut text = format!("server-identity {slot} {name} {pin}\n");
+        for line in disk
+            .lines()
+            .filter(|l| l.split_whitespace().next() != Some("server-identity"))
+        {
+            text.push_str(line);
+            text.push('\n');
+        }
+        let next = load(dir, path, &current.peers, text)?;
+        if next.server_cert == current.server_cert {
+            return Err("server certificate already active".into());
+        }
+        if current.peers.iter().any(|(cert, peer)| {
+            !next
+                .peers
+                .get(cert)
+                .is_some_and(|p| std::sync::Arc::ptr_eq(p, peer))
+        }) {
+            return Err("peer certificate changed; reload or restore it first".into());
+        }
+        persist(path, &next.text)?;
+        apply(current, next);
+        return Ok("server certificate rotated\n".into());
+    }
     if let ["rotate", ip, cert, expected] = fields.as_slice() {
         return rotate(dir, path, current, ip.parse()?, cert, expected);
     }
@@ -242,7 +270,10 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             _ => return Err("export uses the stored destinations; unrestricted legacy peers need explicit routes".into()),
         };
         enrollment::validate(ip, endpoint, routes)?;
-        let server = fs::read(dir.join("server.cert"))?;
+        let server = current
+            .server_cert
+            .as_deref()
+            .ok_or("no active server certificate")?;
         let (version, extra) = match &peer.ipv6 {
             Some(v) => (2, format!("{}/128\n{}\n", v.address, v.destinations())),
             None => (1, String::new()),
@@ -250,7 +281,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         return Ok(format!(
             "AXP-ENROLL-{version}\n{ip}\n{endpoint}\n{routes}\n{extra}{}\n{}\n",
             enrollment::digest(cert)?,
-            enrollment::hex(&server)
+            enrollment::hex(server)
         ));
     }
     let text = match fields.as_slice() {
@@ -333,6 +364,7 @@ pub(super) fn poll(
     dir: &Path,
     path: &Path,
     current: &mut Generation,
+    publish: impl Fn(&Generation),
 ) -> Result<()> {
     let mut stream = match listener.accept() {
         Ok((stream, _)) => stream,
@@ -356,7 +388,12 @@ pub(super) fn poll(
         if message.len() > 4096 {
             return Err("request too long".into());
         }
-        handle(&message, dir, path, current)
+        let previous = std::sync::Arc::downgrade(&current.peers);
+        let reply = handle(&message, dir, path, current)?;
+        if !previous.ptr_eq(&std::sync::Arc::downgrade(&current.peers)) {
+            publish(current);
+        }
+        Ok(reply)
     })();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = match response {

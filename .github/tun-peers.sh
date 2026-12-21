@@ -112,12 +112,16 @@ quic_admin allow 10.99.1.1 10.99.1.2/32
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
 # Rotate only peer 3 using its new public identity. Keep the original client for TCP.
 "$bin/axp-client" init-peer "$work/replacement"
-cp "$work/server/server.cert" "$work/replacement/"
+"$bin/axp-server" init-peer "$work/server/next"
+new_pin=$(sha256sum "$work/server/next/server.cert" | cut -d' ' -f1)
+original_pin=$(sha256sum "$work/server/server.cert" | cut -d' ' -f1)
+cp "$work/server/next/server.cert" "$work/replacement/"
 cp "$work/replacement/client.cert" "$work/next.cert"
 pin=$(sha256sum "$work/next.cert" | cut -d' ' -f1)
 test "$(quic_admin expiry 1000000 | grep -c 'status=expiring remaining_seconds=')" = 3
 quic_admin rotate 10.99.3.1 next.cert "$pin"
 quic_admin list | grep '10.99.3.1 tun3 offline'
+quic_admin rotate-server next axp.test "$new_pin"
 ip netns exec "${spaces[2]}" ping -c 1 -W 2 10.99.2.2
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 ip netns exec "${spaces[3]}" "$bin/axp-tun" quic-client "$work/replacement" 10.97.0.1:9381 axp0 &
@@ -125,7 +129,9 @@ quic_clients+=($!)
 pids+=($!)
 ip netns exec "${spaces[3]}" ping -c 2 -w 5 10.99.3.2
 quic_admin list | grep '10.99.3.1 tun3 online'
-echo 'QUIC live certificate rotation passed'
+quic_admin rotate-server . axp.test "$original_pin"
+ip netns exec "${spaces[3]}" ping -c 1 -W 2 10.99.3.2
+echo 'QUIC live client and server certificate rotation passed'
 quic_admin revoke 10.99.3.1
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 test "$(quic_admin list | grep -c ' online ')" = 2
@@ -242,16 +248,41 @@ if ip netns exec "${spaces[3]}" ping -c 2 -w 3 10.99.3.2; then exit 1; fi
 admin list | grep '10.99.3.1 tun3 offline'
 kill "$third"
 wait "$third" || true
+cp "$work/peers" "$work/pre-server-rotation"
+mkdir "$work/server/mismatch"
+cp "$work/server/next/server.cert" "$work/server/mismatch/"
+cp "$work/server/server.key" "$work/server/mismatch/"
+if admin rotate-server mismatch axp.test "$new_pin"; then exit 1; fi
+if admin rotate-server next wrong.invalid "$new_pin"; then exit 1; fi
+if admin rotate-server next axp.test "$original_pin"; then exit 1; fi
+cmp "$work/pre-server-rotation" "$work/peers"
+admin rotate-server next axp.test "$new_pin"
+grep -Fx "server-identity next axp.test $new_pin" "$work/peers"
+# Client 2 trusts only the old server, so its existing session must survive.
+ping_peer 2
+receipt=$(admin export 10.99.3.1 10.97.0.1:9380 10.99.3.2/32 "$work/rotated-enroll")
+grep -Fx "Server certificate SHA-256: $new_pin" <<<"$receipt"
 ip netns exec "${spaces[3]}" "$bin/axp" tun client "$work/replacement" 10.97.0.1:9380 axp0 &
-pids+=($!)
+rotated_client=$!
+pids+=("$rotated_client")
 ping_peer 3
 ping_peer 2
 kill "$server_pid"
 wait "$server_pid" || true
 start_server
+ping_peer 3
+if ip netns exec "${spaces[2]}" ping -c 1 -W 1 10.99.2.2; then exit 1; fi
+admin rotate-server . axp.test "$original_pin"
 ping_peer 2
 ping_peer 3
-echo "TCP live certificate rotation and restart passed"
+# Reprovision the replacement client for later restarts with the restored server.
+kill "$rotated_client"
+wait "$rotated_client" || true
+cp "$work/server/server.cert" "$work/replacement/"
+ip netns exec "${spaces[3]}" "$bin/axp" tun client "$work/replacement" 10.97.0.1:9380 axp0 &
+pids+=($!)
+ping_peer 3
+echo "TCP live client and server certificate rotation, restart and rollback passed"
 if ping_peer 1; then exit 1; fi
 
 admin list | grep '10.99.2.1 tun2 online'

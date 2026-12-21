@@ -96,10 +96,6 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
     .await
 }
 
-fn config(current: &Generation) -> Result<Option<quinn::ServerConfig>> {
-    current.config.clone().map(quic::server_config).transpose()
-}
-
 pub(super) fn serve(
     dir: &Path,
     address: SocketAddr,
@@ -113,7 +109,7 @@ pub(super) fn serve(
         .block_on(async {
             let endpoint = quinn::Endpoint::new(
                 quinn::EndpointConfig::default(),
-                config(&current)?,
+                current.quic_config.clone(),
                 UdpSocket::bind(address)?,
                 Arc::new(quinn::TokioRuntime),
             )?;
@@ -128,13 +124,10 @@ pub(super) fn serve(
             let listener=endpoint.clone();
             let mut admin=tokio::task::spawn_blocking(move || -> Result<()> {
                 while !tx.is_closed() {
-                    let previous=Arc::downgrade(&current.peers);
-                    update(&control,&dir,&manifest,&mut current)?;
-                    if !previous.ptr_eq(&Arc::downgrade(&current.peers)){
-                        let next=config(&current)?;
-                        tx.send_replace(current.peers.clone());
-                        listener.set_server_config(next);
-                    }
+                    update(&control,&dir,&manifest,&mut current,|next|{
+                        tx.send_replace(next.peers.clone());
+                        listener.set_server_config(next.quic_config.clone());
+                    })?;
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Ok(())
