@@ -4,7 +4,14 @@ use std::{error::Error, io};
 #[path = "transport_tcp.rs"]
 pub mod tcp;
 
+/// Per-session limits. Flow-control windows do not bound total process memory.
+pub const TCP_TLS_BUFFER: usize = 16 * 1024;
 pub const QUIC_STREAMS: u32 = 32;
+pub const QUIC_STREAM_WINDOW: u32 = 2048;
+pub const QUIC_WINDOW: u32 = QUIC_STREAM_WINDOW * QUIC_STREAMS;
+pub const QUIC_DATAGRAM_QUEUE: usize = 64 * 1024;
+const _: () = assert!(QUIC_STREAM_WINDOW as usize >= axp_core::ip::MTU);
+const _: () = assert!(TCP_TLS_BUFFER >= axp_core::ip::duplex::MAX_FRAME_LEN);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {

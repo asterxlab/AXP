@@ -2,12 +2,12 @@ use super::wintun::Adapter;
 use axp_core::ip::{
     self, duplex,
     heartbeat::{Frame, Heartbeat},
-    session::{self, Event, Settings},
+    session::{self, Event},
 };
 use axp_lab::Result;
 use rustls::Connection;
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     net::{Ipv6Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
@@ -27,38 +27,13 @@ pub(super) fn address(text: &str, endpoint: SocketAddr) -> Result<Ipv6Addr> {
     Ok(address)
 }
 
-fn negotiate(mut stream: impl Read + Write, server: bool) -> Result<Settings> {
-    let local = Settings::local(ip::MTU).unwrap();
-    if !server {
-        stream.write_all(&local.hello(false))?;
-        stream.flush()?;
-    }
-    let mut hello = [0; 7];
-    stream.read_exact(&mut hello)?;
-    let settings = local
-        .negotiate(hello, !server)
-        .map_err(|_| "invalid AXP-IP/0.5 handshake")?;
-    if settings.mtu < 1280 {
-        return Err("IPv6 requires MTU >= 1280".into());
-    }
-    if server {
-        stream.write_all(&settings.hello(true))?;
-        stream.flush()?;
-    }
-    Ok(settings)
-}
-
 pub(super) fn pump(
     adapter: &Adapter,
     mut tls: Connection,
     mut socket: TcpStream,
-    server: bool,
     stop: impl Fn() -> Result<bool>,
 ) -> Result<()> {
-    let settings = match &mut tls {
-        Connection::Client(c) => negotiate(rustls::Stream::new(c, &mut socket), server)?,
-        Connection::Server(c) => negotiate(rustls::Stream::new(c, &mut socket), server)?,
-    };
+    let settings = axp_lab::transport::tcp::negotiate_session(&mut tls, &mut socket, ip::MTU)?;
     socket.set_nonblocking(true)?;
     let mut hb = if settings.heartbeat {
         Some(Heartbeat::new(

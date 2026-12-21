@@ -253,7 +253,7 @@ mod linux {
     }
 
     fn pump(tunnel: &mut File, stream: impl Read + Write, role: &str) -> Result<()> {
-        let mut buffer = [0u8; 65536];
+        let mut buffer = [0u8; ip::MTU + 1];
         let mut exchange = if role == "client" {
             ip::Exchange::client(stream)
         } else {

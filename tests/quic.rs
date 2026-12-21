@@ -422,3 +422,48 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unfinished_streams_exhaust_credit_then_resume_without_partial_delivery() -> Result<()> {
+    use axp_lab::transport::QUIC_STREAMS;
+    timeout(Duration::from_secs(10), async {
+        let (_client, _server, c, s) = pair(false, false).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(QUIC_STREAMS as usize);
+        let pump = tokio::spawn(quic::pump(
+            s,
+            |_| Ok(0),
+            move |data| {
+                tx.try_send(data.to_vec()).unwrap();
+                Ok(())
+            },
+        ));
+        let data = packet(ip::MTU, false);
+        let mut streams = Vec::new();
+        for _ in 0..QUIC_STREAMS {
+            let mut stream = c.open_uni().await?;
+            stream.write_all(&data).await?;
+            streams.push(stream);
+        }
+        assert!(
+            timeout(Duration::from_millis(100), c.open_uni())
+                .await
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        // Quinn batches MAX_STREAMS until more than 1/8 of the window is freed.
+        for _ in 0..=QUIC_STREAMS / 8 {
+            streams.pop().unwrap().finish()?;
+            assert_eq!(rx.recv().await.unwrap(), data);
+        }
+        let mut replacement = timeout(Duration::from_secs(2), c.open_uni()).await??;
+        let next = packet(96, true);
+        replacement.write_all(&next).await?;
+        replacement.finish()?;
+        assert_eq!(rx.recv().await.unwrap(), next);
+        c.close(0u32.into(), b"done");
+        assert!(pump.await?.is_err());
+        assert!(rx.recv().await.is_none());
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await?
+}

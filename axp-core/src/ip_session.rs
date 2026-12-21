@@ -3,6 +3,7 @@ use super::{MTU, heartbeat::Frame};
 use std::time::{Duration, Instant};
 
 pub const ALPN: &[u8] = b"axp-ip/0.4";
+pub const IPV6_MIN_MTU: usize = 1280;
 pub const HEARTBEAT: u16 = 1;
 pub const CLOSE: [u8; 3] = [0, 1, 3];
 pub const CLOSED: [u8; 3] = [0, 1, 4];
@@ -125,17 +126,29 @@ pub enum Negotiated {
 
 impl Settings {
     pub fn process_handshake(self, role: crate::Role, bytes: &[u8]) -> Result<Negotiated, Fault> {
+        self.process_offer(role, bytes, false)
+    }
+
+    /// Validate both directions before emitting ACCEPT. Dual stack is mandatory
+    /// when the authenticated ALPN is axp-ip/0.5.
+    pub fn process_offer(
+        self,
+        role: crate::Role,
+        bytes: &[u8],
+        dual: bool,
+    ) -> Result<Negotiated, Fault> {
         if let [0, 2, 5, code] = bytes {
             return Ok(Negotiated::Rejected(*code));
         }
         let hello = bytes.try_into().map_err(|_| Fault::Malformed)?;
-        match role {
-            crate::Role::Client => self.negotiate(hello, true).map(Negotiated::Accepted),
-            crate::Role::Server => {
-                let selected = self.negotiate(hello, false)?;
-                Ok(Negotiated::Reply(selected, selected.hello(true)))
-            }
+        let selected = self.negotiate(hello, matches!(role, crate::Role::Client))?;
+        if dual && selected.mtu < IPV6_MIN_MTU {
+            return Err(Fault::InvalidMtu);
         }
+        Ok(match role {
+            crate::Role::Client => Negotiated::Accepted(selected),
+            crate::Role::Server => Negotiated::Reply(selected, selected.hello(true)),
+        })
     }
 }
 

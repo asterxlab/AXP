@@ -82,14 +82,100 @@ fn negotiate(client: Vec<Vec<u8>>, server: Vec<Vec<u8>>) -> Result<Vec<u8>> {
         .ok_or_else(|| "missing AXP-IP protocol".into())
 }
 
+fn wire_samples() -> Result<()> {
+    use axp_lab::Role;
+    use ip::{
+        duplex::Decoder,
+        heartbeat::Frame,
+        session::{Fault, Negotiated, Settings},
+    };
+    let mut decoder = Decoder::default();
+    let v2 = [
+        0, 20, 0x45, 0, 0, 20, 0, 0, 0, 0, 64, 1, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2,
+    ];
+    if !ip::receive(&mut &[0, 0][..])?.is_empty()
+        || decoder.read(&mut v2.as_slice())?.bytes() != &v2[2..]
+        || !matches!(
+            decoder.read_v3(&mut &[0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 1][..])?,
+            Frame::Ping(1)
+        )
+    {
+        return Err("legacy packet sample mismatch".into());
+    }
+    let settings = Settings::local(ip::MTU).unwrap();
+    for (dual, offer, accept) in [
+        (false, [0, 5, 6, 4, 176, 0, 3], [0, 5, 7, 4, 176, 0, 1]),
+        (true, [0, 5, 6, 5, 0, 0, 1], [0, 5, 7, 5, 0, 0, 1]),
+    ] {
+        let Ok(Negotiated::Reply(selected, reply)) =
+            settings.process_offer(Role::Server, &offer, dual)
+        else {
+            return Err("HELLO sample rejected".into());
+        };
+        if reply != accept
+            || settings.process_offer(Role::Client, &accept, dual)
+                != Ok(Negotiated::Accepted(selected))
+        {
+            return Err("ACCEPT sample mismatch".into());
+        }
+    }
+    if settings.process_offer(Role::Server, &[0, 5, 6, 4, 255, 0, 1], true)
+        != Err(Fault::InvalidMtu)
+        || settings.process_offer(Role::Client, &[0, 5, 7, 5, 0, 0, 2], true)
+            != Err(Fault::Capabilities)
+        || settings.process_offer(Role::Client, &[0, 2, 5, 2], true) != Ok(Negotiated::Rejected(2))
+    {
+        return Err("invalid session negotiation result".into());
+    }
+    println!("fixed AXP-IP/0.1 through 0.5 wire samples passed");
+    Ok(())
+}
+
 pub fn compatibility() -> Result<()> {
+    wire_samples()?;
     let current = ip::protocols();
+    let dual = vec![ip::duplex::DUAL_ALPN.to_vec()];
+    let mixed = axp_lab::transport::tcp::Mode::Mixed.protocols();
+    let expected = [
+        b"axp-ip/0.5",
+        b"axp-ip/0.4",
+        b"axp-ip/0.3",
+        b"axp-ip/0.2",
+        b"axp-ip/0.1",
+    ];
+    if !mixed
+        .iter()
+        .map(Vec::as_slice)
+        .eq(expected.iter().map(|v| v.as_slice()))
+    {
+        return Err("unexpected AXP-IP ALPN names or preference order".into());
+    }
+    for (index, left) in mixed.iter().enumerate() {
+        for (other, right) in mixed.iter().enumerate() {
+            let result = negotiate(vec![left.clone()], vec![right.clone()]);
+            match result {
+                Ok(selected) if index == other && selected == *left => {}
+                Err(e)
+                    if index != other
+                        && matches!(
+                            e.downcast_ref::<rustls::Error>(),
+                            Some(rustls::Error::NoApplicationProtocol)
+                        ) => {}
+                _ => return Err(format!("unexpected version pairing {left:?} / {right:?}").into()),
+            }
+        }
+    }
+    println!("25 single-version ALPN pairings passed");
+    let v5 = ip::duplex::DUAL_ALPN.to_vec();
     let v1 = ip::ALPN.to_vec();
     let v2 = ip::duplex::ALPN.to_vec();
     let v3 = ip::heartbeat::ALPN.to_vec();
     let v4 = ip::session::ALPN.to_vec();
     let legacy = vec![v2.clone(), v1.clone()];
     for (label, client, server, expected) in [
+        ("dual-client", dual.clone(), mixed.clone(), &v5),
+        ("dual-server", mixed.clone(), dual, &v5),
+        ("mixed-ipv4", current.clone(), mixed, &v4),
         ("current", current.clone(), current.clone(), &v4),
         (
             "reversed-client",

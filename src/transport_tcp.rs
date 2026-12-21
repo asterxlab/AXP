@@ -150,6 +150,7 @@ fn authenticate(
         )
         .into());
     }
+    conn.set_buffer_limit(Some(super::TCP_TLS_BUFFER));
     Ok((conn, socket))
 }
 
@@ -158,4 +159,88 @@ pub fn is_duplex(v: &[u8]) -> bool {
         || v == ip::session::ALPN
         || v == ip::duplex::ALPN
         || v == ip::heartbeat::ALPN
+}
+
+/// Bound the application handshake separately from the TLS handshake.
+pub fn negotiate_session(
+    conn: &mut Connection,
+    socket: &mut TcpStream,
+    mtu: usize,
+) -> Result<ip::session::Settings> {
+    let dual = match conn.alpn_protocol() {
+        Some(v) if v == ip::duplex::DUAL_ALPN => true,
+        Some(v) if v == ip::session::ALPN => false,
+        _ => return Err("session negotiation requires AXP-IP 0.4 or 0.5".into()),
+    };
+    let local = ip::session::Settings::local(mtu).map_err(|_| "AXP_MTU must be 576..1400")?;
+    tls::configure_timeout(socket, Duration::from_millis(200))?;
+    let mut io = Handshake {
+        socket,
+        deadline: Instant::now() + Duration::from_secs(5),
+        stop: &|| Ok(false),
+    };
+    let result = match conn {
+        Connection::Client(c) => exchange_settings(
+            rustls::Stream::new(c, &mut io),
+            axp_core::Role::Client,
+            local,
+            dual,
+        ),
+        Connection::Server(c) => exchange_settings(
+            rustls::Stream::new(c, &mut io),
+            axp_core::Role::Server,
+            local,
+            dual,
+        ),
+    };
+    tls::configure(socket)?;
+    result
+}
+
+fn exchange_settings(
+    mut stream: impl Read + Write,
+    role: axp_core::Role,
+    local: ip::session::Settings,
+    dual: bool,
+) -> Result<ip::session::Settings> {
+    use ip::session::{IPV6_MIN_MTU, Negotiated};
+    if matches!(role, axp_core::Role::Client) {
+        if dual && local.mtu < IPV6_MIN_MTU {
+            return Err("IPv6 requires MTU >= 1280".into());
+        }
+        stream.write_all(&local.hello(false))?;
+        stream.flush()?;
+    }
+    let mut hello = [0; 7];
+    stream.read_exact(&mut hello[..2])?;
+    let size = match u16::from_be_bytes([hello[0], hello[1]]) {
+        2 => 4,
+        5 => 7,
+        _ => 2,
+    };
+    stream.read_exact(&mut hello[2..size])?;
+    match local.process_offer(role, &hello[..size], dual) {
+        Ok(Negotiated::Rejected(code)) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("AXP-IP negotiation rejected: {code}"),
+        )
+        .into()),
+        Ok(Negotiated::Accepted(selected)) => Ok(selected),
+        Ok(Negotiated::Reply(selected, reply)) => {
+            stream.write_all(&reply)?;
+            stream.flush()?;
+            Ok(selected)
+        }
+        Err(code) => {
+            // A failed best-effort error reply must not turn a protocol fault into a retry.
+            let _ = stream
+                .write_all(&code.encode())
+                .and_then(|_| stream.flush());
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("AXP-IP negotiation: {code:?}"),
+            )
+            .into())
+        }
+    }
 }

@@ -201,3 +201,65 @@ fn silent_peer_expires_as_timeout() -> Result<()> {
     assert_eq!(classify(err.as_ref()), Failure::Timeout);
     Ok(())
 }
+
+#[test]
+fn negotiated_mtu_matches_on_both_tls_endpoints() -> Result<()> {
+    for (mode, mtu) in [(Mode::Ipv4, 576), (Mode::Dual, 1280), (Mode::Dual, 1400)] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let peer = thread::spawn(move || -> Result<_> {
+            let (mut conn, mut socket) = tcp::accept(mode.server(sc), listener.accept()?.0)?;
+            tcp::negotiate_session(&mut conn, &mut socket, mtu)
+        });
+        let (mut conn, mut socket) = tcp::dial(cc, addr, "axp.test".try_into()?, mode)?;
+        let selected = tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+        assert_eq!(selected, peer.join().unwrap()?);
+        assert_eq!(selected.mtu, mtu);
+    }
+    Ok(())
+}
+
+#[test]
+fn dual_server_rejects_small_mtu_before_accept_and_client_reads_short_error() -> Result<()> {
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = thread::spawn(move || -> Result<_> {
+        let (mut conn, mut socket) = tcp::accept(Mode::Dual.server(sc), listener.accept()?.0)?;
+        let err = tcp::negotiate_session(&mut conn, &mut socket, 1279).unwrap_err();
+        assert_eq!(classify(err.as_ref()), Failure::Protocol);
+        Ok(())
+    });
+    let (mut conn, mut socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Dual)?;
+    let error = tcp::negotiate_session(&mut conn, &mut socket, ip::MTU).unwrap_err();
+    peer.join().unwrap()?;
+    assert_eq!(classify(error.as_ref()), Failure::Protocol);
+    assert_eq!(error.to_string(), "AXP-IP negotiation rejected: 2");
+    Ok(())
+}
+
+#[test]
+fn stalled_tls_writer_applies_backpressure_on_both_roles() -> Result<()> {
+    use axp_lab::transport::TCP_TLS_BUFFER;
+    fn saturate(mut conn: rustls::Connection) -> Result<()> {
+        // Hold encrypted records in rustls, without draining them into the socket.
+        let bytes = vec![0; TCP_TLS_BUFFER * 2];
+        let accepted = conn.writer().write(&bytes)?;
+        assert!(accepted > 0 && accepted <= TCP_TLS_BUFFER);
+        assert_eq!(conn.writer().write(&bytes)?, 0);
+        assert!(conn.wants_write());
+        Ok(())
+    }
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = thread::spawn(move || -> Result<()> {
+        let (conn, _socket) = tcp::accept(Mode::Mixed.server(sc), listener.accept()?.0)?;
+        saturate(conn)
+    });
+    let (conn, _socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4)?;
+    saturate(conn)?;
+    peer.join().unwrap()?;
+    Ok(())
+}

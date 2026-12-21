@@ -120,7 +120,7 @@ fn exchange(
     }
     let mut exchange = ip::Exchange::server(tls);
     let mut inbound_storage = [0; ip::MTU];
-    let mut buffer = [0; 65536];
+    let mut buffer = [0; ip::MTU + 1];
     loop {
         if let Some(packet) = exchange.receive(&mut inbound_storage)? {
             deliver(&mut tunnel, packet)?;

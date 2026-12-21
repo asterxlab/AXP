@@ -61,6 +61,21 @@ Managed clients check for cancellation between TLS socket operations with
 a 200 ms socket timeout. An outstanding TCP connect can still wait for its
 own timeout.
 
+### Per-session resource limits
+
+After authentication, AXP-IP sets the rustls outgoing buffer limit to 16 KiB
+on both client and server. Linux TUN readers for TCP use a 1401-byte buffer
+to detect packets larger than 1400 bytes. AXP-IP/0.4 and 0.5 share a five-second
+settings exchange deadline. Both peers read a four-byte rejection directly.
+Version 0.5 rejects a negotiated MTU below 1280 before sending ACCEPT.
+
+QUIC allows 32 incoming unidirectional streams and zero bidirectional streams.
+The packet pump tracks up to 32 stream tasks per direction. Each receive
+stream has a 2048-byte window. Connection send and receive windows and each
+datagram queue are 64 KiB apiece. The packet collector still limits a record
+to 1400 bytes and waits for FIN. These limits exclude allocator overhead,
+kernel socket buffers and other runtime state.
+
 ### Managed tunnel failover
 
 Linux and Windows profiles can list backup endpoints in priority order.

@@ -23,49 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-fn negotiate(mut stream: impl Read + Write, client: bool) -> Result<Settings> {
-    let mtu = match std::env::var("AXP_MTU") {
-        Ok(value) => value.parse()?,
-        Err(std::env::VarError::NotPresent) => ip::MTU,
-        Err(e) => return Err(e.into()),
-    };
-    let local = Settings::local(mtu).map_err(|_| "AXP_MTU must be 576..1400")?;
-    if client {
-        stream.write_all(&local.hello(false))?;
-        stream.flush()?;
-    }
-    let mut hello = [0; 7];
-    stream.read_exact(&mut hello[..2])?;
-    use ip::session::Negotiated;
-    let size = match u16::from_be_bytes([hello[0], hello[1]]) {
-        2 => 4,
-        5 => 7,
-        _ => 2,
-    };
-    stream.read_exact(&mut hello[2..size])?;
-    let role = if client {
-        axp_core::Role::Client
-    } else {
-        axp_core::Role::Server
-    };
-    match local.process_handshake(role, &hello[..size]) {
-        Ok(Negotiated::Rejected(code)) => {
-            Err(format!("AXP-IP negotiation rejected: {code}").into())
-        }
-        Ok(Negotiated::Accepted(selected)) => Ok(selected),
-        Ok(Negotiated::Reply(selected, reply)) => {
-            stream.write_all(&reply)?;
-            stream.flush()?;
-            Ok(selected)
-        }
-        Err(code) => {
-            stream.write_all(&code.encode())?;
-            stream.flush()?;
-            Err(format!("AXP-IP negotiation: {code:?}").into())
-        }
-    }
-}
-
 fn finish(
     tls: &mut Connection,
     socket: &mut TcpStream,
@@ -110,10 +67,12 @@ pub fn run(
     let dual = tls.alpn_protocol() == Some(ip::duplex::DUAL_ALPN);
     let v4 = dual || tls.alpn_protocol() == Some(session::ALPN);
     let settings = if v4 {
-        match &mut tls {
-            Connection::Client(c) => negotiate(rustls::Stream::new(c, &mut socket), true)?,
-            Connection::Server(c) => negotiate(rustls::Stream::new(c, &mut socket), false)?,
-        }
+        let mtu = match std::env::var("AXP_MTU") {
+            Ok(value) => value.parse()?,
+            Err(std::env::VarError::NotPresent) => ip::MTU,
+            Err(e) => return Err(e.into()),
+        };
+        axp_lab::transport::tcp::negotiate_session(&mut tls, &mut socket, mtu)?
     } else {
         Settings {
             mtu: ip::MTU,
@@ -121,15 +80,6 @@ pub fn run(
         }
     };
     let mut shutdown = session::Shutdown::default();
-    if dual && settings.mtu < 1280 {
-        return finish(
-            &mut tls,
-            &mut socket,
-            &Fault::InvalidMtu.encode(),
-            shutdown.deadline(),
-        );
-    }
-
     let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
         Some(Heartbeat::new(
             Instant::now(),
@@ -140,7 +90,6 @@ pub fn run(
         None
     };
     socket.set_nonblocking(true)?;
-    tls.set_buffer_limit(Some(16 * 1024));
     let mut deferred_v6 = Vec::new();
     let mut delivery = ip::Delivery::default();
     let mut decoder = ip::duplex::Decoder::default();

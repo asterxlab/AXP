@@ -1,5 +1,8 @@
 //! AXP-IP QUIC endpoints and packet transport.
-use crate::{Result, tls};
+use crate::{
+    Result, tls,
+    transport::{QUIC_DATAGRAM_QUEUE, QUIC_STREAM_WINDOW, QUIC_STREAMS, QUIC_WINDOW},
+};
 use axp_core::ip::{
     MTU,
     quic::{ALPN, Delivery, Payload, StreamPacket},
@@ -14,12 +17,12 @@ use tokio::{task::JoinSet, time::timeout};
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(0u32.into())
-        .max_concurrent_uni_streams(crate::transport::QUIC_STREAMS.into())
-        .stream_receive_window(2048u32.into())
-        .receive_window(65536u32.into())
-        .send_window(65536)
-        .datagram_receive_buffer_size(Some(65536))
-        .datagram_send_buffer_size(65536)
+        .max_concurrent_uni_streams(QUIC_STREAMS.into())
+        .stream_receive_window(QUIC_STREAM_WINDOW.into())
+        .receive_window(QUIC_WINDOW.into())
+        .send_window(QUIC_WINDOW.into())
+        .datagram_receive_buffer_size(Some(QUIC_DATAGRAM_QUEUE))
+        .datagram_send_buffer_size(QUIC_DATAGRAM_QUEUE)
         .keep_alive_interval(Some(Duration::from_secs(10)));
     Arc::new(t)
 }
@@ -94,7 +97,7 @@ pub async fn pump(
                 let data=data?;
                 write(Payload::parse(&data)?.bytes())?;
             }
-            stream=conn.accept_uni(),if inbound.len()<crate::transport::QUIC_STREAMS as usize=>{
+            stream=conn.accept_uni(),if inbound.len()<QUIC_STREAMS as usize=>{
                 let stream=stream?;
                 inbound.spawn(async move {timeout(Duration::from_secs(5),collect(stream)).await?});
             }
@@ -103,8 +106,8 @@ pub async fn pump(
                 write(packet.finish()?.bytes())?;
             }
             Some(result)=outbound.join_next(),if !outbound.is_empty()=>{result??;}
-            _=tick.tick(),if outbound.len()<crate::transport::QUIC_STREAMS as usize=>{
-                for _ in 0..crate::transport::QUIC_STREAMS as usize-outbound.len(){
+            _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
+                for _ in 0..QUIC_STREAMS as usize-outbound.len(){
                     let n=match read(&mut buf){
                         Ok(0)=>break,
                         Ok(n)=>n,
