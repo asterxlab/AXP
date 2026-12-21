@@ -159,6 +159,27 @@ fn server_config(
     server_with_roots((server_cert, server_key), trust(client_cert)?)
 }
 
+fn client_verifier(
+    roots: RootCertStore,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
+    Ok(WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build()?)
+}
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// Preflight an explicitly pinned client leaf with the same TLS client
+/// authentication policy used by the multi-peer server.
+pub fn validate_client_leaf(bytes: &[u8]) -> Result<()> {
+    let leaf = CertificateDer::from(bytes);
+    let roots = trust(leaf.clone().into_owned())?;
+    let verifier = client_verifier(roots, provider())?;
+    verifier.verify_client_cert(&leaf, &[], rustls::pki_types::UnixTime::now())?;
+    Ok(())
+}
+
 pub fn server_for_peers(
     dir: &Path,
     certs: impl Iterator<Item = Vec<u8>>,
@@ -174,9 +195,8 @@ fn server_with_roots(
     (server_cert, server_key): Identity,
     roots: RootCertStore,
 ) -> Result<Arc<ServerConfig>> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier =
-        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
+    let provider = provider();
+    let verifier = client_verifier(roots, provider.clone())?;
     let server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
@@ -189,10 +209,33 @@ fn client_config(
     server_cert: CertificateDer<'static>,
 ) -> Result<Arc<ClientConfig>> {
     let roots = trust(server_cert)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = provider();
     let client = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
         .with_client_auth_cert(vec![cert], key)?;
     Ok(Arc::new(client))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_requires_current_client_certificate() -> Result<()> {
+        validate_client_leaf(identity()?.0.as_ref())?;
+        assert!(validate_client_leaf(b"not DER").is_err());
+        let key = rcgen::KeyPair::generate()?;
+        for (start, end) in [(2000, 2001), (2090, 2091)] {
+            let mut params = rcgen::CertificateParams::default();
+            params.not_before = rcgen::date_time_ymd(start, 1, 1);
+            params.not_after = rcgen::date_time_ymd(end, 1, 1);
+            let cert = params.self_signed(&key)?;
+            assert!(validate_client_leaf(cert.der()).is_err());
+        }
+        let mut params = rcgen::CertificateParams::default();
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        assert!(validate_client_leaf(params.self_signed(&key)?.der()).is_err());
+        Ok(())
+    }
 }

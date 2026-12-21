@@ -13,7 +13,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   disconnect PROFILE  Stop the managed tunnel
   release-guard PROFILE  Remove a stale Linux IPv4 guard
   import     Import a Linux client enrollment bundle
-  peer       Add, list or revoke server peers (Linux)
+  peer       Add, list, rotate or revoke server peers (Linux)
   tun        Run IP tunnel tools (Linux or Windows)
 
 Use axp <command> --help for component options.";

@@ -285,6 +285,33 @@ axp peer revoke peers.conf 10.99.1.1
 
 The certificate path resolves relative to the manifest. Keep the public DER certificate there across restarts. Add allocates a dedicated TUN and saves the peer entry before acknowledging it. Revoke closes the session and releases its managed TUN. Legacy entries using manually provisioned TUN devices retain their existing lifecycle. List reports the applied client IP, interface and live online/offline status, and flags unapplied text edits on disk. A pending edit must be reloaded or restored before another CLI mutation.
 
+### Rotate a Linux peer certificate
+
+For TCP and QUIC multi-peer servers, generate a fresh client identity on the
+device with `axp client init-peer alice-next`. Keep the private key on the
+device. Copy only the public DER client.cert to a new file such as
+alice-next.cert beside the server manifest. Obtain its SHA-256 fingerprint
+from the device over an authenticated channel and set CLIENT_SHA256 to that
+64-digit hex value on the server.
+
+```sh
+axp peer rotate peers.conf 10.99.1.1 alice-next.cert "$CLIENT_SHA256"
+axp peer list peers.conf
+```
+
+The server checks the staged certificate, fingerprint, client usage and
+validity period before replacing the manifest. A failed check leaves the live
+registry intact. A successful rotation disconnects the old identity and
+preserves the interface, addresses and access policies. Reconnect with the
+new identity and existing server trust. Export a fresh enrollment bundle for
+imports bound to the new certificate. Rotation does not establish that the
+device holds the matching private key until it reconnects.
+
+The fingerprint checks the rotation request. Future reloads read the file
+at the stored path. Restrict write access to the manifest and certificate
+directory. This command replaces a pinned client leaf and does not issue
+certificates or change the server CA.
+
 ### Enroll a new Linux client
 
 On the client run `axp client init-peer alice`. Send alice/client.cert to the administrator. Keep alice/client.key on the client. On the running server, after registering this public certificate with peer add, export a new bundle:

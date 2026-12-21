@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -101,6 +101,63 @@ fn persist(path: &Path, text: &str) -> Result<()> {
     result
 }
 
+fn rotate(
+    dir: &Path,
+    path: &Path,
+    current: &mut Generation,
+    ip: std::net::Ipv4Addr,
+    cert: &str,
+    expected: &str,
+) -> Result<String> {
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected SHA-256 of new client certificate".into());
+    }
+    if !current.policies.contains_key(&ip) {
+        return Err("unknown client IP".into());
+    }
+    let mut text = String::new();
+    for line in current.text.lines() {
+        let mut fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.first().and_then(|s| s.parse().ok()) == Some(ip) {
+            if fields[2] == cert {
+                return Err("stage the new certificate at a different path".into());
+            }
+            fields[2] = cert;
+            text.push_str(&fields.join(" "));
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    let next = load(dir, path, &current.peers, text)?;
+    // Check the exact DER held by the candidate registry, not a second file read.
+    let (leaf, _) = next
+        .peers
+        .iter()
+        .find(|(_, p)| p.address == ip)
+        .ok_or("missing replacement peer")?;
+    if current.peers.contains_key(leaf) {
+        return Err("certificate already registered".into());
+    }
+    if !enrollment::digest(leaf)?.eq_ignore_ascii_case(expected) {
+        return Err("new client certificate SHA-256 mismatch".into());
+    }
+    axp_lab::tls::validate_client_leaf(leaf)?;
+    for (old, peer) in current.peers.iter() {
+        if peer.address != ip
+            && !next
+                .peers
+                .get(old)
+                .is_some_and(|p| std::sync::Arc::ptr_eq(p, peer))
+        {
+            return Err("another peer certificate changed; reload or restore it first".into());
+        }
+    }
+    persist(path, &next.text)?;
+    apply(current, next);
+    Ok(format!("rotated {ip}\n"))
+}
+
 fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> Result<String> {
     let disk = fs::read_to_string(path)?;
     let fields: Vec<_> = request.split_whitespace().collect();
@@ -147,6 +204,9 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
     }
     if disk != current.text {
         return Err("manifest has unapplied edits; reload or restore it first".into());
+    }
+    if let ["rotate", ip, cert, expected] = fields.as_slice() {
+        return rotate(dir, path, current, ip.parse()?, cert, expected);
     }
     if let ["export", ip, endpoint, requested @ ..] = fields.as_slice() {
         let ip = ip.parse()?;

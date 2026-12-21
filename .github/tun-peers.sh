@@ -110,6 +110,21 @@ quic_admin allow 10.99.1.1 192.168.77.1/32
 if ip netns exec "${spaces[1]}" ping -c 1 -W 1 10.99.1.2; then exit 1; fi
 quic_admin allow 10.99.1.1 10.99.1.2/32
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
+# Rotate only peer 3 using its new public identity. Keep the original client for TCP.
+"$bin/axp-client" init-peer "$work/replacement"
+cp "$work/server/server.cert" "$work/replacement/"
+cp "$work/replacement/client.cert" "$work/next.cert"
+pin=$(sha256sum "$work/next.cert" | cut -d' ' -f1)
+quic_admin rotate 10.99.3.1 next.cert "$pin"
+quic_admin list | grep '10.99.3.1 tun3 offline'
+ip netns exec "${spaces[2]}" ping -c 1 -W 2 10.99.2.2
+if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
+ip netns exec "${spaces[3]}" "$bin/axp-tun" quic-client "$work/replacement" 10.97.0.1:9381 axp0 &
+quic_clients+=($!)
+pids+=($!)
+ip netns exec "${spaces[3]}" ping -c 2 -w 5 10.99.3.2
+quic_admin list | grep '10.99.3.1 tun3 online'
+echo 'QUIC live certificate rotation passed'
 quic_admin revoke 10.99.3.1
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 test "$(quic_admin list | grep -c ' online ')" = 2
@@ -185,6 +200,7 @@ ping_peer 1
 cp "$work/all" "$work/next"
 reload 'reloaded 3 peers'
 launch 3
+third=$client_pid
 ping_peer 3
 cat "$work/all" "$work/all" >"$work/next"
 reload 'reload rejected: duplicate'
@@ -202,13 +218,39 @@ kill -0 "$download"
 wait "$download"
 cmp "$work/body2" "$work/www/sample"
 ping_peer 3
+admin() { ip netns exec "$server" "$bin/axp" peer "$1" "$work/peers" "${@:2}"; }
+cp "$work/peers" "$work/before-rotation"
+echo invalid >"$work/broken.cert"
+if admin rotate 10.99.3.1 broken.cert "$pin"; then exit 1; fi
+if admin rotate 10.99.3.1 client2/client.cert "$pin"; then exit 1; fi
+if admin rotate 10.99.3.1 next.cert "$(printf '%064d' 0)"; then exit 1; fi
+# A concurrent edit to another identity must not be committed with this rotation.
+cp "$work/client2/client.cert" "$work/saved-public"
+cp "$work/client1/client.cert" "$work/client2/client.cert"
+if admin rotate 10.99.3.1 next.cert "$pin"; then exit 1; fi
+cp "$work/saved-public" "$work/client2/client.cert"
+cmp "$work/peers" "$work/before-rotation"
+admin list | grep '10.99.3.1 tun3 online'
+ping_peer 3
+admin rotate 10.99.3.1 next.cert "$pin"
+grep -Fx '10.99.3.1 tun3 next.cert' "$work/peers"
+# The old client reconnects every second but its old certificate must stay denied.
+if ip netns exec "${spaces[3]}" ping -c 2 -w 3 10.99.3.2; then exit 1; fi
+admin list | grep '10.99.3.1 tun3 offline'
+kill "$third"
+wait "$third" || true
+ip netns exec "${spaces[3]}" "$bin/axp" tun client "$work/replacement" 10.97.0.1:9380 axp0 &
+pids+=($!)
+ping_peer 3
+ping_peer 2
 kill "$server_pid"
 wait "$server_pid" || true
 start_server
 ping_peer 2
+ping_peer 3
+echo "TCP live certificate rotation and restart passed"
 if ping_peer 1; then exit 1; fi
 
-admin() { ip netns exec "$server" "$bin/axp" peer "$1" "$work/peers" "${@:2}"; }
 admin list | grep '10.99.2.1 tun2 online'
 ip netns exec "$server" ip tuntap del dev tun1 mode tun
 cp "$work/peers" "$work/prior"
