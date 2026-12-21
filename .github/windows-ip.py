@@ -240,7 +240,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         ctx.load_cert_chain(root / "cert.pem", root / "key.pem")
         return ctx
 
-    def dual_echo(ctx, listener, replies, interrupt=False):
+    def dual_echo(ctx, listener, replies, interrupt=False, crossed=False):
         with listener.accept()[0] as sock, ctx.wrap_socket(sock, server_side=True) as tls:
             assert tls.selected_alpn_protocol() == "axp-ip/0.5"
             tls.settimeout(15)
@@ -253,7 +253,13 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                     assert len(prefix) == 2
                     p = bytearray(reader.read(int.from_bytes(prefix, "big")))
                     if p == bytes([3]):
-                        tls.sendall(bytes([0, 1, 4]))
+                        if crossed:
+                            # Simulate a peer that sent CLOSE before seeing ours.
+                            tls.sendall(bytes([0, 1, 3]) * 2)
+                            assert reader.read(3) == bytes([0, 1, 4])
+                            assert reader.read(1) == b""
+                        else:
+                            tls.sendall(bytes([0, 1, 4]))
                         replies.append("closed")
                         return
                     if p == bytes.fromhex("020000000000000001"):
@@ -325,6 +331,29 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             assert set(replies) == {"pong", "ipv4", "ipv6", "closed"}, replies
             assert replies.count("pong") == 2
             print("Windows AXP-IP/0.5 dual-stack reconnect and traffic passed")
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            replies = []
+            worker = threading.Thread(target=dual_echo, args=(ctx, listener, replies),
+                                      kwargs={"crossed": True}, daemon=True)
+            worker.start()
+            configure(f"127.0.0.1:{listener.getsockname()[1]}", "AXPCross")
+            with profile.open("a", encoding="utf-8") as f:
+                f.write("address6=fd71:93::1/64\n")
+            managed = subprocess.Popen(connect, stderr=subprocess.PIPE)
+            stack.callback(stop, managed)
+            for line in managed.stderr:
+                if b"adapter ready" in line:
+                    break
+            else:
+                raise RuntimeError("crossed close setup failed")
+            subprocess.run(disconnect, check=True, timeout=10)
+            assert managed.wait(timeout=5) == 0
+            worker.join(5)
+            assert not worker.is_alive() and replies.count("closed") == 1, replies
+            print("Windows simultaneous and duplicate CLOSE passed")
 
     if "--wintun" in sys.argv:
         subprocess.run(["cargo", "+stable", "test", "--locked", "--release", "--test", "quic",

@@ -78,8 +78,10 @@ with tempfile.TemporaryDirectory() as work:
                     tls.sendall(struct.pack("!HBHH", 5, 6, mtu, flags))
                     assert read_frame(frames) == expected
                     if mtu == 1200:
-                        tls.sendall(bytes.fromhex("00 01 03"))
+                        # Duplicate CLOSE in one TLS write must produce one CLOSED.
+                        tls.sendall(bytes.fromhex("00 01 03") * 2)
                         assert read_frame(frames) == bytes.fromhex("04")
+                        assert frames.read(1) == b""
                     if mtu == 1500:
                         tls.sendall(bytes.fromhex("00 09 01") + bytes(8))
                         assert read_frame(frames) == bytes.fromhex("05 03")

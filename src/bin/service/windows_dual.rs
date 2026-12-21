@@ -72,16 +72,17 @@ pub(super) fn pump(
     let mut decoder = duplex::Decoder::default();
     let mut packet = [0; ip::MTU];
     let mut frame = [0; duplex::MAX_FRAME_LEN];
-    let mut closing = None;
-    let mut peer_closed = false;
+    let mut shutdown = session::Shutdown::default();
     eprintln!("AXP adapter ready (AXP-IP/0.5)");
     loop {
         let mut busy = false;
-        if closing.is_none() && stop()? {
-            tls.writer().write_all(&session::CLOSE)?;
-            closing = Some(Instant::now() + Duration::from_secs(2));
+        if shutdown.deadline().is_none()
+            && stop()?
+            && let Some(frame) = shutdown.request(Instant::now())
+        {
+            tls.writer().write_all(&frame)?;
         }
-        if closing.is_some_and(|end| Instant::now() >= end) {
+        if shutdown.deadline().is_some_and(|end| Instant::now() >= end) {
             return Err("AXP-IP close timeout".into());
         }
         if tls.wants_write() {
@@ -92,10 +93,13 @@ pub(super) fn pump(
                 Err(e) => return Err(e.into()),
             }
         }
-        if peer_closed && !tls.wants_write() {
+        if shutdown.peer() && !tls.wants_write() {
+            if shutdown.local() {
+                return Ok(());
+            }
             return Err("AXP-IP peer closed".into());
         }
-        if !peer_closed && tls.wants_read() {
+        if !shutdown.peer() && tls.wants_read() {
             match tls.read_tls(&mut socket) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
                 Ok(_) => {
@@ -108,7 +112,7 @@ pub(super) fn pump(
         }
         // Bound each pass so neither a busy socket nor Wintun starves shutdown.
         for _ in 0..32 {
-            if peer_closed || tls.wants_write() {
+            if shutdown.peer() || tls.wants_write() {
                 break;
             }
             let event = match decoder.read_v5(&mut tls.reader()) {
@@ -119,15 +123,17 @@ pub(super) fn pump(
             busy = true;
             match event {
                 Event::Close => {
-                    tls.writer().write_all(&session::CLOSED)?;
-                    peer_closed = true;
+                    if let Some(reply) = shutdown.receive_close(Instant::now()) {
+                        tls.writer().write_all(&reply)?;
+                        tls.send_close_notify();
+                    }
                 }
-                Event::Closed if closing.is_some() => return Ok(()),
+                Event::Closed if shutdown.local() => return Ok(()),
                 Event::Closed | Event::Error(_) => {
                     return Err("unexpected AXP-IP session control".into());
                 }
                 Event::Traffic(f) => {
-                    if closing.is_some() {
+                    if shutdown.local() {
                         continue;
                     }
                     if let Some(h) = &mut hb
@@ -148,7 +154,7 @@ pub(super) fn pump(
                 }
             }
         }
-        if !peer_closed && closing.is_none() && !tls.wants_write() {
+        if shutdown.deadline().is_none() && !tls.wants_write() {
             if let Some(h) = &mut hb
                 && let Some(control) = h.tick(Instant::now())?
             {

@@ -357,3 +357,68 @@ async fn automatic_selection_rejects_untrusted_server_without_tcp() -> Result<()
     );
     Ok(())
 }
+
+// No DATAGRAM support and no stream credit: every outbound packet must wait.
+#[tokio::test(flavor = "current_thread")]
+async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -> Result<()> {
+    use axp_lab::transport::QUIC_STREAMS;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+    for cancel in [true, false] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let addr = "127.0.0.1:0".parse()?;
+        let mut config = quic::server_config(sc)?;
+        let mut limits = quinn::TransportConfig::default();
+        limits
+            .max_concurrent_uni_streams(0u32.into())
+            .datagram_receive_buffer_size(None);
+        config.transport_config(Arc::new(limits));
+        let server = quinn::Endpoint::server(config, addr)?;
+        let client = quic::client(addr, cc)?;
+        let dial = client.connect(server.local_addr()?, "axp.test")?;
+        let (c, s) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(dial, async { server.accept().await.unwrap().await })
+        })
+        .await??;
+        let reads = Arc::new(AtomicU32::new(0));
+        let count = reads.clone();
+        let payload = packet(96, false);
+        let pump = tokio::spawn(quic::pump(
+            c,
+            move |buf| {
+                buf[..payload.len()].copy_from_slice(&payload);
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(payload.len())
+            },
+            |_| panic!("unexpected packet"),
+        ));
+        timeout(Duration::from_secs(2), async {
+            while reads.load(Ordering::SeqCst) < QUIC_STREAMS {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), QUIC_STREAMS);
+        assert!(!pump.is_finished());
+        if cancel {
+            pump.abort();
+            assert!(
+                timeout(Duration::from_secs(1), pump)
+                    .await?
+                    .unwrap_err()
+                    .is_cancelled()
+            );
+            // Dropping the pump must also drop every task holding a connection.
+            timeout(Duration::from_secs(2), s.closed()).await?;
+        } else {
+            s.close(0u32.into(), b"stop");
+            s.close(0u32.into(), b"stop");
+            assert!(timeout(Duration::from_secs(2), pump).await??.is_err());
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), QUIC_STREAMS);
+    }
+    Ok(())
+}

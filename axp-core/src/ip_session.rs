@@ -1,10 +1,51 @@
 //! AXP-IP/0.4 session controls. All integers are big endian.
 use super::{MTU, heartbeat::Frame};
+use std::time::{Duration, Instant};
 
 pub const ALPN: &[u8] = b"axp-ip/0.4";
 pub const HEARTBEAT: u16 = 1;
 pub const CLOSE: [u8; 3] = [0, 1, 3];
 pub const CLOSED: [u8; 3] = [0, 1, 4];
+
+/// AXP-IP/0.4 and 0.5 share a single close budget in both directions.
+/// Crossing CLOSE frames require one CLOSED reply from each endpoint.
+#[derive(Default)]
+pub struct Shutdown {
+    deadline: Option<Instant>,
+    local: bool,
+    peer: bool,
+}
+impl Shutdown {
+    pub const BUDGET: Duration = Duration::from_secs(2);
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+    pub fn local(&self) -> bool {
+        self.local
+    }
+    pub fn peer(&self) -> bool {
+        self.peer
+    }
+
+    pub fn request(&mut self, now: Instant) -> Option<[u8; 3]> {
+        if self.deadline.is_some() {
+            return None;
+        }
+        self.deadline = Some(now + Self::BUDGET);
+        self.local = true;
+        Some(CLOSE)
+    }
+
+    pub fn receive_close(&mut self, now: Instant) -> Option<[u8; 3]> {
+        if self.peer {
+            return None;
+        }
+        self.peer = true;
+        self.deadline.get_or_insert(now + Self::BUDGET);
+        Some(CLOSED)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -101,6 +142,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_and_crossed_close_never_extend_deadline() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        for local in [true, false] {
+            let mut state = Shutdown::default();
+            if local {
+                assert_eq!(state.request(now), Some(CLOSE));
+                assert_eq!(state.request(later), None);
+            }
+            assert_eq!(
+                state.receive_close(if local { later } else { now }),
+                Some(CLOSED)
+            );
+            assert_eq!(state.receive_close(later), None);
+            assert_eq!(state.request(later), None);
+            assert_eq!(state.deadline(), Some(now + Shutdown::BUDGET));
+            assert_eq!(state.local(), local);
+            assert!(state.peer());
+        }
+    }
+
     #[test]
     fn handshake_checks_role_and_error_tag() {
         use crate::Role;

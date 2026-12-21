@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
+use std::time::Instant;
 
 #[repr(C)]
 struct PollFd {
@@ -65,11 +66,22 @@ fn negotiate(mut stream: impl Read + Write, client: bool) -> Result<Settings> {
     }
 }
 
-fn finish(tls: &mut Connection, socket: &mut TcpStream, control: &[u8]) -> Result<()> {
+fn finish(
+    tls: &mut Connection,
+    socket: &mut TcpStream,
+    control: &[u8],
+    deadline: Option<Instant>,
+) -> Result<()> {
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + session::Shutdown::BUDGET);
     socket.set_nonblocking(false)?;
     tls.writer().write_all(control)?;
     tls.send_close_notify();
     while tls.wants_write() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("AXP-IP close timeout".into());
+        }
+        socket.set_write_timeout(Some(remaining))?;
         if tls.write_tls(socket)? == 0 {
             return Err("TLS output closed".into());
         }
@@ -108,10 +120,16 @@ pub fn run(
             heartbeat: false,
         }
     };
+    let mut shutdown = session::Shutdown::default();
     if dual && settings.mtu < 1280 {
-        return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+        return finish(
+            &mut tls,
+            &mut socket,
+            &Fault::InvalidMtu.encode(),
+            shutdown.deadline(),
+        );
     }
-    let mut closing = None;
+
     let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
         Some(Heartbeat::new(
             Instant::now(),
@@ -129,6 +147,18 @@ pub fn run(
     let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
     loop {
+        if v4
+            && STOP.load(Ordering::Relaxed)
+            && let Some(close) = shutdown.request(Instant::now())
+        {
+            // A blocked device must not prevent reading the peer's CLOSED frame.
+            if delivery.pending() || !deferred_v6.is_empty() {
+                eprintln!("AXP-IP shutdown discarded one pending device packet");
+                delivery = ip::Delivery::default();
+                deferred_v6.clear();
+            }
+            tls.writer().write_all(&close)?;
+        }
         while !delivery.pending() && deferred_v6.is_empty() {
             let event = if dual {
                 decoder.read_v5(&mut tls.reader())
@@ -143,23 +173,38 @@ pub fn run(
                     .map(Event::Traffic)
             };
             match event {
-                Ok(Event::Close) => return finish(&mut tls, &mut socket, &session::CLOSED),
-                Ok(Event::Closed) if closing.is_some() => {
-                    return finish(&mut tls, &mut socket, &[]);
+                Ok(Event::Close) => {
+                    let reply = shutdown
+                        .receive_close(Instant::now())
+                        .ok_or("duplicate AXP-IP close")?;
+                    return finish(&mut tls, &mut socket, &reply, shutdown.deadline());
+                }
+                Ok(Event::Closed) if shutdown.local() => {
+                    return finish(&mut tls, &mut socket, &[], shutdown.deadline());
                 }
                 Ok(Event::Closed) => {
-                    return finish(&mut tls, &mut socket, &Fault::Unexpected.encode());
+                    return finish(
+                        &mut tls,
+                        &mut socket,
+                        &Fault::Unexpected.encode(),
+                        shutdown.deadline(),
+                    );
                 }
                 Ok(Event::Error(code)) => return Err(format!("AXP-IP peer error {code}").into()),
                 Ok(Event::Traffic(frame)) => {
-                    if closing.is_some() {
+                    if shutdown.local() {
                         continue;
                     }
                     if v4
                         && !settings.heartbeat
                         && !matches!(frame, Frame::Data(_) | Frame::Ipv6(_))
                     {
-                        return finish(&mut tls, &mut socket, &Fault::Capabilities.encode());
+                        return finish(
+                            &mut tls,
+                            &mut socket,
+                            &Fault::Capabilities.encode(),
+                            shutdown.deadline(),
+                        );
                     }
                     if let Some(hb) = &mut heartbeat
                         && let Some(reply) = hb.received(Instant::now(), &frame)?
@@ -168,7 +213,12 @@ pub fn run(
                     }
                     if let Frame::Ipv6(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+                            return finish(
+                                &mut tls,
+                                &mut socket,
+                                &Fault::InvalidMtu.encode(),
+                                shutdown.deadline(),
+                            );
                         }
                         if let Some(policy) = policy6 {
                             if p.source() != policy.address {
@@ -190,24 +240,30 @@ pub fn run(
                     }
                     if let Frame::Data(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return finish(&mut tls, &mut socket, &Fault::InvalidMtu.encode());
+                            return finish(
+                                &mut tls,
+                                &mut socket,
+                                &Fault::InvalidMtu.encode(),
+                                shutdown.deadline(),
+                            );
                         }
                         delivery.submit(p, |packet| deliver(tun, packet))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if v4 && e.kind() == io::ErrorKind::InvalidData => {
-                    finish(&mut tls, &mut socket, &Fault::Malformed.encode())?;
+                    finish(
+                        &mut tls,
+                        &mut socket,
+                        &Fault::Malformed.encode(),
+                        shutdown.deadline(),
+                    )?;
                     return Err(e.into());
                 }
                 Err(e) => return Err(e.into()),
             }
         }
-        if v4 && closing.is_none() && STOP.load(Ordering::Relaxed) {
-            tls.writer().write_all(&session::CLOSE)?;
-            closing = Some(Instant::now() + Duration::from_secs(2));
-        }
-        let timeout = if let Some(deadline) = closing {
+        let timeout = if let Some(deadline) = shutdown.deadline() {
             if Instant::now() >= deadline {
                 return Err("AXP-IP close timeout".into());
             }
@@ -239,7 +295,7 @@ pub fn run(
         };
         if tls.wants_write() {
             socket_events |= 4;
-        } else if closing.is_none() {
+        } else if shutdown.deadline().is_none() {
             tun_events |= 1;
         }
         let mut fds = [
