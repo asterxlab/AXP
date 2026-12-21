@@ -1,7 +1,7 @@
 use super::Result;
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime},
     server::WebPkiClientVerifier,
 };
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
@@ -170,6 +170,99 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+pub const DEFAULT_WARNING_DAYS: u32 = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Validity {
+    Current,
+    Expiring(u64),
+    Expired,
+    NotYetValid,
+}
+
+impl Validity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Expiring(_) => "expiring",
+            Self::Expired => "expired",
+            Self::NotYetValid => "not-yet-valid",
+        }
+    }
+}
+
+impl std::fmt::Display for Validity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())?;
+        if let Self::Expiring(seconds) = self {
+            write!(f, " remaining_seconds={seconds}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Check a pinned DER leaf and its intended role, without a private key.
+/// This does not authenticate a remote endpoint or verify a DNS name.
+pub fn check_leaf(bytes: &[u8], role: crate::Role, days: u32) -> Result<Validity> {
+    check_at(bytes, role, days, UnixTime::now())
+}
+
+fn check_at(bytes: &[u8], role: crate::Role, days: u32, now: UnixTime) -> Result<Validity> {
+    let leaf = CertificateDer::from(bytes);
+    let roots = trust(leaf.clone().into_owned())?;
+    let provider = provider();
+    match role {
+        crate::Role::Client => {
+            let verifier = client_verifier(roots, provider)?;
+            validity(now, days, |time| {
+                verifier.verify_client_cert(&leaf, &[], time).map(|_| ())
+            })
+        }
+        crate::Role::Server => {
+            let parsed = rustls::server::ParsedCertificate::try_from(&leaf)?;
+            validity(now, days, |time| {
+                rustls::client::verify_server_cert_signed_by_trust_anchor(
+                    &parsed,
+                    &roots,
+                    &[],
+                    time,
+                    provider.signature_verification_algorithms.all,
+                )
+            })
+        }
+    }
+}
+
+fn validity(
+    now: UnixTime,
+    days: u32,
+    verify: impl Fn(UnixTime) -> std::result::Result<(), rustls::Error>,
+) -> Result<Validity> {
+    use rustls::{CertificateError, Error::InvalidCertificate};
+    match verify(now) {
+        Ok(()) => {}
+        Err(InvalidCertificate(
+            CertificateError::ExpiredContext { .. } | CertificateError::Expired,
+        )) => return Ok(Validity::Expired),
+        Err(InvalidCertificate(
+            CertificateError::NotValidYetContext { .. } | CertificateError::NotValidYet,
+        )) => return Ok(Validity::NotYetValid),
+        Err(e) => return Err(e.into()),
+    }
+    // notAfter is inclusive. Check the first second beyond the warning window.
+    let seconds = now
+        .as_secs()
+        .checked_add(u64::from(days) * 86400 + 1)
+        .ok_or("invalid expiry window")?;
+    match verify(UnixTime::since_unix_epoch(Duration::from_secs(seconds))) {
+        Ok(()) => Ok(Validity::Current),
+        Err(InvalidCertificate(CertificateError::ExpiredContext { not_after, .. })) => Ok(
+            Validity::Expiring(not_after.as_secs().saturating_sub(now.as_secs())),
+        ),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Preflight an explicitly pinned client leaf with the same TLS client
 /// authentication policy used by the multi-peer server.
 pub fn validate_client_leaf(bytes: &[u8]) -> Result<()> {
@@ -220,6 +313,35 @@ fn client_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_window_includes_last_valid_second_for_both_roles() -> Result<()> {
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2025, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2026, 1, 1);
+        let end = params.not_after.unix_timestamp() as u64;
+        let cert = params.self_signed(&rcgen::KeyPair::generate()?)?;
+        for role in [crate::Role::Client, crate::Role::Server] {
+            for (at, expected) in [
+                (0, Validity::NotYetValid),
+                (end - 30 * 86400 - 1, Validity::Current),
+                (end - 30 * 86400, Validity::Expiring(30 * 86400)),
+                (end, Validity::Expiring(0)),
+                (end + 1, Validity::Expired),
+            ] {
+                assert_eq!(
+                    check_at(
+                        cert.der(),
+                        role,
+                        30,
+                        UnixTime::since_unix_epoch(Duration::from_secs(at))
+                    )?,
+                    expected
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn rotation_requires_current_client_certificate() -> Result<()> {

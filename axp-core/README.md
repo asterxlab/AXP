@@ -285,6 +285,29 @@ axp peer revoke peers.conf 10.99.1.1
 
 The certificate path resolves relative to the manifest. Keep the public DER certificate there across restarts. Add allocates a dedicated TUN and saves the peer entry before acknowledging it. Revoke closes the session and releases its managed TUN. Legacy entries using manually provisioned TUN devices retain their existing lifecycle. List reports the applied client IP, interface and live online/offline status, and flags unapplied text edits on disk. A pending edit must be reloaded or restored before another CLI mutation.
 
+### Check certificate expiry
+
+On Linux or Windows, check a pinned AXP DER certificate offline without its
+private key. The optional warning window defaults to 30 days of 86400 seconds.
+
+```sh
+axp cert check client alice/client.cert
+axp cert check server server/server.cert 60
+```
+
+Exit code 0 means current beyond the window. Code 3 signals an expiring
+certificate and prints remaining_seconds. Code 1 means expired, not yet
+valid, unreadable or invalid for the requested role. Code 2 indicates a
+usage error. The last valid second is included in the warning window.
+These checks use the system clock. They do not establish trust in a new
+certificate, verify DNS names or prove possession of a matching key.
+
+For a running Linux TCP or QUIC multi-peer server use
+`axp peer expiry peers.conf 30`. This reports the applied client certificates
+by IP, including offline peers. It reads the in-memory registry even when
+a staged file has changed. Successful reports exit 0 regardless of individual
+statuses. Inspect each status for warnings. Both commands run on demand.
+
 ### Rotate a Linux peer certificate
 
 For TCP and QUIC multi-peer servers, generate a fresh client identity on the

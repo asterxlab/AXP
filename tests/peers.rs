@@ -37,6 +37,42 @@ impl Drop for Keys {
     }
 }
 #[test]
+fn offline_certificate_monitor_uses_only_der_and_preserves_exit_codes() {
+    let keys = Keys::new("cert-check");
+    for role in ["client", "server"] {
+        fs::remove_file(keys.0.join(format!("{role}.key"))).unwrap();
+        let cert = keys.0.join(format!("{role}.cert"));
+        let check = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_axp"))
+                .args(["cert", "check", role])
+                .arg(&cert)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let current = check(&[]);
+        assert_eq!(current.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(current.stdout).unwrap().trim(),
+            "status=current window_days=30"
+        );
+        let warning = check(&["1000000"]);
+        assert_eq!(warning.status.code(), Some(3));
+        assert!(
+            warning
+                .stdout
+                .starts_with(b"status=expiring remaining_seconds=")
+        );
+        assert_eq!(check(&["-1"]).status.code(), Some(2));
+        fs::write(&cert, b"PRIVATE-MARKER-AXP").unwrap();
+        let invalid = check(&[]);
+        assert_eq!(invalid.status.code(), Some(1));
+        assert!(invalid.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&invalid.stderr).contains("PRIVATE-MARKER-AXP"));
+    }
+}
+
+#[test]
 fn init_never_replaces_keys() {
     let keys = Keys::new("existing");
     let key = keys.0.join("server.key");

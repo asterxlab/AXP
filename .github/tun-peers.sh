@@ -115,6 +115,7 @@ ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
 cp "$work/server/server.cert" "$work/replacement/"
 cp "$work/replacement/client.cert" "$work/next.cert"
 pin=$(sha256sum "$work/next.cert" | cut -d' ' -f1)
+test "$(quic_admin expiry 1000000 | grep -c 'status=expiring remaining_seconds=')" = 3
 quic_admin rotate 10.99.3.1 next.cert "$pin"
 quic_admin list | grep '10.99.3.1 tun3 offline'
 ip netns exec "${spaces[2]}" ping -c 1 -W 2 10.99.2.2
@@ -228,6 +229,8 @@ if admin rotate 10.99.3.1 next.cert "$(printf '%064d' 0)"; then exit 1; fi
 cp "$work/client2/client.cert" "$work/saved-public"
 cp "$work/client1/client.cert" "$work/client2/client.cert"
 if admin rotate 10.99.3.1 next.cert "$pin"; then exit 1; fi
+cp "$work/broken.cert" "$work/client2/client.cert"
+admin expiry | grep -Fx '10.99.2.1 status=current'
 cp "$work/saved-public" "$work/client2/client.cert"
 cmp "$work/peers" "$work/before-rotation"
 admin list | grep '10.99.3.1 tun3 online'

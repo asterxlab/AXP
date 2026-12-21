@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -159,8 +159,26 @@ fn rotate(
 }
 
 fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> Result<String> {
-    let disk = fs::read_to_string(path)?;
     let fields: Vec<_> = request.split_whitespace().collect();
+    if let ["expiry", args @ ..] = fields.as_slice() {
+        use axp_lab::{Role, tls};
+        let days = match args {
+            [] => tls::DEFAULT_WARNING_DAYS,
+            [value] => value.parse::<u32>()?,
+            _ => return Err(HELP.into()),
+        };
+        // Inspect the applied DER even if the manifest or certificate files changed.
+        let mut rows = Vec::new();
+        for (cert, peer) in current.peers.iter() {
+            let state = tls::check_leaf(cert, Role::Client, days)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|_| "invalid".to_owned());
+            rows.push(format!("{} status={state}", peer.address));
+        }
+        rows.sort();
+        return Ok(format!("window_days={days}\n{}\n", rows.join("\n")));
+    }
+    let disk = fs::read_to_string(path)?;
     if fields == ["list"] {
         let mut rows = Vec::new();
         for peer in current.peers.values() {

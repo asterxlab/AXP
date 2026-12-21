@@ -6,6 +6,7 @@ mod windows;
 
 const HELP: &str = "Usage: axp <command> [arguments]
 
+  cert       Check a pinned certificate offline
   client     Configure or run an AXP client
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
@@ -17,6 +18,60 @@ const HELP: &str = "Usage: axp <command> [arguments]
   tun        Run IP tunnel tools (Linux or Windows)
 
 Use axp <command> --help for component options.";
+
+fn certificate(args: Vec<std::ffi::OsString>) -> io::Result<i32> {
+    use axp_lab::{
+        Role,
+        tls::{self, Validity},
+    };
+    const USAGE: &str = "Usage: axp cert check client|server CERT.der [DAYS]";
+    if args.len() == 1 && args[0] == "--help" {
+        println!(
+            "{USAGE}\nDefault warning window: 30 days. Exit 0 current, 3 expiring, 1 invalid, 2 usage."
+        );
+        return Ok(0);
+    }
+    let usage = || {
+        eprintln!("{USAGE}");
+        Ok(2)
+    };
+    let [command, role, file, extra @ ..] = args.as_slice() else {
+        return usage();
+    };
+    if command != "check" {
+        return usage();
+    }
+    let role = match role.to_str() {
+        Some("client") => Role::Client,
+        Some("server") => Role::Server,
+        _ => return usage(),
+    };
+    let days = match extra {
+        [] => tls::DEFAULT_WARNING_DAYS,
+        [arg] => match arg.to_str().and_then(|s| s.parse::<u32>().ok()) {
+            Some(d) => d,
+            None => return usage(),
+        },
+        _ => return usage(),
+    };
+    let path = std::path::Path::new(file);
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return usage();
+    };
+    let bytes = tls::read_der(path.parent().unwrap_or(std::path::Path::new("")), name)?;
+    let state = tls::check_leaf(&bytes, role, days).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid certificate or unsupported role",
+        )
+    })?;
+    println!("status={state} window_days={days}");
+    Ok(match state {
+        Validity::Current => 0,
+        Validity::Expiring(_) => 3,
+        _ => 1,
+    })
+}
 
 fn run() -> io::Result<i32> {
     let mut args = env::args_os().skip(1);
@@ -36,6 +91,7 @@ fn run() -> io::Result<i32> {
                 .map(|_| 0)
                 .map_err(|e| io::Error::other(e.to_string()));
         }
+        Some("cert") => return certificate(args.collect()),
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
