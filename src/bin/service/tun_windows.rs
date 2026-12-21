@@ -13,6 +13,8 @@ mod dual;
 mod guard;
 #[path = "windows_profile.rs"]
 mod profile;
+#[path = "shutdown_stats.rs"]
+mod shutdown_stats;
 #[path = "wintun.rs"]
 mod wintun;
 const HELP: &str = "axp connect|disconnect PROFILE\naxp tun client|server|quic-client|quic-server IDENTITY_DIR IP:PORT ADAPTER IPV4/PREFIX [IPV6/64] [--kill-switch] (Wintun, Administrator)\naxp tun release-guard IPV4/PREFIX\naxp tun pipe-client|pipe-server IDENTITY_DIR IP:PORT\nBinary stdin/stdout: AXP-IP/0.1 IPv4 frames, including empty polls. One TLS session.";

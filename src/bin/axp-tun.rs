@@ -10,7 +10,7 @@ mod peers;
 #[cfg(target_os = "linux")]
 #[path = "service/tun_profile.rs"]
 mod profile;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 #[path = "service/shutdown_stats.rs"]
 mod shutdown_stats;
 
