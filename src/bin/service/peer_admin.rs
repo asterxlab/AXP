@@ -142,7 +142,11 @@ fn rotate(
     if !enrollment::digest(leaf)?.eq_ignore_ascii_case(expected) {
         return Err("new client certificate SHA-256 mismatch".into());
     }
-    axp_lab::tls::validate_client_leaf(leaf)?;
+    if axp_lab::tls::check_leaf_with_ca(leaf, axp_lab::Role::Client, 0, next.authority.as_deref())?
+        != axp_lab::tls::Validity::Current
+    {
+        return Err("replacement client certificate is not current".into());
+    }
     for (old, peer) in current.peers.iter() {
         if peer.address != ip
             && !next
@@ -232,7 +236,9 @@ fn ensure_fresh(next: &Generation, days: u32) -> Result<()> {
         .server_cert
         .as_deref()
         .ok_or("missing next server identity")?;
-    if tls::check_leaf(leaf, Role::Server, days)? != tls::Validity::Current {
+    if tls::check_leaf_with_ca(leaf, Role::Server, days, next.authority.as_deref())?
+        != tls::Validity::Current
+    {
         return Err("replacement certificate must outlast the renewal window".into());
     }
     Ok(())
@@ -252,7 +258,12 @@ pub(super) fn renew(dir: &Path, path: &Path, current: &mut Generation) -> Result
         return Ok(false);
     };
     if !matches!(
-        tls::check_leaf(active, Role::Server, plan.days)?,
+        tls::check_leaf_with_ca(
+            active,
+            Role::Server,
+            plan.days,
+            current.authority.as_deref()
+        )?,
         tls::Validity::Expiring(_) | tls::Validity::Expired
     ) {
         return Ok(false);
@@ -283,9 +294,10 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         // Inspect the applied DER even if the manifest or certificate files changed.
         let mut rows = Vec::new();
         for (cert, peer) in current.peers.iter() {
-            let state = tls::check_leaf(cert, Role::Client, days)
-                .map(|v| v.to_string())
-                .unwrap_or_else(|_| "invalid".to_owned());
+            let state =
+                tls::check_leaf_with_ca(cert, Role::Client, days, current.authority.as_deref())
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|_| "invalid".to_owned());
             rows.push(format!("{} status={state}", peer.address));
         }
         rows.sort();
@@ -387,6 +399,9 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         return rotate(dir, path, current, ip.parse()?, cert, expected);
     }
     if let ["export", ip, endpoint, requested @ ..] = fields.as_slice() {
+        if current.authority.is_some() {
+            return Err("use a managed profile with server_ca for CA identities".into());
+        }
         let ip = ip.parse()?;
         let endpoint = endpoint.parse()?;
 

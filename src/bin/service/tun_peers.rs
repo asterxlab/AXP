@@ -28,6 +28,7 @@ use crate::profile::Ipv6Profile;
 pub use admin::command;
 use ip::Destinations;
 struct Generation {
+    authority: Option<Vec<u8>>,
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
     server_cert: Option<Vec<u8>>,
@@ -170,6 +171,8 @@ fn load_generation(
     let mut policies = HashMap::new();
     let mut interfaces = HashSet::new();
     let mut identity = None;
+    let mut authority = None;
+    let mut ca_name = None;
     let mut renewal = None;
     for line in text
         .lines()
@@ -177,6 +180,19 @@ fn load_generation(
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let parts: Vec<_> = line.split_whitespace().collect();
+        if let ["authority", file, name, pin] = parts.as_slice() {
+            if authority.is_some() || !peers.is_empty() {
+                return Err("authority must appear once before peers".into());
+            }
+            rustls::pki_types::DnsName::try_from(*name)?;
+            let ca = tls::read_der(manifest.parent().ok_or("missing manifest parent")?, file)?;
+            if !crate::enrollment::digest(&ca)?.eq_ignore_ascii_case(pin) {
+                return Err("CA SHA-256 mismatch".into());
+            }
+            authority = Some(ca);
+            ca_name = Some(*name);
+            continue;
+        }
         if parts.first() == Some(&"server-renewal") {
             if renewal.is_some() {
                 return Err("duplicate server renewal".into());
@@ -235,6 +251,9 @@ fn load_generation(
             manifest.parent().ok_or("missing peer manifest parent")?,
             cert,
         )?;
+        if let Some(ca) = authority.as_deref() {
+            tls::check_leaf_with_ca(&cert, axp_lab::Role::Client, 0, Some(ca))?;
+        }
         if !addresses.insert(ip)
             || !interfaces.insert(interface.to_string())
             || peers.contains_key(&cert)
@@ -288,17 +307,30 @@ fn load_generation(
             Mode::Mixed
         };
         let selected = identity.map_or_else(|| dir.to_owned(), |(slot, _, _)| dir.join(slot));
-        let (config, leaf) = tls::peer_server_identity(&selected, peers.keys().cloned())?;
+        let (config, leaf) = match &authority {
+            Some(ca) => tls::peer_server_identity(&selected, std::iter::once(ca.clone()))?,
+            None => tls::peer_server_identity(&selected, peers.keys().cloned())?,
+        };
         if let Some((_, name, pin)) = identity {
             if !crate::enrollment::digest(&leaf)?.eq_ignore_ascii_case(pin) {
                 return Err("server certificate SHA-256 mismatch".into());
             }
+            if ca_name.is_some_and(|dns| dns != name) {
+                return Err("authority DNS name mismatch".into());
+            }
+        }
+        if let Some(name) = ca_name.or_else(|| identity.map(|(_, name, _)| name)) {
             // An expired source may only be loaded to complete a pending renewal
             // before binding the listener. Live reload always validates the leaf.
-            if let Err(e) = tls::validate_server_leaf(&leaf, name) {
+            if let Err(e) = tls::validate_server_leaf_with_ca(&leaf, name, authority.as_deref()) {
                 if !(startup
                     && renewal.is_some()
-                    && tls::check_leaf(&leaf, axp_lab::Role::Server, 0)? == tls::Validity::Expired)
+                    && tls::check_leaf_with_ca(
+                        &leaf,
+                        axp_lab::Role::Server,
+                        0,
+                        authority.as_deref(),
+                    )? == tls::Validity::Expired)
                 {
                     return Err(e);
                 }
@@ -312,6 +344,7 @@ fn load_generation(
         .map(axp_lab::quic::server_config)
         .transpose()?;
     Ok(Generation {
+        authority,
         renewal,
         server_cert,
         quic_config,
@@ -387,7 +420,12 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
     if current.renewal.is_some() {
         let expired = current.server_cert.as_deref().is_some_and(|leaf| {
             matches!(
-                tls::check_leaf(leaf, axp_lab::Role::Server, 0),
+                tls::check_leaf_with_ca(
+                    leaf,
+                    axp_lab::Role::Server,
+                    0,
+                    current.authority.as_deref()
+                ),
                 Ok(tls::Validity::Expired)
             )
         });

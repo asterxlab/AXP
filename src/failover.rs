@@ -75,20 +75,67 @@ pub fn targets_with_transition(
     next: Option<&str>,
     validate: impl Fn(SocketAddr) -> Result<()>,
 ) -> Result<Vec<Target>> {
+    profile_targets(
+        primary,
+        backups,
+        dir,
+        name,
+        ServerTrust::Pins { pinned, next },
+        validate,
+    )
+}
+
+pub enum ServerTrust<'a> {
+    Pins {
+        pinned: Option<Vec<u8>>,
+        next: Option<&'a str>,
+    },
+    Authority(&'a str),
+}
+
+impl<'a> ServerTrust<'a> {
+    pub fn parse(
+        pinned: Option<Vec<u8>>,
+        next: Option<&'a str>,
+        ca: Option<&'a str>,
+    ) -> Result<Self> {
+        match ca {
+            Some(_) if pinned.is_some() || next.is_some() => {
+                Err("server_ca conflicts with server_cert_der or next_server_cert".into())
+            }
+            Some(file) => Ok(Self::Authority(file)),
+            None => Ok(Self::Pins { pinned, next }),
+        }
+    }
+}
+
+pub fn profile_targets(
+    primary: SocketAddr,
+    backups: Option<&str>,
+    dir: &Path,
+    name: &str,
+    trust: ServerTrust<'_>,
+    validate: impl Fn(SocketAddr) -> Result<()>,
+) -> Result<Vec<Target>> {
     let entries = parse(primary, backups)?;
     for (addr, _) in &entries {
         validate(*addr)?;
     }
-    let next = next
-        .map(|file| -> Result<_> {
-            if file.is_empty() || file.contains(['/', '\\', ':', '@']) || matches!(file, "." | "..")
-            {
-                return Err("expected next_server_cert filename in the identity directory".into());
-            }
-            Ok(tls::read_der(dir, file)?)
-        })
-        .transpose()?;
-    let base = tls::tunnel_client_transition(dir, pinned, name, next)?;
+    let read = |file: &str, field: &str| -> Result<Vec<u8>> {
+        if file.is_empty() || file.contains(['/', '\\', ':', '@']) || matches!(file, "." | "..") {
+            return Err(format!("expected {field} filename in the identity directory").into());
+        }
+        Ok(tls::read_der(dir, file)?)
+    };
+    let base = match trust {
+        ServerTrust::Pins { pinned, next } => tls::tunnel_client_transition(
+            dir,
+            pinned,
+            name,
+            next.map(|f| read(f, "next_server_cert")).transpose()?,
+        )?,
+        ServerTrust::Authority(file) => tls::tunnel_client_ca(dir, name, read(file, "server_ca")?)?,
+    };
     entries
         .into_iter()
         .map(|(address, cert)| {

@@ -512,3 +512,41 @@ On hosts using systemd-resolved in the same network namespace, add `dns=192.168.
 Add `dns_tls_name=resolver.example.org` to require DNS over TLS on this link with the specified certificate name. Without it, the system TLS policy applies. A failed configuration aborts startup and leaves the guard active. Configuration success does not verify the upstream TLS handshake.
 
 Use `axp disconnect PROFILE` for normal shutdown. After a crash, Ctrl+C or a setup error after guard installation, the guard stays active until reconnect or `axp release-guard PROFILE`. Use the same profile file and network namespace. The guard is keyed by the file's device and inode, so release it before deleting or replacing the profile. Rules are runtime-only and must be re-established after reboot.
+
+### Optional offline CA for managed tunnels
+
+Use the workspace CLI. Keep the CA directory offline, including its expiry metadata.
+Run each request on its own device. Transfer only the CSR to the signer and
+verify the device identity and CSR fingerprint independently before signing.
+
+```sh
+axp pki init-ca ca
+axp pki request server axp.test gateway
+axp pki request client alice laptop
+axp pki sign ca server axp.test gateway/server.csr gateway/server.cert 90
+axp pki sign ca client alice laptop/client.csr laptop/client.cert 90
+```
+
+Paths illustrate the exchange. Return each DER certificate to the matching key
+directory. Distribute the public ca.cert through an authenticated channel.
+Keep private keys local. Keys are unencrypted, with Unix directory/file modes
+0700/0600. Restrict inherited Windows ACLs before creating keys. The CA lasts
+ten years (3650 days). Leaves last 1–365 days.
+
+On the Linux server, place ca.cert and the registered client.cert next to the
+peer manifest. Its first line binds the CA fingerprint and server DNS name.
+Replace HEX with the SHA-256 digest of ca.cert from the signer.
+
+```text
+authority ca.cert axp.test HEX
+10.99.1.1 pkitun client.cert 10.99.1.2/30 10.99.1.2/32
+```
+
+Use gateway as the serve-peers or serve-peers-quic identity directory.
+On managed Linux or Windows clients put ca.cert in the client identity
+directory and set server_ca=ca.cert and server_name=axp.test. This replaces
+the primary server pin. Omit server_cert_der and next_server_cert.
+Without server_ca the existing pin behavior remains. CA mode requires manual
+profiles. Peer export supports pinned profiles only. Renewing a client requires
+registering its new leaf. Remove revoked leaves from the peer registry.
+There is no CRL, OCSP or automatic CA rollover.

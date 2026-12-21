@@ -6,6 +6,7 @@ pub mod config;
 pub mod failover;
 mod logging;
 pub mod peer;
+pub mod pki;
 mod resources;
 mod server;
 pub mod soak;

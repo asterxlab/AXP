@@ -258,6 +258,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let name = fields.remove("server_name").unwrap_or("axp.test");
     let pinned = fields.remove("server_cert_der");
     let next = fields.remove("next_server_cert");
+    let ca = fields.remove("server_ca");
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -292,13 +293,12 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         None
     };
     let cert = pinned.map(crate::enrollment::decode).transpose()?;
-    let targets = failover::targets_with_transition(
+    let targets = failover::profile_targets(
         endpoint.into(),
         backups,
         &dir,
         name,
-        cert,
-        next,
+        failover::ServerTrust::parse(cert, next, ca)?,
         |addr| {
             let std::net::SocketAddr::V4(v4) = addr else {
                 return Err("Linux server endpoints require IPv4".into());

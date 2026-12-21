@@ -6,6 +6,7 @@ mod windows;
 
 const HELP: &str = "Usage: axp <command> [arguments]
 
+  pki        Create an offline CA, request or sign certificates
   cert       Check a pinned certificate offline
   client     Configure or run an AXP client
   server     Configure or run an AXP server
@@ -88,6 +89,11 @@ fn run() -> io::Result<i32> {
         #[cfg(windows)]
         Some("connect" | "disconnect") => {
             return windows::run()
+                .map(|_| 0)
+                .map_err(|e| io::Error::other(e.to_string()));
+        }
+        Some("pki") => {
+            return axp_lab::pki::command(args.collect())
                 .map(|_| 0)
                 .map_err(|e| io::Error::other(e.to_string()));
         }

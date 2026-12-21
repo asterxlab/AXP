@@ -66,6 +66,16 @@ pub fn initialize_peer(dir: &Path, role: crate::Role) -> Result<()> {
     )
 }
 fn initialize_roles(dir: &Path, roles: &[&str]) -> Result<()> {
+    create_private_dir(dir)?;
+    for role in roles {
+        let (cert, key) = identity()?;
+        for (suffix, bytes) in [("cert", cert.as_ref()), ("key", key.secret_der())] {
+            write_new(&dir.join(format!("{role}.{suffix}")), bytes)?;
+        }
+    }
+    Ok(())
+}
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
     let mut builder = builder;
@@ -76,21 +86,20 @@ fn initialize_roles(dir: &Path, roles: &[&str]) -> Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)?;
-    for role in roles {
-        let (cert, key) = identity()?;
-        for (suffix, bytes) in [("cert", cert.as_ref()), ("key", key.secret_der())] {
-            use std::io::Write;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(dir.join(format!("{role}.{suffix}")))?;
-            file.write_all(bytes)?;
-        }
+    Ok(())
+}
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 const MAX_DER_BYTES: u64 = 64 * 1024;
@@ -165,6 +174,19 @@ pub fn tunnel_client_transition(
     Ok((client_with_roots(load(dir, "client")?, roots)?, name))
 }
 
+pub fn tunnel_client_ca(
+    dir: &Path,
+    name: &str,
+    ca: Vec<u8>,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    use rustls::pki_types::{DnsName, ServerName};
+    let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
+    Ok((
+        client_with_roots(load(dir, "client")?, trust(ca.into())?)?,
+        name,
+    ))
+}
+
 pub fn client_with_server_cert(dir: &Path, cert: Vec<u8>) -> Result<Arc<ClientConfig>> {
     client_config(load(dir, "client")?, cert.into())
 }
@@ -185,7 +207,7 @@ fn client_verifier(
     Ok(WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build()?)
 }
 
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
@@ -223,12 +245,27 @@ impl std::fmt::Display for Validity {
 /// Check a pinned DER leaf and its intended role, without a private key.
 /// This does not authenticate a remote endpoint or verify a DNS name.
 pub fn check_leaf(bytes: &[u8], role: crate::Role, days: u32) -> Result<Validity> {
-    check_at(bytes, role, days, UnixTime::now())
+    check_leaf_with_ca(bytes, role, days, None)
 }
 
-fn check_at(bytes: &[u8], role: crate::Role, days: u32, now: UnixTime) -> Result<Validity> {
+pub fn check_leaf_with_ca(
+    bytes: &[u8],
+    role: crate::Role,
+    days: u32,
+    ca: Option<&[u8]>,
+) -> Result<Validity> {
+    check_at(bytes, role, days, UnixTime::now(), ca)
+}
+
+fn check_at(
+    bytes: &[u8],
+    role: crate::Role,
+    days: u32,
+    now: UnixTime,
+    ca: Option<&[u8]>,
+) -> Result<Validity> {
     let leaf = CertificateDer::from(bytes);
-    let roots = trust(leaf.clone().into_owned())?;
+    let roots = trust(ca.unwrap_or(bytes).to_vec().into())?;
     let provider = provider();
     match role {
         crate::Role::Client => {
@@ -283,12 +320,15 @@ fn validity(
 }
 
 pub fn validate_server_leaf(bytes: &[u8], name: &str) -> Result<()> {
+    validate_server_leaf_with_ca(bytes, name, None)
+}
+pub fn validate_server_leaf_with_ca(bytes: &[u8], name: &str, ca: Option<&[u8]>) -> Result<()> {
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name)?);
     let leaf = CertificateDer::from(bytes);
     let parsed = rustls::server::ParsedCertificate::try_from(&leaf)?;
     rustls::client::verify_server_name(&parsed, &name)?;
-    let roots = trust(leaf.clone().into_owned())?;
+    let roots = trust(ca.unwrap_or(bytes).to_vec().into())?;
     rustls::client::verify_server_cert_signed_by_trust_anchor(
         &parsed,
         &roots,
@@ -383,7 +423,8 @@ mod tests {
                         cert.der(),
                         role,
                         30,
-                        UnixTime::since_unix_epoch(Duration::from_secs(at))
+                        UnixTime::since_unix_epoch(Duration::from_secs(at)),
+                        None
                     )?,
                     expected
                 );

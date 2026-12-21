@@ -435,3 +435,51 @@ wait "$enrolled"
 admin revoke 10.99.1.1
 if ip -n "$server" link show auto1; then exit 1; fi
 test -z "$(ip -n "$server" -6 route show "$client6/128")"
+
+# A CA authenticates keys. The manifest still authorizes exact client leaves.
+kill "$server_pid"
+wait "$server_pid" || true
+"$bin/axp" pki init-ca "$work/ca"
+"$bin/axp" pki request server axp.test "$work/pki-server"
+"$bin/axp" pki sign "$work/ca" server axp.test "$work/pki-server/server.csr" "$work/pki-server/server.cert" 90
+for id in alice guest; do
+    "$bin/axp" pki request client "$id" "$work/$id"
+    "$bin/axp" pki sign "$work/ca" client "$id" "$work/$id/client.csr" "$work/$id/client.cert" 90
+    cp "$work/ca/ca.cert" "$work/$id/ca.cert"
+done
+ca_pin=$(sha256sum "$work/ca/ca.cert" | cut -d' ' -f1)
+echo "authority ca/ca.cert axp.test $ca_pin" >"$work/pki-peers"
+echo "10.99.1.1 pkitun alice/client.cert 10.99.1.2/30 10.99.1.2/32" >>"$work/pki-peers"
+for mode in serve-peers serve-peers-quic; do
+    ip netns exec "$server" "$bin/axp" tun "$mode" "$work/pki-server" 10.97.0.1:9390 "$work/pki-peers" >"$work/pki.log" 2>&1 &
+    server_pid=$!
+    pids+=("$server_pid")
+    for i in {1..80}; do grep -q '^READY' "$work/pki.log" && break; sleep .05; done
+    grep '^READY' "$work/pki.log"
+    cat >"$work/pki-profile" <<EOF
+interface=axp0
+identity=alice
+address=10.99.1.1/32
+server=10.97.0.1:9390
+routes=10.99.1.2/32
+server_name=axp.test
+server_ca=ca.cert
+reconnect=off
+EOF
+    if [[ "$mode" == serve-peers ]]; then
+        sed 's/identity=alice/identity=guest/' "$work/pki-profile" >"$work/guest-profile"
+        if timeout 8 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/guest-profile"; then exit 1; fi
+        grep 'unregistered peer certificate' "$work/pki.log"
+    else
+        echo transport=quic >>"$work/pki-profile"
+    fi
+    ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/pki-profile" &
+    enrolled=$!
+    pids+=("$enrolled")
+    for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
+    ping_peer 1
+    ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/pki-profile"
+    wait "$enrolled"
+    kill "$server_pid"
+    wait "$server_pid" || true
+done
