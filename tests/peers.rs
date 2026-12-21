@@ -28,6 +28,7 @@ impl Drop for Keys {
             "client.cert",
             "server.key",
             "client.key",
+            "next.cert",
             "server.cfg",
             "client.cfg",
         ] {
@@ -36,6 +37,58 @@ impl Drop for Keys {
         let _ = fs::remove_dir(&self.0);
     }
 }
+#[test]
+fn transition_accepts_only_the_configured_pair_and_isolates_backups() -> axp_lab::Result<()> {
+    use axp_lab::{
+        failover, tls,
+        transport::tcp::{self, Mode},
+    };
+    let current = Keys::new("current");
+    let next = Keys::new("next");
+    let unknown = Keys::new("transition-unknown");
+    let client_cert = fs::read(current.0.join("client.cert"))?;
+    let replacement = fs::read(next.0.join("server.cert"))?;
+    assert!(
+        tls::tunnel_client_transition(
+            &current.0,
+            None,
+            "axp.test",
+            Some(fs::read(current.0.join("server.cert"))?)
+        )
+        .is_err()
+    );
+    fs::write(current.0.join("next.cert"), &replacement)?;
+    let targets = failover::targets_with_transition(
+        "127.0.0.1:9380".parse()?,
+        Some("127.0.0.1:9381@server.cert"),
+        &current.0,
+        "axp.test",
+        None,
+        Some("next.cert"),
+        |_| Ok(()),
+    )?;
+    for (index, identity, allowed) in [
+        (0, &current, true),
+        (0, &next, true),
+        (0, &unknown, false),
+        (1, &next, false),
+        (1, &current, true),
+    ] {
+        let server = tls::server_for_peers(&identity.0, std::iter::once(client_cert.clone()))?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let task = std::thread::spawn(move || {
+            tcp::accept(Mode::Ipv4.server(server), listener.accept().unwrap().0)
+        });
+        let (cc, name) = targets[index].config.clone();
+        let result = tcp::dial(cc, addr, name, Mode::Ipv4);
+        let remote = task.join().unwrap();
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(remote.is_ok(), allowed);
+    }
+    Ok(())
+}
+
 #[test]
 fn offline_certificate_monitor_uses_only_der_and_preserves_exit_codes() {
     let keys = Keys::new("cert-check");

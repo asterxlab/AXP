@@ -133,6 +133,18 @@ pub fn tunnel_client(
     pinned: Option<Vec<u8>>,
     name: &str,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    tunnel_client_transition(dir, pinned, name, None)
+}
+
+pub fn tunnel_client_transition(
+    dir: &Path,
+    pinned: Option<Vec<u8>>,
+    name: &str,
+    next: Option<Vec<u8>>,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    if let Some(bytes) = &next {
+        validate_server_leaf(bytes, name)?;
+    }
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     let cert = match pinned {
@@ -143,7 +155,14 @@ pub fn tunnel_client(
     let parsed = rustls::server::ParsedCertificate::try_from(&cert)?;
     rustls::client::verify_server_name(&parsed, &name)
         .map_err(|_| "server_name does not match server certificate")?;
-    Ok((client_config(load(dir, "client")?, cert)?, name))
+    let mut roots = trust(cert.clone())?;
+    if let Some(bytes) = next {
+        if bytes.as_slice() == cert.as_ref() {
+            return Err("duplicate server certificate".into());
+        }
+        roots.add(bytes.into())?;
+    }
+    Ok((client_with_roots(load(dir, "client")?, roots)?, name))
 }
 
 pub fn client_with_server_cert(dir: &Path, cert: Vec<u8>) -> Result<Arc<ClientConfig>> {
@@ -328,7 +347,10 @@ fn client_config(
     (cert, key): Identity,
     server_cert: CertificateDer<'static>,
 ) -> Result<Arc<ClientConfig>> {
-    let roots = trust(server_cert)?;
+    client_with_roots((cert, key), trust(server_cert)?)
+}
+
+fn client_with_roots((cert, key): Identity, roots: RootCertStore) -> Result<Arc<ClientConfig>> {
     let provider = provider();
     let client = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?

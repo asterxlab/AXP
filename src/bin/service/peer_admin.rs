@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer rotate-server MANIFEST SLOT DNS_NAME SHA256\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer schedule-server MANIFEST SLOT DNS_NAME SHA256 DAYS\naxp peer cancel-renewal MANIFEST\naxp peer rotate-server MANIFEST SLOT DNS_NAME SHA256\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -158,6 +158,119 @@ fn rotate(
     Ok(format!("rotated {ip}\n"))
 }
 
+pub(super) struct Renewal {
+    slot: String,
+    name: String,
+    pin: String,
+    days: u32,
+    source: String,
+    check_after: std::time::Instant,
+}
+impl Renewal {
+    pub(super) fn parse(fields: &[&str]) -> Result<Self> {
+        let ["server-renewal", slot, name, pin, days, source] = fields else {
+            return Err("invalid server-renewal".into());
+        };
+        if slot.contains('/')
+            || *slot == ".."
+            || [pin, source]
+                .iter()
+                .any(|p| p.len() != 64 || !p.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err("invalid server renewal slot or fingerprint".into());
+        }
+        Ok(Self {
+            slot: slot.to_string(),
+            name: name.to_string(),
+            pin: pin.to_string(),
+            days: days.parse()?,
+            source: source.to_string(),
+            check_after: std::time::Instant::now(),
+        })
+    }
+}
+
+fn prepare_server(
+    dir: &Path,
+    path: &Path,
+    current: &Generation,
+    slot: &str,
+    name: &str,
+    pin: &str,
+) -> Result<Generation> {
+    if current.peers.is_empty() {
+        return Err("register a peer before rotating the server".into());
+    }
+    let mut text = format!("server-identity {slot} {name} {pin}\n");
+    for line in current.text.lines().filter(|l| {
+        !matches!(
+            l.split_whitespace().next(),
+            Some("server-identity" | "server-renewal")
+        )
+    }) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let next = load(dir, path, &current.peers, text)?;
+    if next.server_cert == current.server_cert {
+        return Err("server certificate already active".into());
+    }
+    if current.peers.iter().any(|(cert, peer)| {
+        !next
+            .peers
+            .get(cert)
+            .is_some_and(|p| std::sync::Arc::ptr_eq(p, peer))
+    }) {
+        return Err("peer certificate changed; reload or restore it first".into());
+    }
+    Ok(next)
+}
+
+fn ensure_fresh(next: &Generation, days: u32) -> Result<()> {
+    use axp_lab::{Role, tls};
+    let leaf = next
+        .server_cert
+        .as_deref()
+        .ok_or("missing next server identity")?;
+    if tls::check_leaf(leaf, Role::Server, days)? != tls::Validity::Current {
+        return Err("replacement certificate must outlast the renewal window".into());
+    }
+    Ok(())
+}
+
+pub(super) fn renew(dir: &Path, path: &Path, current: &mut Generation) -> Result<bool> {
+    use axp_lab::{Role, tls};
+    let Some(plan) = &mut current.renewal else {
+        return Ok(false);
+    };
+    let now = std::time::Instant::now();
+    if now < plan.check_after {
+        return Ok(false);
+    }
+    plan.check_after = now + Duration::from_secs(60);
+    let Some(active) = &current.server_cert else {
+        return Ok(false);
+    };
+    if !matches!(
+        tls::check_leaf(active, Role::Server, plan.days)?,
+        tls::Validity::Expiring(_) | tls::Validity::Expired
+    ) {
+        return Ok(false);
+    }
+    if !enrollment::digest(active)?.eq_ignore_ascii_case(&plan.source) {
+        return Err("scheduled source identity changed".into());
+    }
+    let plan = current.renewal.as_ref().ok_or("missing renewal plan")?;
+    let next = prepare_server(dir, path, current, &plan.slot, &plan.name, &plan.pin)?;
+    ensure_fresh(&next, plan.days)?;
+    if fs::read_to_string(path)? != current.text {
+        return Err("manifest has unapplied edits".into());
+    }
+    persist(path, &next.text)?;
+    apply(current, next);
+    Ok(true)
+}
+
 fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> Result<String> {
     let fields: Vec<_> = request.split_whitespace().collect();
     if let ["expiry", args @ ..] = fields.as_slice() {
@@ -212,6 +325,12 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                 }
             }
         }
+        if let Some(plan) = &current.renewal {
+            rows.push(format!(
+                "server renewal scheduled slot={} window_days={}",
+                plan.slot, plan.days
+            ));
+        }
         rows.sort();
         let state = if current.text == disk {
             "applied"
@@ -224,32 +343,45 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         return Err("manifest has unapplied edits; reload or restore it first".into());
     }
     if let ["rotate-server", slot, name, pin] = fields.as_slice() {
-        if current.peers.is_empty() {
-            return Err("register a peer before rotating the server".into());
-        }
-        let mut text = format!("server-identity {slot} {name} {pin}\n");
-        for line in disk
-            .lines()
-            .filter(|l| l.split_whitespace().next() != Some("server-identity"))
-        {
-            text.push_str(line);
-            text.push('\n');
-        }
-        let next = load(dir, path, &current.peers, text)?;
-        if next.server_cert == current.server_cert {
-            return Err("server certificate already active".into());
-        }
-        if current.peers.iter().any(|(cert, peer)| {
-            !next
-                .peers
-                .get(cert)
-                .is_some_and(|p| std::sync::Arc::ptr_eq(p, peer))
-        }) {
-            return Err("peer certificate changed; reload or restore it first".into());
-        }
+        let next = prepare_server(dir, path, current, slot, name, pin)?;
         persist(path, &next.text)?;
         apply(current, next);
         return Ok("server certificate rotated\n".into());
+    }
+    if let ["schedule-server", slot, name, pin, days] = fields.as_slice() {
+        let days = days.parse::<u32>()?;
+        if current.renewal.is_some() {
+            return Err("cancel existing renewal first".into());
+        }
+        let next = prepare_server(dir, path, current, slot, name, pin)?;
+        ensure_fresh(&next, days)?;
+        let source = enrollment::digest(
+            current
+                .server_cert
+                .as_deref()
+                .ok_or("missing active identity")?,
+        )?;
+        let line = format!("server-renewal {slot} {name} {pin} {days} {source}");
+        let renewal = Renewal::parse(&line.split_whitespace().collect::<Vec<_>>())?;
+        let text = format!("{line}\n{disk}");
+        persist(path, &text)?;
+        current.text = text;
+        current.renewal = Some(renewal);
+        return Ok("server renewal scheduled\n".into());
+    }
+    if fields == ["cancel-renewal"] {
+        if current.renewal.is_none() {
+            return Err("no scheduled renewal".into());
+        }
+        let text: String = disk
+            .lines()
+            .filter(|l| l.split_whitespace().next() != Some("server-renewal"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        persist(path, &text)?;
+        current.text = text;
+        current.renewal = None;
+        return Ok("server renewal cancelled\n".into());
     }
     if let ["rotate", ip, cert, expected] = fields.as_slice() {
         return rotate(dir, path, current, ip.parse()?, cert, expected);

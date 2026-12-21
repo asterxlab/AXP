@@ -68,6 +68,7 @@ impl Event {
 struct Profile {
     endpoint: SocketAddr,
     backups: Option<String>,
+    next_server_cert: Option<String>,
     selection: failover::Selection,
     identity: PathBuf,
     name: String,
@@ -121,6 +122,7 @@ impl Profile {
             fields.remove("required_delivery"),
         )?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
+        let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
         let backups = fields.remove("backup_servers").map(str::to_owned);
         let reconnect = match fields.remove("reconnect") {
             None | Some("off") => false,
@@ -138,6 +140,7 @@ impl Profile {
         Ok(Self {
             endpoint,
             backups,
+            next_server_cert,
             selection,
             identity,
             name,
@@ -171,12 +174,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let done = Event::open(id, "done", true)?;
     let stop = Event::open(id, "stop", true)?;
     let (local, mask) = axp_core::ip::network(&profile.address)?;
-    let targets = failover::targets(
+    let targets = failover::targets_with_transition(
         profile.endpoint,
         profile.backups.as_deref(),
         &profile.identity,
         &profile.name,
         None,
+        profile.next_server_cert.as_deref(),
         |addr| {
             match addr.ip() {
                 std::net::IpAddr::V4(ip) if u32::from(ip) & mask == local & mask => {

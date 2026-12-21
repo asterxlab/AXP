@@ -340,6 +340,47 @@ To restore the original directory, use
 fingerprint and restore the corresponding client pins. Rotation does not
 revoke existing sessions after a key compromise.
 
+### Schedule a server certificate transition
+
+This is a one-time switch to a pre-issued identity on a running Linux
+multi-peer TCP or QUIC server. It does not request or issue certificates.
+Prepare the new identity as described above. Verify its fingerprint through
+an authenticated channel. Copy only its public DER certificate to each
+client identity directory as next.cert. Add the following to the managed
+Linux or Windows profile and reconnect **before** scheduling the switch.
+
+```ini
+next_server_cert=next.cert
+```
+
+Both certificates must match server_name. The new certificate must already
+be valid. The client loads both when connecting, including when the original
+is embedded in server_cert_der. Backups sharing the primary trust settings
+inherit both certificates. A backup with an explicit @filename keeps its
+own trust settings. Keep the overlap short. Do not use it to retain trust
+in a compromised key.
+
+```sh
+axp peer schedule-server peers.conf next axp.test "$NEW_SHA256" 30
+axp peer list peers.conf
+```
+
+The final argument sets the warning window in days. The server saves one
+server-renewal entry and checks the current certificate at startup and
+approximately every minute. If already due, the switch can happen immediately.
+The replacement must remain valid beyond the window at activation. The server
+rechecks both fingerprints, the new key pair, DNS name, certificate usage,
+peer registry and manifest. A failed check defers activation and logs a
+diagnostic. An expired source with a pending renewal requires a successful
+switch before startup. Success removes the plan, keeps existing sessions
+and selects the replacement for new connections.
+
+Use `axp peer cancel-renewal peers.conf` to cancel a pending plan. Manual
+server rotation also clears it. After a successful switch, replace the
+primary client certificate or reimport a fresh bundle, remove next_server_cert
+and reconnect to retire the old trust. Back up the manifest before upgrading.
+Earlier binaries cannot read server-renewal entries.
+
 ### Rotate a Linux peer certificate
 
 For TCP and QUIC multi-peer servers, generate a fresh client identity on the

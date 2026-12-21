@@ -257,6 +257,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     }
     let name = fields.remove("server_name").unwrap_or("axp.test");
     let pinned = fields.remove("server_cert_der");
+    let next = fields.remove("next_server_cert");
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -291,25 +292,33 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         None
     };
     let cert = pinned.map(crate::enrollment::decode).transpose()?;
-    let targets = failover::targets(endpoint.into(), backups, &dir, name, cert, |addr| {
-        let std::net::SocketAddr::V4(v4) = addr else {
-            return Err("Linux server endpoints require IPv4".into());
-        };
-        let peer = u32::from(*v4.ip());
-        if guard_dns && matches!(v4.port(), 53 | 853) {
-            return Err("guard_dns conflicts with server port".into());
-        }
-        if local & mask == peer & mask {
-            return Err("interface subnet overlaps server address".into());
-        }
-        if networks
-            .iter()
-            .any(|route| network(route).is_ok_and(|(net, mask)| peer & mask == net))
-        {
-            return Err("misaligned route or route covers server address".into());
-        }
-        Ok(())
-    })?;
+    let targets = failover::targets_with_transition(
+        endpoint.into(),
+        backups,
+        &dir,
+        name,
+        cert,
+        next,
+        |addr| {
+            let std::net::SocketAddr::V4(v4) = addr else {
+                return Err("Linux server endpoints require IPv4".into());
+            };
+            let peer = u32::from(*v4.ip());
+            if guard_dns && matches!(v4.port(), 53 | 853) {
+                return Err("guard_dns conflicts with server port".into());
+            }
+            if local & mask == peer & mask {
+                return Err("interface subnet overlaps server address".into());
+            }
+            if networks
+                .iter()
+                .any(|route| network(route).is_ok_and(|(net, mask)| peer & mask == net))
+            {
+                return Err("misaligned route or route covers server address".into());
+            }
+            Ok(())
+        },
+    )?;
     let control = UnixListener::bind_addr(&address)?;
     let device = super::linux::configured(interface, cidr)?;
     if protect {

@@ -31,6 +31,7 @@ struct Generation {
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
     server_cert: Option<Vec<u8>>,
+    renewal: Option<admin::Renewal>,
     quic_config: Option<quinn::ServerConfig>,
     peers: Arc<Registry>,
     config: Option<Arc<rustls::ServerConfig>>,
@@ -153,18 +154,36 @@ fn allocate6(pool: &str, client: Ipv4Addr) -> Result<(std::net::Ipv6Addr, std::n
 }
 
 fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
+    load_generation(dir, manifest, previous, text, false)
+}
+
+fn load_generation(
+    dir: &Path,
+    manifest: &Path,
+    previous: &Registry,
+    text: String,
+    startup: bool,
+) -> Result<Generation> {
     let mut peers = HashMap::new();
     let mut addresses6 = HashSet::new();
     let mut addresses = HashSet::new();
     let mut policies = HashMap::new();
     let mut interfaces = HashSet::new();
     let mut identity = None;
+    let mut renewal = None;
     for line in text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let parts: Vec<_> = line.split_whitespace().collect();
+        if parts.first() == Some(&"server-renewal") {
+            if renewal.is_some() {
+                return Err("duplicate server renewal".into());
+            }
+            renewal = Some(admin::Renewal::parse(&parts)?);
+            continue;
+        }
         if let ["server-identity", slot, name, pin] = parts.as_slice() {
             if identity.is_some()
                 || *slot == ".."
@@ -274,7 +293,16 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
             if !crate::enrollment::digest(&leaf)?.eq_ignore_ascii_case(pin) {
                 return Err("server certificate SHA-256 mismatch".into());
             }
-            tls::validate_server_leaf(&leaf, name)?;
+            // An expired source may only be loaded to complete a pending renewal
+            // before binding the listener. Live reload always validates the leaf.
+            if let Err(e) = tls::validate_server_leaf(&leaf, name) {
+                if !(startup
+                    && renewal.is_some()
+                    && tls::check_leaf(&leaf, axp_lab::Role::Server, 0)? == tls::Validity::Expired)
+                {
+                    return Err(e);
+                }
+            }
         }
         (Some(mode.server(config)), Some(leaf))
     };
@@ -284,6 +312,7 @@ fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Resul
         .map(axp_lab::quic::server_config)
         .transpose()?;
     Ok(Generation {
+        renewal,
         server_cert,
         quic_config,
         policies,
@@ -334,18 +363,42 @@ fn update(
             Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
         }
     }
+    match admin::renew(dir, manifest, current) {
+        Ok(true) => {
+            publish(current);
+            eprintln!("AXP-IP scheduled server renewal applied");
+        }
+        Ok(false) => {}
+        Err(e) => eprintln!("AXP-IP scheduled server renewal deferred: {e}"),
+    }
     Ok(())
 }
 
 pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Result<()> {
     let canonical_manifest = manifest.canonicalize()?;
     let manifest = canonical_manifest.as_path();
-    let mut current = load(
+    let mut current = load_generation(
         dir,
         manifest,
         &Registry::new(),
         std::fs::read_to_string(manifest)?,
+        true,
     )?;
+    if current.renewal.is_some() {
+        let expired = current.server_cert.as_deref().is_some_and(|leaf| {
+            matches!(
+                tls::check_leaf(leaf, axp_lab::Role::Server, 0),
+                Ok(tls::Validity::Expired)
+            )
+        });
+        match admin::renew(dir, manifest, &mut current) {
+            Ok(true) => eprintln!("AXP-IP scheduled server renewal applied at startup"),
+            Ok(false) if expired => return Err("expired server identity requires renewal".into()),
+            Err(e) if expired => return Err(e),
+            Err(e) => eprintln!("AXP-IP scheduled server renewal deferred: {e}"),
+            Ok(false) => {}
+        }
+    }
     // Linux SIGHUP. The handler only sets an atomic flag.
     if unsafe { signal(1, on_reload) } == usize::MAX {
         return Err(io::Error::last_os_error().into());

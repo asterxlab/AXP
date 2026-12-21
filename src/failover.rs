@@ -63,11 +63,32 @@ pub fn targets(
     pinned: Option<Vec<u8>>,
     validate: impl Fn(SocketAddr) -> Result<()>,
 ) -> Result<Vec<Target>> {
+    targets_with_transition(primary, backups, dir, name, pinned, None, validate)
+}
+
+pub fn targets_with_transition(
+    primary: SocketAddr,
+    backups: Option<&str>,
+    dir: &Path,
+    name: &str,
+    pinned: Option<Vec<u8>>,
+    next: Option<&str>,
+    validate: impl Fn(SocketAddr) -> Result<()>,
+) -> Result<Vec<Target>> {
     let entries = parse(primary, backups)?;
     for (addr, _) in &entries {
         validate(*addr)?;
     }
-    let base = tls::tunnel_client(dir, pinned, name)?;
+    let next = next
+        .map(|file| -> Result<_> {
+            if file.is_empty() || file.contains(['/', '\\', ':', '@']) || matches!(file, "." | "..")
+            {
+                return Err("expected next_server_cert filename in the identity directory".into());
+            }
+            Ok(tls::read_der(dir, file)?)
+        })
+        .transpose()?;
+    let base = tls::tunnel_client_transition(dir, pinned, name, next)?;
     entries
         .into_iter()
         .map(|(address, cert)| {

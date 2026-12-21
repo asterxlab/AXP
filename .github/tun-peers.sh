@@ -121,6 +121,11 @@ pin=$(sha256sum "$work/next.cert" | cut -d' ' -f1)
 test "$(quic_admin expiry 1000000 | grep -c 'status=expiring remaining_seconds=')" = 3
 quic_admin rotate 10.99.3.1 next.cert "$pin"
 quic_admin list | grep '10.99.3.1 tun3 offline'
+quic_admin schedule-server next axp.test "$new_pin" 30
+grep -q '^server-renewal ' "$work/udp-peers"
+quic_admin list | grep -Fx "server renewal scheduled slot=next window_days=30"
+quic_admin cancel-renewal
+if grep -q '^server-renewal ' "$work/udp-peers"; then exit 1; fi
 quic_admin rotate-server next axp.test "$new_pin"
 ip netns exec "${spaces[2]}" ping -c 1 -W 2 10.99.2.2
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
@@ -267,10 +272,13 @@ rotated_client=$!
 pids+=("$rotated_client")
 ping_peer 3
 ping_peer 2
+admin schedule-server . axp.test "$original_pin" 30
 kill "$server_pid"
 wait "$server_pid" || true
 start_server
 ping_peer 3
+admin list | grep -Fx "server renewal scheduled slot=. window_days=30"
+admin cancel-renewal
 if ip netns exec "${spaces[2]}" ping -c 1 -W 1 10.99.2.2; then exit 1; fi
 admin rotate-server . axp.test "$original_pin"
 ping_peer 2
@@ -390,12 +398,28 @@ grep -Fx AXP-ENROLL-2 "$work/enroll6"
 "$bin/axp" import "$work/enroll6" "$work/new-client" "$work/imported6" "$hash"
 grep -Fx "address6=$client6/128" "$work/imported6"
 grep -Fx "routes6=$server6/128,fd72::/64" "$work/imported6"
+cp "$work/server/next/server.cert" "$work/new-client/next.cert"
+echo 'next_server_cert=next.cert' >>"$work/imported6"
 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/imported6" &
 enrolled=$!
 pids+=("$enrolled")
 for i in {1..100}; do ip -n "${spaces[1]}" -6 route get "$server6" 2>/dev/null | grep -q 'dev axp0' && break; sleep .05; done
 for stage in initial restart; do
     if [[ "$stage" == restart ]]; then
+        # A short-lived lab identity makes the renewal immediately due.
+        mkdir -m 700 "$work/server/short"
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj /CN=axp.test -addext subjectAltName=DNS:axp.test -addext basicConstraints=critical,CA:FALSE \
+            -keyout "$work/key.pem" -outform DER -out "$work/server/short/server.cert"
+        openssl pkcs8 -topk8 -nocrypt -in "$work/key.pem" -outform DER -out "$work/server/short/server.key"
+        short_pin=$(sha256sum "$work/server/short/server.cert" | cut -d' ' -f1)
+        if admin schedule-server short axp.test "$short_pin" 30; then exit 1; fi
+        admin rotate-server short axp.test "$short_pin"
+        admin schedule-server next axp.test "$new_pin" 30
+        for i in {1..80}; do grep -q '^server-identity next ' "$work/peers" && break; sleep .05; done
+        grep -Fx "server-identity next axp.test $new_pin" "$work/peers"
+        if grep -q '^server-renewal ' "$work/peers"; then exit 1; fi
+        ping_peer 1
         kill "$server_pid"
         wait "$server_pid" || true
         start_server
