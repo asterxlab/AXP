@@ -123,6 +123,35 @@ for action in crash disconnect; do
         ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
     fi
 done
+# Hold a real TCP open in SYN-SENT in the isolated server namespace.
+ip netns exec "$server" nft -f - <<'EOF'
+table ip axp_pending {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        tcp dport 9381 drop
+    }
+}
+EOF
+ip netns exec "$client" "$bin/axp" connect "$work/dual" >"$work/pending.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+pending_tcp() {
+    ip netns exec "$client" ss -Hnt state syn-sent | grep -q '10.93.0.2:9381'
+}
+for i in {1..60}; do
+    if pending_tcp; then break; fi
+    kill -0 "$managed" || { cat "$work/pending.log"; exit 1; }
+    sleep .05
+done
+pending_tcp
+# Finish before the control loop's 2.5 s forced exit and 5 s dial deadline.
+ip netns exec "$client" timeout 2 "$bin/axp" disconnect "$work/dual"
+wait "$managed"
+if pending_tcp; then exit 1; fi
+if ip -n "$client" link show axp6; then exit 1; fi
+ip netns exec "$server" nft delete table ip axp_pending
+ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 # TCP-only endpoint. Auto mode keeps the same protected TUN during selection.
 cp "$work/dual" "$work/auto"
 echo transport=auto >>"$work/auto"

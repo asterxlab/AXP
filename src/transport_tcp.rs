@@ -44,20 +44,57 @@ pub fn dial(
     name: ServerName<'static>,
     mode: Mode,
 ) -> Result<(Connection, TcpStream)> {
-    dial_until(config, address, name, mode, || Ok(false))
+    let client = prepare_client(config, name, mode)?;
+    let socket = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
+    authenticate(Connection::Client(client), socket, || Ok(false))
 }
 
 #[derive(Debug)]
 pub(super) struct Cancelled;
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TLS handshake cancelled")
+        f.write_str("TCP/TLS connection cancelled")
     }
 }
 impl std::error::Error for Cancelled {}
 
-pub fn dial_until(
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn prepare_client(
     mut config: Arc<ClientConfig>,
+    name: ServerName<'static>,
+    mode: Mode,
+) -> Result<ClientConnection> {
+    Arc::make_mut(&mut config).alpn_protocols = mode.protocols();
+    Ok(ClientConnection::new(config, name)?)
+}
+
+// Poll one connect attempt throughout. Dropping the future closes the pending socket.
+async fn wait_for_connect<T>(
+    opening: impl Future<Output = io::Result<T>>,
+    limit: Duration,
+    stop: impl Fn() -> Result<bool>,
+) -> Result<T> {
+    let mut check = tokio::time::interval(Duration::from_millis(50));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let deadline = tokio::time::sleep(limit);
+    tokio::pin!(opening, deadline);
+    loop {
+        tokio::select! {
+            biased;
+            _=check.tick()=>if stop()? {return Err(Cancelled.into())},
+            _=&mut deadline=>return Err(io::Error::from(io::ErrorKind::TimedOut).into()),
+            result=&mut opening=>{
+                if stop()? {return Err(Cancelled.into())}
+                return Ok(result?)
+            }
+        }
+    }
+}
+
+/// Blocking managed dial. Run on a synchronous worker outside a Tokio runtime.
+pub fn dial_until(
+    config: Arc<ClientConfig>,
     address: SocketAddr,
     name: ServerName<'static>,
     mode: Mode,
@@ -66,9 +103,23 @@ pub fn dial_until(
     if stop()? {
         return Err(Cancelled.into());
     }
-    Arc::make_mut(&mut config).alpn_protocols = mode.protocols();
-    let client = ClientConnection::new(config, name)?;
-    let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+    let client = prepare_client(config, name, mode)?;
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err("dial_until requires a synchronous worker".into());
+    }
+    let socket = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            wait_for_connect(
+                tokio::net::TcpStream::connect(address),
+                CONNECT_TIMEOUT,
+                &stop,
+            )
+            .await
+        })?
+        .into_std()?;
+    socket.set_nonblocking(false)?;
     authenticate(Connection::Client(client), socket, stop)
 }
 
@@ -241,6 +292,52 @@ fn exchange_settings(
                 format!("AXP-IP negotiation: {code:?}"),
             )
             .into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{Failure, classify};
+    use std::cell::Cell;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pending_connect_is_dropped_on_cancellation_and_timeout() {
+        struct Attempt<'a>(&'a Cell<bool>);
+        impl Drop for Attempt<'_> {
+            fn drop(&mut self) {
+                self.0.set(true)
+            }
+        }
+        for cancel in [true, false] {
+            let dropped = Cell::new(false);
+            let started = Cell::new(false);
+            let attempt = Attempt(&dropped);
+            let opening = async {
+                let _attempt = attempt;
+                started.set(true);
+                std::future::pending::<io::Result<()>>().await
+            };
+            let limit = if cancel {
+                CONNECT_TIMEOUT
+            } else {
+                Duration::from_millis(100)
+            };
+            let err = wait_for_connect(opening, limit, || Ok(cancel && started.get()))
+                .await
+                .unwrap_err();
+            assert!(started.get() && dropped.get());
+            let failure = classify(err.as_ref());
+            assert_eq!(
+                failure,
+                if cancel {
+                    Failure::Cancelled
+                } else {
+                    Failure::Timeout
+                }
+            );
+            assert_eq!(failure.retryable(), !cancel);
         }
     }
 }

@@ -295,3 +295,33 @@ fn ordered_profile_accepts_each_ipv4_alpn_and_rejects_unknown_versions() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn managed_dial_skips_socket_when_stopped_and_completes_tls_when_active() -> Result<()> {
+    let (config, server) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let err = tcp::dial_until(
+        config.clone(),
+        addr,
+        "axp.test".try_into()?,
+        Mode::Ipv4,
+        || Ok(true),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(classify(err.as_ref()), Failure::Cancelled);
+    listener.set_nonblocking(true)?;
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    listener.set_nonblocking(false)?;
+    let peer =
+        thread::spawn(move || tcp::accept(Mode::Ipv4.server(server), listener.accept().unwrap().0));
+    let (client, _socket) =
+        tcp::dial_until(config, addr, "axp.test".try_into()?, Mode::Ipv4, || {
+            Ok(false)
+        })?;
+    let (remote, _peer_socket) = peer.join().unwrap()?;
+    assert_eq!(client.alpn_protocol(), Some(ip::session::ALPN));
+    assert_eq!(remote.alpn_protocol(), client.alpn_protocol());
+    Ok(())
+}
