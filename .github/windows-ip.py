@@ -93,6 +93,20 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         rejected = subprocess.run(connect, capture_output=True, timeout=10)
         assert rejected.returncode and message.encode() in rejected.stderr, rejected.stderr
 
+    # A matching DNS name alone is insufficient. Use a different trusted leaf
+    # and verify rejection before Wintun is loaded or a persistent guard installed.
+    other = root / "untrusted"
+    subprocess.run([BIN / "axp-server.exe", "init-peer", other], check=True)
+    for file in (root / "client").glob("client.*"):
+        shutil.copy(file, other)
+    server = launch("server", "127.0.0.1:0")
+    configure(server.stderr.readline().decode().split()[1])
+    profile.write_text(profile.read_text(encoding="utf-8-sig").replace(
+        "identity=client", "identity=untrusted"), encoding="utf-8")
+    rejected = subprocess.run(connect, capture_output=True, timeout=15)
+    assert rejected.returncode and b"certificate" in rejected.stderr.lower(), rejected.stderr
+    assert b"guard installed" not in rejected.stderr, rejected.stderr
+
     if "--wintun" in sys.argv:
         # Run just the elevated driver test beside the verified DLL. Keep
         # production binaries and Cargo's shared dependency directory unchanged.

@@ -12,6 +12,30 @@ use std::{
 };
 
 #[test]
+fn device_activation_is_once_per_profile_even_after_setup_error() -> Result<()> {
+    use axp_lab::transport::SessionDevice;
+
+    let device = SessionDevice::default();
+    assert!(device.active().is_err());
+    let first = device.activate(|| Ok(String::from("adapter")))?;
+    let retry = device.activate(|| panic!("reopened during reconnect"))?;
+    assert!(std::ptr::eq(first, retry));
+    assert!(device.is_active());
+
+    let failed = SessionDevice::<()>::default();
+    let err = failed
+        .activate(|| Err("route conflict".into()))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "route conflict");
+    let retry = failed
+        .activate(|| panic!("replayed partial setup"))
+        .unwrap_err();
+    assert_eq!(retry.to_string(), "route conflict");
+    assert!(!failed.is_active());
+    Ok(())
+}
+
+#[test]
 fn profile_never_promises_a_capability_missing_from_fallback() {
     for (value, ordered, independent) in [
         ("tcp", true, false),

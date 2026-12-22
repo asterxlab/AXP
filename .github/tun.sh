@@ -11,8 +11,8 @@ cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     wait || true
     for ns in "${spaces[@]}"; do ip netns del "$ns"; done
-    rm -f "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
-    rmdir "$work"/{client,server,backup} "$work" 2>/dev/null || true
+    rm -f "$work"/untrusted/* "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
+    rmdir "$work"/{client,server,backup,untrusted} "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
 for ns in "$client" "$server"; do
@@ -248,6 +248,9 @@ for i in {1..60}; do
     sleep .05
 done
 pending_tcp
+if ip -n "$client" link show axp6; then exit 1; fi
+ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2
 # Finish before the control loop's 2.5 s forced exit and 5 s dial deadline.
 ip netns exec "$client" timeout 2 "$bin/axp" disconnect "$work/dual"
 wait "$managed"
@@ -256,7 +259,7 @@ if ip -n "$client" link show axp6; then exit 1; fi
 ip netns exec "$server" nft delete table ip axp_pending
 ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
-# TCP-only endpoint. Auto mode keeps the same protected TUN during selection.
+# TCP-only endpoint. Auto mode activates the TUN after authenticated fallback.
 cp "$work/dual" "$work/auto"
 echo transport=auto >>"$work/auto"
 ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
@@ -292,6 +295,21 @@ start_quic() {
     grep '^READY' "$work/server.log"
 }
 start_quic server 9382
+# A valid local name with a different trust anchor must fail at the live handshake.
+mkdir "$work/untrusted"
+cp "$work/client/client."* "$work/untrusted/"
+cp "$work/backup/server.cert" "$work/untrusted/"
+for transport in quic auto; do
+    sed -e 's/identity=client/identity=untrusted/' -e '/^backup_servers=/d' \
+        -e '/^required_delivery=/d' -e "s/transport=quic/transport=$transport/" "$work/dual" >"$work/bad6"
+    if ip netns exec "$client" timeout 10 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
+    grep -Ei 'certificate|issuer|signature|crypto' "$work/error6"
+    if grep -q 'trying TCP' "$work/error6"; then exit 1; fi
+    if ip -n "$client" link show axp6; then exit 1; fi
+    ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2
+done
+rm "$work/untrusted/"*
+rmdir "$work/untrusted"
 ip netns exec "$client" "$bin/axp" connect "$work/dual" >"$work/client.log" 2>&1 &
 managed=$!
 pids+=("$managed")

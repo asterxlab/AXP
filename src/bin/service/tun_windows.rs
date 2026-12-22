@@ -95,20 +95,29 @@ pub fn run() -> Result<()> {
             "client" | "quic-client" => false,
             _ => return Err(HELP.into()),
         };
-        let adapter = wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6)?;
+        let device = axp_lab::transport::SessionDevice::default();
+        let activate = || {
+            device
+                .activate(|| wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6))
+        };
         if role.starts_with("quic-") {
-            return axp_lab::quic::run(
+            return axp_lab::quic::run_with_device(
                 server,
                 dir.as_ref(),
                 endpoint,
-                |buf| adapter.read(buf),
-                |data| adapter.write(data),
+                |buf| device.active()?.read(buf),
+                |data| device.active()?.write(data),
+                || activate().map(|_| ()),
             );
         }
+        if server {
+            activate()?;
+        }
         let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint)?;
+        let adapter = activate()?;
         if address6.is_some() {
             return dual::pump(
-                &adapter,
+                adapter,
                 tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
                 || Ok(false),
             );

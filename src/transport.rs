@@ -4,6 +4,36 @@ use std::{error::Error, io};
 #[path = "transport_tcp.rs"]
 pub mod tcp;
 
+/// Shared by TCP and QUIC on the same worker. Keep the device across reconnects
+/// and never replay partial setup when a system operation fails.
+pub struct SessionDevice<T>(std::cell::OnceCell<std::result::Result<T, String>>);
+
+impl<T> Default for SessionDevice<T> {
+    fn default() -> Self {
+        Self(std::cell::OnceCell::new())
+    }
+}
+
+impl<T> SessionDevice<T> {
+    pub fn activate(&self, open: impl FnOnce() -> Result<T>) -> Result<&T> {
+        self.0
+            .get_or_init(|| open().map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| e.clone().into())
+    }
+
+    pub fn active(&self) -> io::Result<&T> {
+        self.0
+            .get()
+            .and_then(|result| result.as_ref().ok())
+            .ok_or_else(|| io::Error::other("adapter not activated"))
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active().is_ok()
+    }
+}
+
 /// Nonblocking authenticated byte stream for a negotiated AXP-IP duplex session.
 /// Read consumes buffered plaintext. The readiness methods return false on
 /// WouldBlock and propagate terminal errors without replaying a partial write.

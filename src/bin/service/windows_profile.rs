@@ -209,13 +209,18 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         .protect
         .then(|| Guard::acquire(&profile.address))
         .transpose()?;
-    let adapter = Adapter::open(
-        &profile.interface,
-        &profile.address,
-        profile.endpoint,
-        guard.as_ref(),
-        profile.address6,
-    )?;
+    let device = axp_lab::transport::SessionDevice::default();
+    let activate = || {
+        device.activate(|| {
+            Adapter::open(
+                &profile.interface,
+                &profile.address,
+                profile.endpoint,
+                guard.as_ref(),
+                profile.address6,
+            )
+        })
+    };
     failover::run_selected(
         &targets,
         profile.selection,
@@ -236,12 +241,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     mode,
                     || stop.wait(0),
                 )?;
+                let adapter = activate()?;
                 if let Some(sample) = observation {
                     sample.connected();
                 }
                 if profile.address6.is_some() {
                     super::dual::pump(
-                        &adapter,
+                        adapter,
                         tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
                         || stop.wait(0),
                     )
@@ -261,15 +267,16 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     dual: profile.address6.is_some(),
                     reconnect: false,
                 };
-                let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.read(buf);
-                let write = |packet: &[u8]| adapter.write(packet);
-                managed.drive_profile(
+                let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read(buf);
+                let write = |packet: &[u8]| device.active()?.write(packet);
+                managed.drive_authenticated(
                     read,
                     write,
                     || stop.wait(0),
                     (profile.transport == Transport::Auto).then_some(session),
                     observation,
                     profile.independent,
+                    || activate().map(|_| ()),
                 )?;
             } else {
                 session()?;
@@ -277,8 +284,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             Ok(())
         },
     )?;
-    drop(adapter);
-    if let Some(guard) = guard {
+    let installed = device.is_active();
+    drop(device);
+    if installed && let Some(guard) = guard {
         guard.update(None)?;
     }
     done.signal()

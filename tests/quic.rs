@@ -448,11 +448,14 @@ async fn automatic_selection_rejects_untrusted_server_without_tcp() -> Result<()
             dual: false,
             reconnect: false,
         };
-        profile.run_auto(
-            |_| Ok(0),
-            |_| Ok(()),
+        profile.drive_authenticated(
+            |_| panic!("read before authentication"),
+            |_| panic!("write before authentication"),
             || Ok(false),
-            || panic!("certificate failure dialed TCP"),
+            Some(|| panic!("certificate failure dialed TCP")),
+            None,
+            false,
+            || panic!("device activated before authentication"),
         )
     });
     let incoming = timeout(Duration::from_secs(5), endpoint.accept())

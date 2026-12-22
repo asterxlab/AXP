@@ -305,12 +305,27 @@ impl Managed {
 
     pub fn drive_profile(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+        independent: bool,
+    ) -> Result<()> {
+        self.drive_authenticated(read, write, stop, tcp, observation, independent, || Ok(()))
+    }
+
+    /// Activate the device only on the authenticated QUIC connection used for I/O.
+    /// A TCP fallback must activate its device after its own handshake.
+    pub fn drive_authenticated(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         mut tcp: Option<impl FnMut() -> Result<()>>,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
+        activate: impl Fn() -> Result<()>,
     ) -> Result<()> {
         if independent && tcp.is_some() {
             return Err("independent delivery cannot fall back to TCP".into());
@@ -326,6 +341,7 @@ impl Managed {
                 tcp.is_some(),
                 observation,
                 independent,
+                &activate,
             ) {
                 Ok(Outcome::Stopped) => break,
                 Ok(Outcome::TryTcp) => {
@@ -370,6 +386,7 @@ impl Managed {
         automatic: bool,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
+        activate: impl Fn() -> Result<()>,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -409,6 +426,7 @@ impl Managed {
                     } else {
                         Vec::new()
                     };
+                    activate()?;
                     if let Some(sample) = observation {
                         sample.connected();
                         let report = || {
@@ -453,8 +471,19 @@ pub fn run(
     listen: bool,
     dir: &Path,
     addr: SocketAddr,
+    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<()> {
+    run_with_device(listen, dir, addr, read, write, || Ok(()))
+}
+
+pub fn run_with_device(
+    listen: bool,
+    dir: &Path,
+    addr: SocketAddr,
     mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
+    activate: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -462,6 +491,7 @@ pub fn run(
         .block_on(async {
             let endpoint;
             if listen {
+                activate()?;
                 endpoint = server(addr, tls::server(dir)?)?;
                 println!("READY {}", endpoint.local_addr()?);
                 loop {
@@ -485,6 +515,7 @@ pub fn run(
                 )?;
                 let connection =
                     timeout(Duration::from_secs(8), endpoint.connect(addr, "axp.test")?).await??;
+                activate()?;
                 pump(connection, read, write).await
             }
         })

@@ -319,48 +319,59 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         },
     )?;
     let control = UnixListener::bind_addr(&address)?;
-    let device = super::linux::configured(interface, cidr)?;
-    if protect {
-        guard.install(
-            interface,
-            &networks,
-            ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
-            block_ipv6,
-            guard_dns,
-        )?;
-    }
-    if let Some(profile) = ipv6 {
-        profile.configure(interface)?;
-    }
-    for route in networks {
-        if !std::process::Command::new("ip")
-            .args(["route", "add", route, "dev", interface])
-            .status()?
-            .success()
-        {
-            return Err("could not install profile route".into());
-        }
-    }
-    if let Some(resolver) = resolver {
-        resolver.configure(interface)?;
-    }
     let name = name.to_owned();
-    let mut tcp_device = if transport != Transport::Quic {
-        Some(device.try_clone()?)
-    } else {
-        None
-    };
+    let interface = interface.to_owned();
+    let cidr = cidr.to_owned();
+    let routes = routes.to_owned();
+    let worker_guard = guard::Guard::new(meta.dev(), meta.ino());
+    let installed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_installed = installed.clone();
     let worker = std::thread::spawn(move || {
         let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
+        let adapter = axp_lab::transport::SessionDevice::default();
+        let activate = || {
+            adapter.activate(|| {
+                let interface = interface.as_str();
+                let cidr = cidr.as_str();
+                let networks: Vec<_> = routes.split(',').map(str::trim).collect();
+                let device = super::linux::configured(interface, cidr)?;
+                if protect {
+                    worker_guard.install(
+                        interface,
+                        &networks,
+                        ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
+                        block_ipv6,
+                        guard_dns,
+                    )?;
+                }
+                if let Some(profile) = &ipv6 {
+                    profile.configure(interface)?;
+                }
+                for route in networks {
+                    if !std::process::Command::new("ip")
+                        .args(["route", "add", route, "dev", interface])
+                        .status()?
+                        .success()
+                    {
+                        return Err("could not install profile route".into());
+                    }
+                }
+                if let Some(resolver) = &resolver {
+                    resolver.configure(interface)?;
+                }
+                worker_installed.store(protect, std::sync::atomic::Ordering::Release);
+                Ok(device)
+            })
+        };
         let result = failover::run_selected(
             &targets,
             selection,
             reconnect,
             stop,
             |target, observation| {
-                let mut tcp = || {
+                let tcp = || {
                     super::linux::client_once(
-                        tcp_device.as_mut().ok_or("missing TCP adapter")?,
+                        || Ok(activate()?.try_clone()?),
                         target.config.0.clone(),
                         target.address,
                         target.config.1.clone(),
@@ -371,8 +382,6 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 if transport == Transport::Tcp {
                     return tcp();
                 }
-                let mut reader = &device;
-                let mut writer = &device;
                 use std::io::Write;
                 let managed = axp_lab::quic::Managed {
                     endpoint: target.address,
@@ -381,20 +390,21 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     dual,
                     reconnect: false,
                 };
-                let read = |buf: &mut [u8; axp_core::ip::MTU]| reader.read(buf);
+                let read = |buf: &mut [u8; axp_core::ip::MTU]| adapter.active()?.read(buf);
                 let write = |packet: &[u8]| {
-                    if writer.write(packet)? != packet.len() {
+                    if adapter.active()?.write(packet)? != packet.len() {
                         return Err(std::io::Error::other("short TUN write"));
                     }
                     Ok(())
                 };
-                managed.drive_profile(
+                managed.drive_authenticated(
                     read,
                     write,
                     stop,
                     (transport == Transport::Auto).then_some(tcp),
                     observation,
                     independent,
+                    || activate().map(|_| ()),
                 )
             },
         );
@@ -411,7 +421,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             while !worker.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            if protect {
+            if installed.load(std::sync::atomic::Ordering::Acquire) {
                 guard.release()?;
             }
             std::process::exit(0);

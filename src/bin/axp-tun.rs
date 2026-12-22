@@ -146,14 +146,18 @@ mod linux {
         let address: SocketAddr = address.parse()?;
         match role.as_str() {
             "quic-client" | "quic-server" => {
-                let mut reader = attach(interface, false)?;
-                let mut writer = reader.try_clone()?;
-                axp_lab::quic::run(
+                let device = axp_lab::transport::SessionDevice::<File>::default();
+                axp_lab::quic::run_with_device(
                     role == "quic-server",
                     dir.as_ref(),
                     address,
-                    |buf| reader.read(buf),
-                    |bytes| deliver(&mut writer, bytes),
+                    |buf| device.active()?.read(buf),
+                    |bytes| deliver(device.active()?, bytes),
+                    || {
+                        device
+                            .activate(|| Ok(attach(interface, false)?))
+                            .map(|_| ())
+                    },
                 )
             }
             "serve-peers" | "serve-peers-quic" => super::peers::serve(
@@ -182,7 +186,7 @@ mod linux {
                 }
             }
             "client" | "client-dual" => client(
-                attach(interface, false)?,
+                interface,
                 tls::client(dir.as_ref())?,
                 address,
                 "axp.test".try_into()?,
@@ -193,7 +197,7 @@ mod linux {
     }
 
     pub(super) fn client_once(
-        tunnel: &mut File,
+        activate: impl FnOnce() -> Result<File>,
         cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
@@ -207,19 +211,24 @@ mod linux {
         if let Some(sample) = observation {
             sample.connected();
         }
-        session(tunnel, conn, socket, "client")
+        session(&mut activate()?, conn, socket, "client")
     }
 
     pub(super) fn client(
-        mut tunnel: File,
+        interface: &str,
         cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
         dual: bool,
     ) -> Result<()> {
+        let device = axp_lab::transport::SessionDevice::default();
         loop {
             if let Err(error) = client_once(
-                &mut tunnel,
+                || {
+                    Ok(device
+                        .activate(|| Ok(attach(interface, false)?))?
+                        .try_clone()?)
+                },
                 cfg.clone(),
                 address,
                 server_name.clone(),
@@ -310,7 +319,7 @@ mod linux {
         }
     }
 
-    pub(super) fn deliver(tunnel: &mut File, packet: &[u8]) -> io::Result<()> {
+    pub(super) fn deliver(mut tunnel: &File, packet: &[u8]) -> io::Result<()> {
         if packet.is_empty() {
             return Ok(());
         }
