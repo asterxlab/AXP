@@ -62,3 +62,116 @@ fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn managed_server_identity_matrix() -> axp_lab::Result<()> {
+    use axp_lab::{failover, quic};
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use std::time::Duration;
+
+    for invalid in ["", "127.0.0.1", "::1", "bad..name"] {
+        assert!(tls::profile_server_name(Some(invalid)).is_err());
+    }
+    let root = std::env::temp_dir().join(format!("axp-sni-{}", std::process::id()));
+    tls::initialize(&root)?;
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let signing = KeyPair::generate()?;
+    fs::write(root.join("ca.cert"), ca.self_signed(&signing)?.der())?;
+    let mut other_ca = ca.clone();
+    other_ca
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Untrusted CA");
+    let other = Issuer::new(other_ca, KeyPair::generate()?);
+    let issuer = Issuer::new(ca, signing);
+    let key = KeyPair::generate()?;
+    fs::write(root.join("server.key"), key.serialize_der())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    for (configured, scenario) in [
+        (None, "valid"),
+        (Some("vpn.example.test"), "valid"),
+        (Some("vpn.example.test"), "wrong-san"),
+        (Some("vpn.example.test"), "expired"),
+        (Some("vpn.example.test"), "future"),
+        (Some("vpn.example.test"), "unknown-ca"),
+    ] {
+        let reason = match scenario {
+            "wrong-san" => "not valid for name",
+            "expired" => "certificate expired",
+            "future" => "not valid yet",
+            "unknown-ca" => "UnknownIssuer",
+            "valid" => "",
+            _ => unreachable!(),
+        };
+        let expected = configured.unwrap_or("axp.test");
+        let name = tls::profile_server_name(configured)?;
+        let san = if scenario == "wrong-san" {
+            "other.test"
+        } else {
+            expected
+        };
+        let mut params = CertificateParams::new(vec![san.to_string()])?;
+        if scenario == "expired" {
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        if scenario == "future" {
+            params.not_before = rcgen::date_time_ymd(2099, 1, 1);
+        }
+        let leaf = if scenario == "unknown-ca" {
+            params.signed_by(&key, &other)?
+        } else {
+            params.signed_by(&key, &issuer)?
+        };
+        fs::write(root.join("server.cert"), leaf.der())?;
+        let server = tls::server(&root)?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let (cc, dns) = tls::tunnel_client_ca(&root, name, fs::read(root.join("ca.cert"))?)?;
+        let tcp_server = Mode::Ipv4.server(server.clone());
+        let task =
+            std::thread::spawn(move || tcp::accept(tcp_server, listener.accept().unwrap().0));
+        let result = tcp::dial(cc.clone(), addr, dns, Mode::Ipv4);
+        let remote = task.join().unwrap();
+        if scenario == "valid" {
+            let _live = result?;
+            let (rustls::Connection::Server(peer), _) = remote? else {
+                unreachable!()
+            };
+            assert_eq!(peer.server_name(), Some(expected));
+        } else {
+            let error = result.err().expect("invalid TCP server accepted");
+            assert!(error.to_string().contains(reason), "{scenario}: {error}");
+            assert_eq!(
+                axp_lab::transport::classify(error.as_ref()),
+                axp_lab::transport::Failure::Authentication,
+                "{scenario}: {error}"
+            );
+            assert!(remote.is_err());
+        }
+        runtime.block_on(async {
+            let endpoint = quic::server("127.0.0.1:0".parse()?, server)?;
+            let client = quic::client("127.0.0.1:0".parse()?, cc)?;
+            let dial = client.connect(endpoint.local_addr()?, name)?;
+            let (result, remote) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(dial, async {endpoint.accept().await.unwrap().await})
+            }).await?;
+            if scenario == "valid" {
+                let _live = result?;
+                let data = remote?.handshake_data().unwrap()
+                    .downcast::<quinn::crypto::rustls::HandshakeData>().unwrap();
+                assert_eq!(data.server_name.as_deref(), Some(expected));
+            } else {
+                let error = result.unwrap_err();
+
+                assert!(matches!(&error, quinn::ConnectionError::TransportError(e) if e.reason.contains(reason)), "{scenario}: {error}");
+                assert!(!failover::transient(&error));
+                assert!(remote.is_err());
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })?;
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

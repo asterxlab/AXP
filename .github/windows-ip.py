@@ -169,8 +169,10 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 else:
                     configure(endpoint, name)
                 if name == "AXPManaged2":
-                    with profile.open("a", encoding="utf-8") as f:
-                        f.write("transport=auto\n")
+                    # Exercise the legacy DNS default during automatic TCP fallback.
+                    text = profile.read_text(encoding="utf-8-sig")
+                    profile.write_text(text.replace("server_name=localhost\n", "transport=auto\n"),
+                                       encoding="utf-8")
                 client = subprocess.Popen(connect, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 stack.callback(stop, client)
             else:

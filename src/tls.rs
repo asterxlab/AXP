@@ -136,6 +136,13 @@ fn load(dir: &Path, role: &str) -> Result<Identity> {
 pub fn server(dir: &Path) -> Result<Arc<ServerConfig>> {
     server_config(load(dir, "server")?, read_der(dir, "client.cert")?.into())
 }
+/// Only profiles that omit server_name inherit the original AXP test identity.
+pub fn profile_server_name(configured: Option<&str>) -> Result<&str> {
+    let name = configured.unwrap_or("axp.test");
+    rustls::pki_types::DnsName::try_from(name).map_err(|_| "invalid DNS server_name")?;
+    Ok(name)
+}
+
 /// Check the configured DNS identity against the same certificate used for mTLS.
 pub fn tunnel_client(
     dir: &Path,

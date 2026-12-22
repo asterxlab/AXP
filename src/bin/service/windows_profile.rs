@@ -103,10 +103,7 @@ impl Profile {
             .parent()
             .ok_or("missing profile directory")?
             .join(fields.remove("identity").ok_or("missing identity")?);
-        let name = fields
-            .remove("server_name")
-            .unwrap_or("axp.test")
-            .to_owned();
+        let name = axp_lab::tls::profile_server_name(fields.remove("server_name"))?.to_owned();
         let interface = fields
             .remove("interface")
             .ok_or("missing interface")?

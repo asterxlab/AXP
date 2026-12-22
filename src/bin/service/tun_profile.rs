@@ -254,7 +254,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             return Err("invalid dns_tls_name".into());
         }
     }
-    let name = fields.remove("server_name").unwrap_or("axp.test");
+    let name = axp_lab::tls::profile_server_name(fields.remove("server_name"))?;
     let pinned = fields.remove("server_cert_der");
     let next = fields.remove("next_server_cert");
     let ca = fields.remove("server_ca");

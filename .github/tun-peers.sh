@@ -462,7 +462,7 @@ identity=alice
 address=10.99.1.1/32
 server=10.97.0.1:9390
 routes=10.99.1.2/32
-server_name=axp.test
+# Legacy profile without server_name must still authenticate axp.test.
 server_ca=ca.cert
 reconnect=off
 EOF
