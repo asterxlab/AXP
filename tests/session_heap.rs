@@ -69,11 +69,19 @@ fn tcp_cycle() -> Result<()> {
     Ok(())
 }
 
-async fn quic_cycle() -> Result<()> {
+async fn endpoints(tickets: bool) -> Result<(quinn::Endpoint, quinn::Endpoint)> {
     let (cc, sc) = tls::configs(false, false)?;
+    let mut sc = sc;
+    if !tickets {
+        std::sync::Arc::make_mut(&mut sc).send_tls13_tickets = 0;
+    }
     let addr = "127.0.0.1:0".parse()?;
     let server = quic::server(addr, sc)?;
     let client = quic::client(addr, cc)?;
+    Ok((client, server))
+}
+
+async fn quic_cycle(client: &quinn::Endpoint, server: &quinn::Endpoint) -> Result<()> {
     let dial = client.connect(server.local_addr()?, "axp.test")?;
     let (c, s) = tokio::try_join!(dial, async { server.accept().await.unwrap().await })?;
     let mut streams = Vec::new();
@@ -118,10 +126,17 @@ async fn quic_cycle() -> Result<()> {
     Ok(())
 }
 
-fn measure(label: &str, limit: usize, mut cycle: impl FnMut() -> Result<()>) -> Result<()> {
+fn measure(
+    label: &str,
+    limit: usize,
+    cycles: usize,
+    retained_limit: usize,
+    mut cycle: impl FnMut() -> Result<()>,
+) -> Result<()> {
     cycle()?;
     let baseline = LIVE.load(Relaxed);
-    for index in 1..=6 {
+    let mut tail = None;
+    for index in 1..=cycles {
         let before = LIVE.load(Relaxed);
         PEAK.store(before, Relaxed);
         cycle()?;
@@ -134,19 +149,55 @@ fn measure(label: &str, limit: usize, mut cycle: impl FnMut() -> Result<()>) -> 
             peak > 0 && peak <= limit,
             "{label} peak {peak} exceeds {limit}"
         );
-        assert!(retained <= 16 * 1024, "{label} retained {retained} bytes");
+        if index >= 300 {
+            let reference = *tail.get_or_insert(retained);
+            assert!(
+                retained <= reference + 16 * 1024,
+                "{label} still growing after 300 sessions"
+            );
+        }
+        assert!(
+            retained <= retained_limit,
+            "{label} retained {retained} bytes"
+        );
     }
     Ok(())
 }
 
 #[test]
 fn saturated_session_heap() -> Result<()> {
-    measure("tcp", 128 * 1024, tcp_cycle)?;
+    measure("tcp", 128 * 1024, 6, 16 * 1024, tcp_cycle)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    measure("quic", 1024 * 1024, || {
-        runtime
-            .block_on(async { tokio::time::timeout(Duration::from_secs(10), quic_cycle()).await? })
-    })
+    // Quinn allocates platform-dependent UDP batch buffers per endpoint.
+    // Check teardown of fresh endpoints as well as sessions sharing a pair.
+    measure("quic-fresh", 8 * 1024 * 1024, 6, 16 * 1024, || {
+        runtime.block_on(async {
+            let (client, server) = endpoints(true).await?;
+            tokio::time::timeout(Duration::from_secs(10), quic_cycle(&client, &server)).await?
+        })
+    })?;
+    let extended = std::env::var_os("AXP_HEAP_EXTENDED").is_some();
+    // Only the test control disables tickets. Compare production defaults on
+    // the same workload after the server session cache has had time to fill.
+    for (label, tickets) in [("quic-shared", true), ("quic-no-tickets", false)] {
+        let (client, server) = runtime.block_on(endpoints(tickets))?;
+        let cycles = if extended {
+            if tickets { 360 } else { 100 }
+        } else {
+            6
+        };
+        let retained_limit = if extended && tickets {
+            512 * 1024
+        } else {
+            16 * 1024
+        };
+        measure(label, 1024 * 1024, cycles, retained_limit, || {
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), quic_cycle(&client, &server)).await?
+            })
+        })?;
+    }
+    Ok(())
 }
