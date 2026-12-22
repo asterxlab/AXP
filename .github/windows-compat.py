@@ -116,7 +116,8 @@ def verify_direction(sender, receiver, ipv6):
     raise AssertionError(f"expected four probes at {name}, RX delta {delta}")
 
 
-def run(version):
+def run(version, role_filter):
+    assert role_filter in ("both", "client", "server")
     assert version in ("0.1", "0.5")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -124,7 +125,8 @@ def run(version):
             subprocess.run([CURRENT / f"axp-{role}.exe", "init-peer", root / role], check=True)
         for role, peer in (("client", "server"), ("server", "client")):
             shutil.copy(root / role / f"{role}.cert", root / peer)
-        for index, current_role in enumerate(("client", "server")):
+        roles = ("client", "server") if role_filter == "both" else (role_filter,)
+        for index, current_role in enumerate(roles):
             print(f"AXP-IP {version} current {current_role}", flush=True)
             left = 100 + 2 * index
             right = left + 1
@@ -154,4 +156,4 @@ def run(version):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    run(sys.argv[1], sys.argv[2])

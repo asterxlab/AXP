@@ -98,7 +98,7 @@ jobs:
           compression-level: 0
 
   tunnel-compatibility:
-    name: AXP-IP / ${{ matrix.version }} / ${{ matrix.runner || 'ubuntu-24.04' }} / both roles
+    name: AXP-IP / ${{ matrix.version }} / ${{ matrix.runner || 'ubuntu-24.04' }} / ${{ matrix.role || 'both roles' }}
     runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 12
     strategy:
@@ -121,6 +121,11 @@ jobs:
           - version: '0.5'
             runner: windows-2025
             revision: 81d3f18e2a6be95458d6ddf4fd49e870c73fe48c
+            role: client
+          - version: '0.5'
+            runner: windows-2025
+            revision: 81d3f18e2a6be95458d6ddf4fd49e870c73fe48c
+            role: server
     steps:
       - name: Check out current source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,7 +155,7 @@ jobs:
           Expand-Archive target/wintun.zip target/driver
           Copy-Item target/driver/wintun/bin/amd64/wintun.dll target/debug/
           Copy-Item target/driver/wintun/bin/amd64/wintun.dll target/old-tunnel/debug/
-      - name: Verify Windows tunnel compatibility in both roles
+      - name: Verify Windows tunnel compatibility
         if: runner.os == 'Windows'
         timeout-minutes: 3
-        run: python .github/windows-compat.py "${{ matrix.version }}"
+        run: python .github/windows-compat.py "${{ matrix.version }}" "${{ matrix.role || 'both' }}"
