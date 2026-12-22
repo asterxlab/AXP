@@ -53,6 +53,39 @@ fn packet(n: usize, v6: bool) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn full_datagram_queue_preserves_queued_packets_and_uses_stream() -> Result<()> {
+    use axp_lab::transport::QUIC_DATAGRAM_QUEUE;
+
+    let (_client, _server, c, s) = pair(false, false).await?;
+    let data = packet(1024, false);
+    let payload = Payload::parse(&data)?;
+    // Keep the endpoint driver off the current thread until the queue is full.
+    for _ in 0..QUIC_DATAGRAM_QUEUE / data.len() {
+        if c.datagram_send_buffer_space() < data.len() {
+            break;
+        }
+        assert_eq!(quic::send(&c, payload).await?, Delivery::Datagram);
+    }
+    let remaining = c.datagram_send_buffer_space();
+    assert!(remaining < data.len());
+    let overflow = packet(1024, true);
+    assert_eq!(
+        quic::send(&c, Payload::parse(&overflow)?).await?,
+        Delivery::UniStream
+    );
+    assert_eq!(c.datagram_send_buffer_space(), remaining);
+    timeout(Duration::from_secs(5), async {
+        let mut stream = s.accept_uni().await?;
+        assert_eq!(stream.read_to_end(ip::MTU).await?, overflow);
+        assert_eq!(s.read_datagram().await?.as_ref(), data);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    assert_eq!(quic::send(&c, payload).await?, Delivery::Datagram);
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn untrusted_peers_are_rejected() {
     for (c, s) in [(true, false), (false, true)] {
         assert!(

@@ -94,10 +94,15 @@ pub fn client(addr: SocketAddr, mut tls: Arc<rustls::ClientConfig>) -> Result<En
 
 fn try_datagram(conn: &Connection, payload: Payload<'_>) -> Result<bool> {
     if payload.delivery(conn.max_datagram_size()) == Delivery::Datagram {
-        match conn.send_datagram(payload.bytes().to_vec().into()) {
-            Ok(()) => return Ok(true),
-            Err(quinn::SendDatagramError::TooLarge) => {}
-            Err(e) => return Err(e.into()),
+        use std::task::{Context, Poll, Waker};
+
+        // Poll once so admission is atomic without evicting older datagrams.
+        // On backpressure drop the pending send before taking the stream path.
+        let send = std::pin::pin!(conn.send_datagram_wait(payload.bytes().to_vec().into()));
+        match send.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(())) => return Ok(true),
+            Poll::Pending | Poll::Ready(Err(quinn::SendDatagramError::TooLarge)) => {}
+            Poll::Ready(Err(e)) => return Err(e.into()),
         }
     }
     Ok(false)
