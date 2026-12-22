@@ -14,11 +14,11 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 - AXP-02 đạt phạm vi Linux. [CI 3a61da5](https://github.com/creyt2012/AXP/actions/runs/50959692829) tách kiểm thử workspace khỏi TUN hai namespace và nhiều peer. [tun.sh](.github/tun.sh) kiểm tra ping hai chiều, HTTP, ngắt phiên, phục hồi tuyến. [tun-peers.sh](.github/tun-peers.sh) đối chiếu đích được phép, từ chối, thu hồi và dọn giao diện.
 - AXP-03 và AXP-18 đạt phạm vi phiên bản và hợp đồng truyền tải hiện tại. Trên Windows x64, AXP Lab 0.21.0, Core 0.6.1, `cargo run --offline --locked --bin axp-lab -- compat` đạt 25 cặp ALPN TCP, 20 tổ hợp required_delivery, mẫu TCP 0.1–0.5 và QUIC 0.1. `cargo test --offline --locked --workspace` đạt 142 ca, bỏ qua 5 theo cấu hình. [Kiểm thử QUIC](tests/quic.rs) kiểm tra ALPN hai đầu và quyền mở 0, 1, 2 luồng. Cấu hình mâu thuẫn bị từ chối trước khi tạo adapter. Quyền mở luồng của peer được xác minh sau bắt tay, trước khi đọc adapter.
-- AXP-19 còn phụ thuộc AXP-04. Cần đo mất gói, độ trễ và bộ nhớ sau nhiều chu kỳ tải và đóng phiên. AXP-20 có bộ thử chung nhưng chờ nghiệm thu AXP-19. AXP-21 chờ AXP-01 và AXP-20. AXP-01 cần xác minh thời điểm từ chối danh tính sai ở từng chế độ trước khi thay đổi mạng. AXP-05 và AXP-06 còn các tiêu chí vòng đời CA và fuzz bên dưới.
+- AXP-19 còn phụ thuộc AXP-04. Cần đo mất gói, độ trễ và bộ nhớ sau nhiều chu kỳ tải và đóng phiên. AXP-20 có bộ thử chung nhưng chờ nghiệm thu AXP-19. AXP-21 chờ AXP-20. AXP-01 đã đạt kiểm thử xác thực trên Linux x64, ARM64 và Windows x64. AXP-05 và AXP-06 còn các tiêu chí vòng đời CA và fuzz bên dưới.
 
 ## Thứ tự triển khai đề xuất
 
-1. Hoàn tất AXP-04, AXP-01 và nghiệm thu các mục phụ thuộc AXP-19–21.
+1. Hoàn tất AXP-04 và nghiệm thu các mục phụ thuộc AXP-19–21.
 2. Xác minh vòng đời chứng chỉ, khôi phục mạng và tách quyền trước khi thử tải dài hạn.
 3. Đo trên nhiều máy, đánh giá độc lập và áp dụng điều kiện phát hành.
 
@@ -35,8 +35,9 @@ P0 là nền tảng cần kiểm chứng trước khi mở rộng. P1 hoàn thi�
 
 ## P0 · Điều kiện để thay đổi giao thức an toàn
 
-- [ ] **AXP-01 · SNI và danh tính máy chủ** — Dùng tên DNS hợp lệ của máy chủ trong hồ sơ và chứng chỉ. Kiểm thử tên đúng, sai SAN, chứng chỉ hết hạn, CA lạ và cấu hình cũ. Từ chối xác thực sai trước khi thay đổi mạng. [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
-  - 22/12/2026 · Trên Linux và Windows, client kích hoạt TUN/Wintun sau khi xác thực máy chủ trên chính kết nối TCP hoặc QUIC được dùng. Chế độ auto chờ xác thực TCP khi QUIC hết thời gian. Thiết bị được giữ qua các lần kết nối lại. Hồ sơ mới chưa cài kill switch trong lúc bắt tay đầu tiên, bộ lọc còn lại từ lần chạy trước được giữ nguyên nếu xác thực thất bại. Cần kiểm chứng đủ ma trận SAN, CA, hết hạn và cấu hình cũ.
+- [x] **AXP-01 · SNI và danh tính máy chủ** — Dùng tên DNS hợp lệ của máy chủ trong hồ sơ và chứng chỉ. Kiểm thử tên đúng, sai SAN, chứng chỉ hết hạn, CA lạ và cấu hình cũ. Từ chối xác thực sai trước khi thay đổi mạng. [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
+  - 22/12/2026 · Trên Linux và Windows, client kích hoạt TUN/Wintun sau khi xác thực máy chủ trên chính kết nối TCP hoặc QUIC được dùng. Chế độ auto chờ xác thực TCP khi QUIC hết thời gian. Thiết bị được giữ qua các lần kết nối lại. Hồ sơ mới chưa cài kill switch trong lúc bắt tay đầu tiên, bộ lọc còn lại từ lần chạy trước được giữ nguyên nếu xác thực thất bại. [CI e09ca25](https://github.com/creyt2012/AXP/actions/runs/51019670423) đạt 11/11.
+  - 22/12/2026 · [CI 38c11f6](https://github.com/creyt2012/AXP/actions/runs/51028242091) đạt 11/11. Chạy `cargo test --locked --test pki managed_server_identity_matrix` để đối chiếu SNI máy chủ nhận qua TCP/TLS và QUIC khi có tên riêng hoặc thiếu trường `server_name` (mặc định `axp.test`). Hai transport từ chối sai SAN, hết hạn, chưa có hiệu lực và CA lạ. Hồ sơ cũ được thử trên Linux TUN với TCP và QUIC, Windows Wintun với auto chuyển sang TCP.
 - [x] **AXP-02 · Kiểm thử tunnel đầu cuối** — Dùng hai môi trường Linux cô lập có TUN, xác minh dữ liệu hai chiều, đích được phép và bị từ chối, ngắt giữa phiên và dọn tài nguyên. Lưu kết quả riêng với kiểm thử bắt tay trong bộ nhớ.
 - [x] **AXP-03 · Thương lượng phiên bản và khả năng** — Mở rộng `axp-lab compat` bằng mẫu bản tin cố định cho từng phiên bản. Hai đầu phải chọn cùng phiên bản, từ chối phiên không có phiên bản chung và không âm thầm bỏ yêu cầu bắt buộc.
   - 21/12/2026 · Trên Windows x64, `cargo run --locked --bin axp-lab -- compat` kiểm tra 25 cặp ALPN đơn phiên bản từ 0.1 đến 0.5, thứ tự ưu tiên và mẫu byte cố định. [Kiểm thử TCP/TLS](tests/transport.rs) đối chiếu MTU hai đầu và xác nhận lỗi 4 byte khi server 0.5 có MTU 1279. Xem kết quả rà soát ngày 22/12 và AXP-21 bên dưới.
