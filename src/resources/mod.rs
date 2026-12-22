@@ -146,3 +146,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tunnel_load;

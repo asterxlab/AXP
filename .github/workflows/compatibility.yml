@@ -48,6 +48,20 @@ jobs:
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
       - name: Build native binaries
         run: cargo +stable build --release --locked
+      - name: Measure concurrent QUIC sessions across six cycles
+        timeout-minutes: 4
+        run: cargo +stable test --locked --lib -- resources::tunnel_load::concurrent_quic_cycles --ignored --exact --nocapture
+      - name: Sample AXP Lab resources with four clients for one minute
+        timeout-minutes: 2
+        run: cargo +stable run --locked --release --bin axp-lab -- soak 60 4 --csv target/soak.csv
+      - name: Retain process samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: resources-${{ matrix.runner }}
+          path: target/soak.csv
+          if-no-files-found: warn
+          retention-days: 7
       - name: Report loopback TCP and QUIC round trips
         run: cargo +stable test --release --locked --test quic compare_tcp_quic -- --ignored --exact --nocapture
       - name: Verify AXP-IP version negotiation
