@@ -51,6 +51,43 @@ start_fault_client() {
     fault_client=$!
     pids+=("$fault_client")
 }
+# Pause only the test client. Fill the kernel-to-userspace TUN queue while
+# the device is up, confirm a kernel drop, then let the same session drain.
+check_tun_queue() {
+    ip netns exec "$client" python3 - "$fault_client" <<'PY'
+import os
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+pid = int(sys.argv[1])
+status = Path(f"/proc/{pid}/status")
+drops = Path("/sys/class/net/axp0/statistics/tx_dropped")
+before = int(drops.read_text())
+os.kill(pid, signal.SIGSTOP)
+try:
+    end = time.monotonic() + 1
+    while "State:\tT" not in status.read_text():
+        if time.monotonic() >= end:
+            raise TimeoutError("client did not stop")
+        time.sleep(0.005)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for seq in range(256):
+            sock.sendto(seq.to_bytes(4, "big"), ("10.94.0.2", 9471))
+    delta = int(drops.read_text()) - before
+    print("TUN queue dropped", delta, "packets")
+    assert 0 < delta < 256
+finally:
+    os.kill(pid, signal.SIGCONT)
+PY
+    ip netns exec "$client" ping -c 1 -w 4 10.94.0.2
+    kill -0 "$fault_client" "$fault_server"
+    if grep -q 'session ended' "$work/server.log" "$work/client.log"; then exit 1; fi
+}
+original_qlen=$(ip netns exec "$client" cat /sys/class/net/axp0/tx_queue_len)
+ip -n "$client" link set dev axp0 txqueuelen 16
 for prefix in "" quic-; do
     ip netns exec "$server" "$bin/axp-tun" "${prefix}server" "$work/server" 10.93.0.2:9391 axp0 >"$work/server.log" 2>&1 &
     fault_server=$!
@@ -59,6 +96,7 @@ for prefix in "" quic-; do
     grep '^READY' "$work/server.log"
     start_fault_client
     ip netns exec "$client" ping -c 1 -w 5 10.94.0.2
+    check_tun_queue
     ip netns exec "$server" python3 -u - >"$work/marker.log" 2>&1 <<'PY' &
 import socket
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -101,6 +139,7 @@ PY
     wait "$fault_client" || true
     wait "$fault_server" || true
 done
+ip -n "$client" link set dev axp0 txqueuelen "$original_qlen"
 rm "$work/marker.log"
 # Both families share one TLS session. No IPv6 path exists on the underlay.
 ip -n "$client" -6 addr add fd94::1/64 dev axp0 nodad

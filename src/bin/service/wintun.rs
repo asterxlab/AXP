@@ -83,77 +83,7 @@ impl Adapter {
         {
             return Err("invalid adapter address or tunnel endpoint overlaps subnet".into());
         }
-        let path = std::env::current_exe()?.with_file_name("wintun.dll");
-        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-        // Restrict dependency resolution to System32 and the absolute DLL directory.
-        let module = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), 0x900) };
-        if module.is_null() {
-            return Err(format!(
-                "cannot load {}: {}",
-                path.display(),
-                io::Error::last_os_error()
-            )
-            .into());
-        }
-        let library = Library(module);
-        macro_rules! symbol {
-            ($name:literal,$ty:ty) => {{
-                let ptr = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
-                if ptr.is_null() {
-                    return Err(concat!("missing Wintun export ", $name).into());
-                }
-                // Each signature matches the corresponding WINAPI typedef in wintun.h.
-                unsafe { std::mem::transmute::<Handle, $ty>(ptr) }
-            }};
-        }
-        let create = symbol!(
-            "WintunCreateAdapter",
-            unsafe extern "system" fn(*const u16, *const u16, Handle) -> Handle
-        );
-        let start = symbol!(
-            "WintunStartSession",
-            unsafe extern "system" fn(Handle, u32) -> Handle
-        );
-        let get_luid = symbol!(
-            "WintunGetAdapterLUID",
-            unsafe extern "system" fn(Handle, *mut u64)
-        );
-        let close = symbol!("WintunCloseAdapter", Close);
-        let end = symbol!("WintunEndSession", Close);
-        let receive = symbol!("WintunReceivePacket", Receive);
-        let release = symbol!("WintunReleaseReceivePacket", Commit);
-        let allocate = symbol!("WintunAllocateSendPacket", Allocate);
-        let send = symbol!("WintunSendPacket", Commit);
-        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
-        let kind: Vec<_> = "AXP".encode_utf16().chain([0]).collect();
-        let adapter = unsafe { create(wide.as_ptr(), kind.as_ptr(), null_mut()) };
-        if adapter.is_null() {
-            return Err(io::Error::last_os_error().into());
-        }
-        let mut dev = Self {
-            adapter,
-            session: null_mut(),
-            end,
-            close,
-            receive,
-            release,
-            allocate,
-            send,
-            _library: library,
-        };
-        dev.session = unsafe { start(adapter, 0x400000) };
-        if dev.session.is_null() {
-            return Err(io::Error::last_os_error().into());
-        }
-        let mut luid = 0;
-        let mut index = 0;
-        unsafe {
-            get_luid(adapter, &mut luid);
-        }
-        let status = unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) };
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32).into());
-        }
+        let (dev, index, luid) = Self::create_session(name, 0x400000)?;
         if let Some(guard) = guard {
             guard.update(Some((luid, address6)))?;
             eprintln!(
@@ -219,6 +149,81 @@ impl Adapter {
         Ok(dev)
     }
 
+    fn create_session(name: &str, capacity: u32) -> Result<(Self, u32, u64)> {
+        let path = std::env::current_exe()?.with_file_name("wintun.dll");
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Restrict dependency resolution to System32 and the absolute DLL directory.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), 0x900) };
+        if module.is_null() {
+            return Err(format!(
+                "cannot load {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            )
+            .into());
+        }
+        let library = Library(module);
+        macro_rules! symbol {
+            ($name:literal,$ty:ty) => {{
+                let ptr = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
+                if ptr.is_null() {
+                    return Err(concat!("missing Wintun export ", $name).into());
+                }
+                // Each signature matches the corresponding WINAPI typedef in wintun.h.
+                unsafe { std::mem::transmute::<Handle, $ty>(ptr) }
+            }};
+        }
+        let create = symbol!(
+            "WintunCreateAdapter",
+            unsafe extern "system" fn(*const u16, *const u16, Handle) -> Handle
+        );
+        let start = symbol!(
+            "WintunStartSession",
+            unsafe extern "system" fn(Handle, u32) -> Handle
+        );
+        let get_luid = symbol!(
+            "WintunGetAdapterLUID",
+            unsafe extern "system" fn(Handle, *mut u64)
+        );
+        let close = symbol!("WintunCloseAdapter", Close);
+        let end = symbol!("WintunEndSession", Close);
+        let receive = symbol!("WintunReceivePacket", Receive);
+        let release = symbol!("WintunReleaseReceivePacket", Commit);
+        let allocate = symbol!("WintunAllocateSendPacket", Allocate);
+        let send = symbol!("WintunSendPacket", Commit);
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let kind: Vec<_> = "AXP".encode_utf16().chain([0]).collect();
+        let adapter = unsafe { create(wide.as_ptr(), kind.as_ptr(), null_mut()) };
+        if adapter.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut dev = Self {
+            adapter,
+            session: null_mut(),
+            end,
+            close,
+            receive,
+            release,
+            allocate,
+            send,
+            _library: library,
+        };
+        dev.session = unsafe { start(adapter, capacity) };
+        if dev.session.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut luid = 0;
+        let mut index = 0;
+        unsafe {
+            get_luid(adapter, &mut luid);
+        }
+        let status = unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32).into());
+        }
+        Ok((dev, index, luid))
+    }
+
     pub(super) fn read(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
         let mut n = 0;
         let ptr = unsafe { (self.receive)(self.session, &mut n) };
@@ -241,6 +246,9 @@ impl Adapter {
         Ok(if n <= buf.len() { n } else { 0 })
     }
     pub(super) fn write(&self, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() || data.len() > ip::MTU {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let ptr = unsafe { (self.allocate)(self.session, data.len() as u32) };
         if ptr.is_null() {
             return Err(io::Error::last_os_error());
@@ -283,6 +291,73 @@ impl Adapter {
                 } else if n == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires elevated Windows and verified Wintun DLL"]
+    fn full_send_ring_recovers_without_reopening() -> Result<()> {
+        const CAPACITY: u32 = 0x20000;
+        const ERROR_BUFFER_OVERFLOW: i32 = 111;
+        let (adapter, _, _) = Adapter::create_session("AXPRingTest", CAPACITY)?;
+        let mut packet = [0u8; ip::MTU];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(ip::MTU as u16).to_be_bytes());
+        packet[8] = 1;
+        packet[9] = 17;
+        packet[12..16].copy_from_slice(&[192, 0, 2, 1]);
+        packet[16..20].copy_from_slice(&[192, 0, 2, 2]);
+        assert_eq!(
+            adapter.write(&[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        // Retain the first allocation so the driver cannot consume the ring
+        // until all following packets have been queued behind it.
+        let first = unsafe { (adapter.allocate)(adapter.session, ip::MTU as u32) };
+        if first.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(packet.as_ptr(), first, packet.len());
+        }
+        let mut queued = 0;
+        let mut failure = None;
+        for _ in 0..=CAPACITY as usize / ip::MTU {
+            match adapter.write(&packet) {
+                Ok(()) => queued += 1,
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
+            }
+        }
+        // Every successful allocation is committed exactly once before checking results.
+        unsafe {
+            (adapter.send)(adapter.session, first);
+        }
+        assert!(queued > 0);
+        assert_eq!(
+            failure.expect("bounded ring must fill").raw_os_error(),
+            Some(ERROR_BUFFER_OVERFLOW)
+        );
+        let end = Instant::now() + Duration::from_secs(3);
+        loop {
+            match adapter.write(&packet) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW)
+                        && Instant::now() < end =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(err.into()),
             }
         }
     }

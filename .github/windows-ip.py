@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 import os
+import json
 import base64
 import socket
 import ssl
@@ -93,6 +94,25 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         assert rejected.returncode and message.encode() in rejected.stderr, rejected.stderr
 
     if "--wintun" in sys.argv:
+        # Run just the elevated driver test beside the verified DLL. Keep
+        # production binaries and Cargo's shared dependency directory unchanged.
+        artifacts = subprocess.check_output(
+            ["cargo", "+stable", "test", "--locked", "--bin", "axp-tun",
+             "--no-run", "--message-format=json"], text=True, timeout=60)
+        executable, = [entry["executable"] for entry in map(json.loads, artifacts.splitlines())
+                       if entry.get("executable") and entry["target"]["name"] == "axp-tun"
+                       and entry["profile"]["test"]]
+        with tempfile.TemporaryDirectory() as folder:
+            test = Path(folder) / "ring-test.exe"
+            shutil.copyfile(executable, test)
+            shutil.copyfile(BIN / "wintun.dll", test.with_name("wintun.dll"))
+            case = "windows::wintun::tests::full_send_ring_recovers_without_reopening"
+            result = subprocess.run([test, "--ignored", "--exact", case], text=True,
+                                    stdout=subprocess.PIPE, timeout=45)
+            print(result.stdout)
+            result.check_returncode()
+            assert "1 passed" in result.stdout
+
         def checksum(data):
             total = sum(struct.unpack(f"!{len(data) // 2}H", data))
             while total >> 16:
