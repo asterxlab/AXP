@@ -102,6 +102,20 @@ fn wire_samples() -> Result<()> {
     {
         return Err("legacy packet sample mismatch".into());
     }
+    // QUIC carries the bare IP packet, without TCP's two-byte length field.
+    let raw = &v2[2..];
+    let mut stream = ip::quic::StreamPacket::default();
+    stream.push(&raw[..7])?;
+    stream.push(&raw[7..])?;
+    if ip::quic::ALPN != b"axp-ip-quic/0.1"
+        || ip::quic::Payload::parse(raw)?.bytes() != raw
+        || stream.finish()?.bytes() != raw
+        || ip::quic::Payload::parse(&v2).is_ok()
+        || ip::quic::Payload::parse(&raw[..19]).is_ok()
+    {
+        return Err("QUIC packet sample mismatch".into());
+    }
+    println!("fixed AXP-IP QUIC/0.1 packet samples passed");
     let settings = Settings::local(ip::MTU).unwrap();
     for (dual, offer, accept) in [
         (false, [0, 5, 6, 4, 176, 0, 3], [0, 5, 7, 4, 176, 0, 1]),
@@ -131,8 +145,41 @@ fn wire_samples() -> Result<()> {
     Ok(())
 }
 
+fn delivery_profiles() -> Result<()> {
+    use axp_lab::transport::Transport;
+    for (name, expected, ordered, independent) in [
+        (None, Transport::Tcp, true, false),
+        (Some("tcp"), Transport::Tcp, true, false),
+        (Some("quic"), Transport::Quic, false, true),
+        (Some("auto"), Transport::Auto, false, false),
+    ] {
+        for (requirement, allowed) in [
+            (None, true),
+            (Some("any"), true),
+            (Some("ordered"), ordered),
+            (Some("independent"), independent),
+            (Some("unknown"), false),
+        ] {
+            let selected = Transport::profile(name, requirement);
+            match selected {
+                Ok(actual) if allowed && actual == expected => (),
+                Err(_) if !allowed => (),
+                _ => {
+                    return Err(format!(
+                        "unexpected delivery selection for {name:?} {requirement:?}"
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    println!("20 transport delivery profile combinations passed");
+    Ok(())
+}
+
 pub fn compatibility() -> Result<()> {
     wire_samples()?;
+    delivery_profiles()?;
     let current = ip::protocols();
     let dual = vec![ip::duplex::DUAL_ALPN.to_vec()];
     let mixed = axp_lab::transport::tcp::Mode::Mixed.protocols();

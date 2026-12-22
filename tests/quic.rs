@@ -28,6 +28,14 @@ async fn pair(
     let dial = client.connect(server.local_addr()?, "axp.test")?;
     let accept = async { server.accept().await.unwrap().await };
     let (c, s) = tokio::try_join!(dial, accept)?;
+    for peer in [&c, &s] {
+        let negotiated = peer
+            .handshake_data()
+            .ok_or("missing QUIC handshake data")?
+            .downcast::<quinn::crypto::rustls::HandshakeData>()
+            .map_err(|_| "unexpected QUIC handshake provider")?;
+        assert_eq!(negotiated.protocol.as_deref(), Some(ip::quic::ALPN));
+    }
     Ok((client, server, c, s))
 }
 

@@ -98,8 +98,8 @@ jobs:
           compression-level: 0
 
   tunnel-compatibility:
-    name: AXP-IP / ${{ matrix.version }} / both roles
-    runs-on: ubuntu-24.04
+    name: AXP-IP / ${{ matrix.version }} / ${{ matrix.runner || 'ubuntu-24.04' }} / both roles
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
@@ -115,6 +115,12 @@ jobs:
             revision: 4443d227a35800971478ee8522a6dcf85657db4b
           - version: '0.5'
             revision: a0bcf1c985b148f252f0618cf39db33d4a36c573
+          - version: '0.1'
+            runner: windows-2025
+            revision: 00af004bf82ce0c250e4c4246e74d31d844adea2
+          - version: '0.5'
+            runner: windows-2025
+            revision: 81d3f18e2a6be95458d6ddf4fd49e870c73fe48c
     steps:
       - name: Check out current source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,5 +138,19 @@ jobs:
           cargo +stable build --locked --bin axp-tun --bin axp-server --bin axp-client
           cargo +stable build --locked --manifest-path target/historical/Cargo.toml --target-dir target/old-tunnel --bin axp-tun
       - name: Verify authenticated tunnels and negotiated ALPN
+        if: runner.os == 'Linux'
         timeout-minutes: 2
         run: sudo bash .github/tunnel-compat.sh "${{ matrix.version }}"
+      - name: Install verified Wintun beside both executables
+        if: runner.os == 'Windows' && matrix.version == '0.5'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile target/wintun.zip
+          if ((Get-FileHash target/wintun.zip).Hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw "Unexpected Wintun archive" }
+          Expand-Archive target/wintun.zip target/driver
+          Copy-Item target/driver/wintun/bin/amd64/wintun.dll target/debug/
+          Copy-Item target/driver/wintun/bin/amd64/wintun.dll target/old-tunnel/debug/
+      - name: Verify Windows tunnel compatibility in both roles
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: python .github/windows-compat.py "${{ matrix.version }}"
