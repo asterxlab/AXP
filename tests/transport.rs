@@ -325,3 +325,22 @@ fn managed_dial_skips_socket_when_stopped_and_completes_tls_when_active() -> Res
     assert_eq!(remote.alpn_protocol(), client.alpn_protocol());
     Ok(())
 }
+
+#[test]
+fn quic_stream_errors_preserve_connection_retry_policy() {
+    use quinn::{ConnectionError, ReadError, WriteError};
+    for cause in [
+        ConnectionError::TimedOut,
+        ConnectionError::Reset,
+        ConnectionError::LocallyClosed,
+    ] {
+        let expected = classify(&cause);
+        assert_eq!(
+            classify(&ReadError::ConnectionLost(cause.clone())),
+            expected
+        );
+        assert_eq!(classify(&WriteError::ConnectionLost(cause)), expected);
+    }
+    assert!(!classify(&ReadError::Reset(1u32.into())).retryable());
+    assert!(!classify(&WriteError::Stopped(1u32.into())).retryable());
+}

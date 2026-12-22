@@ -562,22 +562,43 @@ async fn independent_profile_checks_initial_peer_credit_before_reading() -> Resu
     Ok(())
 }
 
-// The stream transports share packet validity rules. TCP gets an explicit
-// length prefix and TLS EOF, whereas a QUIC unidirectional stream ends at FIN.
-fn receive_tls_record(data: &[u8], declared: usize) -> Result<std::io::Result<Vec<u8>>> {
+// AXP-IP 0.1–0.4 only carry IPv4. Version 0.5 negotiates dual stack.
+fn tls_versions(ipv6: bool) -> Vec<Vec<u8>> {
+    let mut versions = if ipv6 { vec![] } else { ip::protocols() };
+    versions.push(ip::duplex::DUAL_ALPN.to_vec());
+    versions
+}
+
+fn receive_tls_record(
+    version: Vec<u8>,
+    data: &[u8],
+    declared: usize,
+    abort: bool,
+) -> Result<std::io::Result<Vec<u8>>> {
     use axp_lab::transport::tcp::{self, Mode};
     use std::io::Write;
-    let (cc, sc) = tls::configs(false, false)?;
+    let (cc, mut sc) = tls::configs(false, false)?;
+    let dual = version == ip::duplex::DUAL_ALPN;
+    let settings = dual || version == ip::session::ALPN;
+    let mode = if dual { Mode::Dual } else { Mode::Ipv4 };
+    std::sync::Arc::make_mut(&mut sc).alpn_protocols = vec![version.clone()];
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let peer = std::thread::spawn(move || -> Result<_> {
-        let (conn, socket) = tcp::accept(Mode::Legacy.server(sc), listener.accept()?.0)?;
+        let (mut conn, mut socket) = tcp::accept(sc, listener.accept()?.0)?;
+        if settings {
+            tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+        }
         let rustls::Connection::Server(server) = conn else {
             unreachable!()
         };
         Ok(rustls::StreamOwned::new(server, socket))
     });
-    let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Legacy)?;
+    let (mut conn, mut socket) = tcp::dial(cc, addr, "axp.test".try_into()?, mode)?;
+    assert_eq!(conn.alpn_protocol(), Some(version.as_slice()));
+    if settings {
+        tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+    }
     let rustls::Connection::Client(client) = conn else {
         unreachable!()
     };
@@ -585,65 +606,199 @@ fn receive_tls_record(data: &[u8], declared: usize) -> Result<std::io::Result<Ve
     let mut tx = rustls::StreamOwned::new(client, socket);
     tx.write_all(&(declared as u16).to_be_bytes())?;
     tx.write_all(&data[..17])?;
-    tx.write_all(&data[17..])?;
-    tx.conn.send_close_notify();
     tx.flush()?;
-    Ok(ip::receive(&mut rx))
+    if abort {
+        tx.sock.shutdown(std::net::Shutdown::Write)?;
+    } else {
+        tx.write_all(&data[17..])?;
+        tx.conn.send_close_notify();
+        tx.flush()?;
+    }
+    Ok(decode_tls_record(&version, &mut rx))
+}
+
+fn decode_tls_record(version: &[u8], rx: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    use ip::{heartbeat::Frame, session::Event};
+    let mut decoder = ip::duplex::Decoder::default();
+    let event = match version {
+        ip::ALPN => return ip::receive(rx),
+        ip::duplex::ALPN => return Ok(decoder.read(rx)?.bytes().to_vec()),
+        ip::heartbeat::ALPN => Event::Traffic(decoder.read_v3(rx)?),
+        ip::session::ALPN => decoder.read_v4(rx)?,
+        ip::duplex::DUAL_ALPN => decoder.read_v5(rx)?,
+        _ => panic!("unexpected ALPN"),
+    };
+    match event {
+        Event::Traffic(Frame::Data(packet)) => Ok(packet.bytes().to_vec()),
+        Event::Traffic(Frame::Ipv6(packet)) => Ok(packet.bytes().to_vec()),
+        _ => panic!("unexpected control frame"),
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_tls_and_quic_record_boundaries() -> Result<()> {
-    for (size, cut) in [(96, 0), (ip::MTU, 0), (96, 1), (ip::MTU + 1, 0)] {
-        let mut data = packet(size, false);
-        data.truncate(size - cut);
-        let valid = cut == 0 && size <= ip::MTU;
-        let tcp = receive_tls_record(&data, size)?;
-        if valid {
-            assert_eq!(tcp?, data);
-        } else {
-            let expected = if cut > 0 {
-                std::io::ErrorKind::UnexpectedEof
-            } else {
-                std::io::ErrorKind::InvalidData
-            };
-            assert_eq!(tcp.unwrap_err().kind(), expected);
+    for ipv6 in [false, true] {
+        for (size, cut) in [(96, 0), (ip::MTU, 0), (96, 1), (ip::MTU + 1, 0)] {
+            let mut data = packet(size, ipv6);
+            data.truncate(size - cut);
+            let valid = cut == 0 && size <= ip::MTU;
+            for version in tls_versions(ipv6) {
+                let tcp = receive_tls_record(version, &data, size, false)?;
+                if valid {
+                    assert_eq!(tcp?, data);
+                } else {
+                    let expected = if cut > 0 {
+                        std::io::ErrorKind::UnexpectedEof
+                    } else {
+                        std::io::ErrorKind::InvalidData
+                    };
+                    assert_eq!(tcp.unwrap_err().kind(), expected);
+                }
+            }
+            timeout(Duration::from_secs(5), async {
+                let (_client, _server, c, s) = pair(false, false).await?;
+                let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                let (report, reported) = tokio::sync::oneshot::channel();
+                let task = tokio::spawn(quic::pump_with_report(
+                    s,
+                    |_| Ok(0),
+                    move |bytes| {
+                        tx.try_send(bytes.to_vec()).unwrap();
+                        Ok(())
+                    },
+                    report,
+                ));
+                let mut stream = c.open_uni().await?;
+                stream.write_all(&data[..17]).await?;
+                stream.write_all(&data[17..]).await?;
+                stream.finish()?;
+                if valid {
+                    assert_eq!(rx.recv().await.unwrap(), data);
+                    task.abort();
+                    assert!(task.await.unwrap_err().is_cancelled());
+                    assert_eq!(reported.await?, quic::ShutdownReport::default());
+                } else {
+                    let err = task.await?.unwrap_err();
+                    assert_eq!(
+                        axp_lab::transport::classify(err.as_ref()),
+                        axp_lab::transport::Failure::Protocol
+                    );
+                    let pending = reported.await?;
+                    assert_eq!(pending.inbound_streams, 1);
+                    assert!(pending.inbound_bytes <= ip::MTU);
+                    if cut > 0 {
+                        assert_eq!(pending.inbound_bytes, data.len());
+                    }
+                }
+                assert!(rx.recv().await.is_none());
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })
+            .await??;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_stream_abort_never_delivers_a_partial_packet() -> Result<()> {
+    for ipv6 in [false, true] {
+        let data = packet(96, ipv6);
+        for version in tls_versions(ipv6) {
+            let err = receive_tls_record(version, &data, data.len(), true)?.unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
         }
         timeout(Duration::from_secs(5), async {
             let (_client, _server, c, s) = pair(false, false).await?;
-            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-            let (report, reported) = tokio::sync::oneshot::channel();
-            let task = tokio::spawn(quic::pump_with_report(
-                s,
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let pump = tokio::spawn(quic::pump_with_report(
+                s.clone(),
                 |_| Ok(0),
-                move |bytes| {
-                    tx.try_send(bytes.to_vec()).unwrap();
-                    Ok(())
-                },
-                report,
+                |_| panic!("partial packet delivered"),
+                tx,
             ));
             let mut stream = c.open_uni().await?;
             stream.write_all(&data[..17]).await?;
-            stream.write_all(&data[17..]).await?;
-            stream.finish()?;
-            if valid {
-                assert_eq!(rx.recv().await.unwrap(), data);
-                task.abort();
-                assert!(task.await.unwrap_err().is_cancelled());
-                assert_eq!(reported.await?, quic::ShutdownReport::default());
-            } else {
-                let err = task.await?.unwrap_err();
-                assert_eq!(
-                    axp_lab::transport::classify(err.as_ref()),
-                    axp_lab::transport::Failure::Protocol
-                );
-                let pending = reported.await?;
-                assert_eq!(pending.inbound_streams, 1);
-                assert!(pending.inbound_bytes <= ip::MTU);
-                if cut > 0 {
-                    assert_eq!(pending.inbound_bytes, data.len());
-                }
+            // Wait for transport receipt, without relying on a scheduler delay.
+            while s.stats().frame_rx.stream == 0 {
+                tokio::task::yield_now().await;
             }
-            assert!(rx.recv().await.is_none());
+            stream.reset(1u32.into())?;
+            let err = pump.await?.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<quinn::ReadError>(),
+                Some(quinn::ReadError::Reset(_))
+            ));
+            let pending = rx.await?;
+            assert_eq!(pending.inbound_streams, 1);
+            // RESET may discard the prefix before collection.
+            assert!(pending.inbound_bytes <= 17);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_device_write_failure_does_not_replay_packets() -> Result<()> {
+    use axp_lab::transport::{Failure, classify};
+    use std::io::{self, ErrorKind};
+    let data = packet(96, false);
+    let fail = |bytes: &[u8]| -> io::Result<()> {
+        assert_eq!(bytes, data);
+        Err(ErrorKind::WriteZero.into())
+    };
+    for version in tls_versions(false) {
+        let bytes = receive_tls_record(version, &data, data.len(), false)??;
+        let mut delivery = ip::Delivery::default();
+        let mut attempts = 0;
+        let err = delivery
+            .submit(ip::Packet::parse(&bytes)?, |packet| {
+                attempts += 1;
+                fail(packet.bytes())
+            })
+            .unwrap_err();
+        assert_eq!(classify(&err), Failure::Network);
+        delivery.retry(|_| panic!("replayed failed device write"))?;
+        assert_eq!(attempts, 1);
+    }
+    for datagram in [false, true] {
+        timeout(Duration::from_secs(5), async {
+            let (_client, _server, c, s) = pair(false, false).await?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if datagram {
+                c.send_datagram(data.clone().into())?;
+            } else {
+                let mut stream = c.open_uni().await?;
+                stream.write_all(&data).await?;
+                stream.finish()?;
+            }
+            let mut attempts = 0;
+            let err = quic::pump_with_report(
+                s,
+                |_| Ok(0),
+                |bytes| {
+                    attempts += 1;
+                    fail(bytes)
+                },
+                tx,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(classify(err.as_ref()), Failure::Network);
+            assert_eq!(attempts, 1);
+            assert_eq!(
+                rx.await?,
+                if datagram {
+                    quic::ShutdownReport::default()
+                } else {
+                    quic::ShutdownReport {
+                        inbound_streams: 1,
+                        inbound_bytes: data.len(),
+                        ..Default::default()
+                    }
+                }
+            );
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await??;

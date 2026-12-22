@@ -112,6 +112,17 @@ pub fn classify(error: &(dyn Error + 'static)) -> Failure {
     if error.is::<tokio::time::error::Elapsed>() {
         return Failure::Timeout;
     }
+    // A lost connection can surface from a stream before the endpoint.
+    // Keep its retry policy independent of which operation completed first.
+    if let Some(quinn::ReadError::ConnectionLost(cause)) = error.downcast_ref::<quinn::ReadError>()
+    {
+        return classify(cause);
+    }
+    if let Some(quinn::WriteError::ConnectionLost(cause)) =
+        error.downcast_ref::<quinn::WriteError>()
+    {
+        return classify(cause);
+    }
     match error.downcast_ref::<quinn::ConnectionError>() {
         Some(quinn::ConnectionError::TimedOut) => Failure::Timeout,
         Some(quinn::ConnectionError::Reset) => Failure::PeerClosed,
