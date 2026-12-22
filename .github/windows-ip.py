@@ -396,4 +396,4 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     if "--wintun" in sys.argv:
         subprocess.run(["cargo", "+stable", "test", "--locked", "--release", "--test", "quic",
                         "windows_quic_adapter", "--", "--ignored", "--exact", "--nocapture"],
-                       env={**os.environ, "AXP_TEST_IDENTITIES": str(root)}, check=True, timeout=60)
+                       env={**os.environ, "AXP_TEST_IDENTITIES": str(root)}, check=True, timeout=110)

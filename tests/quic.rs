@@ -303,7 +303,30 @@ async fn windows_quic_adapter() -> Result<()> {
             server.accept().await.unwrap().await
         })
         .await??;
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Both clients use the same source address. Wait for the route on
+        // this adapter rather than accepting a stale route from the first run.
+        let alias = if managed { "AXPProfileQ" } else { "AXPQuic" };
+        let ready = tokio::task::spawn_blocking(move || {
+            Command::new("powershell.exe")
+                .env("AXP_TEST_ALIAS", alias)
+                .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+                    $ErrorActionPreference = 'Stop'
+                    $end = [DateTime]::UtcNow.AddSeconds(15)
+                    do {
+                        $ip = Get-NetIPAddress -InterfaceAlias $env:AXP_TEST_ALIAS -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                            Where-Object IPAddress -eq '10.241.97.1'
+                        if ($ip.AddressState -eq 'Preferred') {
+                            $route = Get-NetRoute -InterfaceIndex $ip.InterfaceIndex -DestinationPrefix '10.241.97.0/30' -ErrorAction SilentlyContinue
+                            if ($route) { exit 0 }
+                        }
+                        Start-Sleep -Milliseconds 200
+                    } while ([DateTime]::UtcNow -lt $end)
+                    $ip | Format-Table InterfaceAlias, IPAddress, AddressState
+                    throw "IPv4 address or route unavailable on $env:AXP_TEST_ALIAS"
+                "#])
+                .status()
+        }).await??;
+        assert!(ready.success(), "Wintun setup failed for {alias}");
         let ping = tokio::task::spawn_blocking(|| {
             Command::new("ping.exe")
                 .args([
