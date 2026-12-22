@@ -53,6 +53,74 @@ fn packet(n: usize, v6: bool) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn overloaded_quic_delivery_order() -> Result<()> {
+    const COUNT: usize = 80;
+    let (_client, _server, c, s) = pair(false, false).await?;
+    let mut packets = Vec::with_capacity(COUNT);
+    let mut streams = 0;
+    // Queue the burst before the single-threaded runtime can drain datagrams.
+    for seq in 0..COUNT {
+        let mut data = packet(1024, false);
+        data[20] = seq as u8;
+        let start = Instant::now();
+        let mode = quic::send(&c, Payload::parse(&data)?).await?;
+        streams += usize::from(mode == Delivery::UniStream);
+        packets.push((data, start, mode));
+    }
+    assert!(streams > 0 && streams < COUNT);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(COUNT);
+    let receive = quic::pump(
+        s,
+        |_| Ok(0),
+        |data| {
+            let now = Instant::now();
+            tx.try_send((data.to_vec(), now))
+                .map_err(std::io::Error::other)
+        },
+    );
+    let measure = async {
+        let mut seen = [false; COUNT];
+        let mut highest = 0;
+        let mut late = 0;
+        let mut times = [Vec::new(), Vec::new()];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(Some((data, now))) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            let seq = usize::from(data[20]);
+            let (expected, start, mode) = &packets[seq];
+            assert_eq!(&data, expected);
+            assert!(!seen[seq], "duplicate packet {seq}");
+            seen[seq] = true;
+            late += usize::from(seq < highest);
+            highest = highest.max(seq);
+            times[usize::from(*mode == Delivery::UniStream)]
+                .push(now.duration_since(*start).as_micros());
+            if times[0].len() + times[1].len() == COUNT {
+                break;
+            }
+        }
+        println!("QUIC burst sent={COUNT} streams={streams} reordered={late}");
+        for (name, samples) in ["datagram", "stream"].into_iter().zip(&mut times) {
+            samples.sort_unstable();
+            let n = samples.len();
+            if n > 0 {
+                println!(
+                    "QUIC {name} received={n} p95_us={} max_us={}",
+                    samples[(95 * n).div_ceil(100) - 1],
+                    samples[n - 1]
+                );
+            }
+        }
+        assert_eq!(times[1].len(), streams, "missing stream packets");
+        assert_eq!(times[0].len(), COUNT - streams, "missing datagrams");
+        Ok(())
+    };
+    tokio::select! {
+        result = receive => { result?; Err("receiver exited early".into()) },
+        result = measure => result,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn full_datagram_queue_preserves_queued_packets_and_uses_stream() -> Result<()> {
     use axp_lab::transport::QUIC_DATAGRAM_QUEUE;
 

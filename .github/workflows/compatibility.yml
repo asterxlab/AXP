@@ -48,6 +48,8 @@ jobs:
         run: cargo +stable test --locked --test peers previous_release_interoperability -- --ignored --exact
       - name: Build native binaries
         run: cargo +stable build --release --locked
+      - name: Report QUIC delivery order and latency under queue pressure
+        run: cargo +stable test --locked --test quic -- overloaded_quic_delivery_order --exact --nocapture
       - name: Measure concurrent QUIC sessions across six cycles
         timeout-minutes: 4
         run: cargo +stable test --locked --lib -- resources::tunnel_load::concurrent_quic_cycles --ignored --exact --nocapture
