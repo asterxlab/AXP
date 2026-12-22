@@ -403,6 +403,34 @@ if ip netns exec "$client" ping -c 1 -W 1 10.94.0.2; then exit 1; fi
 ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
 
 ip netns exec "$client" ip tuntap del dev axp0 mode tun
+# Keep each server alive across repeated managed client sessions.
+ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
+for transport in tcp quic; do
+    role=server
+    if [[ "$transport" == quic ]]; then role=quic-server; fi
+    ip netns exec "$server" "$bin/axp-tun" "$role" "$work/server" 10.93.0.2:9392 load0 >"$work/load.log" 2>&1 &
+    load_pid=$!
+    pids+=("$load_pid")
+    for i in {1..60}; do grep -q '^READY' "$work/load.log" && break; sleep .05; done
+    grep '^READY' "$work/load.log"
+    cat >"$work/load-profile" <<EOF
+interface=load1
+identity=client
+address=10.98.0.1/32
+server=10.93.0.2:9392
+routes=10.98.0.2/32
+reconnect=off
+transport=$transport
+EOF
+    if ! ip netns exec "$client" python3 .github/tun-load.py "$bin/axp" "$work/load-profile" "$load_pid" "$transport"; then
+        cat "$work/load.log"
+        exit 1
+    fi
+    kill "$load_pid"
+    wait "$load_pid" || true
+done
+ip netns exec "$server" ip tuntap del dev load0 mode tun
+rm "$work/load-profile" "$work/load.log"
 ip -n "$server" addr add 192.168.74.1/32 dev lo
 ip -n "$client" route add default via 10.93.0.2
 before=$(ip -n "$client" route show)
