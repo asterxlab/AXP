@@ -11,8 +11,53 @@ use quinn::{
     Connection, Endpoint, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
-use tokio::{task::JoinSet, time::timeout};
+use tokio::{sync::oneshot, task::JoinSet, time::timeout};
+
+/// Application-level stream work left at shutdown. Excludes datagrams,
+/// transport buffers and streams already handed off to Quinn with FIN.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub outbound_packets: usize,
+    pub outbound_bytes: usize,
+    pub inbound_streams: usize,
+    pub inbound_bytes: usize,
+}
+
+#[derive(Default)]
+struct Pending {
+    outbound_packets: AtomicUsize,
+    outbound_bytes: AtomicUsize,
+    inbound_streams: AtomicUsize,
+    inbound_bytes: AtomicUsize,
+    report: Option<oneshot::Sender<ShutdownReport>>,
+}
+
+// The last task releases this after cancellation or completion. At that
+// point no task can still change a counter, even on a multithreaded runtime.
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let report = ShutdownReport {
+            outbound_packets: *self.outbound_packets.get_mut(),
+            outbound_bytes: *self.outbound_bytes.get_mut(),
+            inbound_streams: *self.inbound_streams.get_mut(),
+            inbound_bytes: *self.inbound_bytes.get_mut(),
+        };
+        if report != ShutdownReport::default() {
+            eprintln!(
+                "AXP QUIC shutdown outbound_packets={} outbound_bytes={} inbound_streams={} inbound_bytes={}",
+                report.outbound_packets,
+                report.outbound_bytes,
+                report.inbound_streams,
+                report.inbound_bytes
+            );
+        }
+        if let Some(tx) = self.report.take() {
+            let _ = tx.send(report);
+        }
+    }
+}
 
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
@@ -75,10 +120,11 @@ async fn write_stream(mut stream: quinn::SendStream, bytes: &[u8]) -> Result<Del
     Ok(Delivery::UniStream)
 }
 
-async fn collect(mut stream: quinn::RecvStream) -> Result<StreamPacket> {
+async fn collect(mut stream: quinn::RecvStream, pending: Arc<Pending>) -> Result<StreamPacket> {
     let mut packet = StreamPacket::default();
     while let Some(chunk) = stream.read_chunk(MTU, true).await? {
         packet.push(&chunk.bytes)?;
+        pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
     }
     Ok(packet)
 }
@@ -88,7 +134,17 @@ pub async fn pump(
     read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<()> {
-    pump_reserved(conn, read, write, Vec::new()).await
+    pump_reserved(conn, read, write, Vec::new(), None).await
+}
+
+/// Report once all stream tasks have released their work, including on abort.
+pub async fn pump_with_report(
+    conn: Connection,
+    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+    report: oneshot::Sender<ShutdownReport>,
+) -> Result<()> {
+    pump_reserved(conn, read, write, Vec::new(), Some(report)).await
 }
 
 // Keep both streams for real packets. Dropping probe streams would send
@@ -122,7 +178,11 @@ async fn pump_reserved(
     mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
     mut reserved: Vec<quinn::SendStream>,
+    report: Option<oneshot::Sender<ShutdownReport>>,
 ) -> Result<()> {
+    let mut pending = Pending::default();
+    pending.report = report;
+    let pending = Arc::new(pending);
     let mut inbound: JoinSet<Result<StreamPacket>> = JoinSet::new();
     let mut outbound: JoinSet<Result<Delivery>> = JoinSet::new();
     let mut buf = [0; MTU];
@@ -137,11 +197,16 @@ async fn pump_reserved(
             }
             stream=conn.accept_uni(),if inbound.len()<QUIC_STREAMS as usize=>{
                 let stream=stream?;
-                inbound.spawn(async move {timeout(Duration::from_secs(5),collect(stream)).await?});
+                pending.inbound_streams.fetch_add(1,Relaxed);
+                let work=pending.clone();
+                inbound.spawn(async move {timeout(Duration::from_secs(5),collect(stream,work)).await?});
             }
             Some(result)=inbound.join_next(),if !inbound.is_empty()=>{
                 let mut packet=result??;
-                write(packet.finish()?.bytes())?;
+                let data=packet.finish()?;
+                write(data.bytes())?;
+                pending.inbound_streams.fetch_sub(1,Relaxed);
+                pending.inbound_bytes.fetch_sub(data.bytes().len(),Relaxed);
             }
             Some(result)=outbound.join_next(),if !outbound.is_empty()=>{result??;}
             _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
@@ -158,12 +223,20 @@ async fn pump_reserved(
                     let owned=bytes.to_vec();
                     let connection=conn.clone();
                     let stream=reserved.pop();
-                    outbound.spawn(async move {timeout(Duration::from_secs(5),async {
-                        match stream {
-                            Some(stream)=>write_stream(stream,&owned).await,
-                            None=>send_stream(&connection,&owned).await,
-                        }
-                    }).await?});
+                    pending.outbound_packets.fetch_add(1,Relaxed);
+                    pending.outbound_bytes.fetch_add(n,Relaxed);
+                    let work=pending.clone();
+                    outbound.spawn(async move {
+                        let sent=timeout(Duration::from_secs(5),async {
+                            match stream {
+                                Some(stream)=>write_stream(stream,&owned).await,
+                                None=>send_stream(&connection,&owned).await,
+                            }
+                        }).await??;
+                        work.outbound_packets.fetch_sub(1,Relaxed);
+                        work.outbound_bytes.fetch_sub(n,Relaxed);
+                        Ok(sent)
+                    });
                 }
             }
         }
@@ -338,7 +411,7 @@ impl Managed {
                             sample.path(conn.rtt(), path.lost_packets, path.sent_packets);
                         };
                         let transfer =
-                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved);
+                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None);
                         tokio::pin!(transfer);
                         loop {
                             tokio::select! {
@@ -347,7 +420,7 @@ impl Managed {
                             }
                         }
                     } else {
-                        pump_reserved(conn, &mut receive, &mut deliver, reserved).await?;
+                        pump_reserved(conn, &mut receive, &mut deliver, reserved, None).await?;
                     }
                     Ok(Outcome::Stopped)
                 };

@@ -61,13 +61,15 @@ async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
     timeout(Duration::from_secs(10), async {
         let (_client, _server, c, s) = pair(false, false).await?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let task = tokio::spawn(quic::pump(
+        let (report, reported) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(quic::pump_with_report(
             s,
             |_| Ok(0),
             move |p| {
                 tx.try_send(p.to_vec()).unwrap();
                 Ok(())
             },
+            report,
         ));
         for v6 in [false, true] {
             let p = packet(96, v6);
@@ -86,6 +88,7 @@ async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
         c.send_datagram(vec![0; 48].into())?;
         assert!(task.await?.is_err());
         assert!(rx.recv().await.is_none());
+        assert_eq!(reported.await?, quic::ShutdownReport::default());
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     })
     .await?
@@ -366,7 +369,7 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
         Arc,
         atomic::{AtomicU32, Ordering},
     };
-    for cancel in [true, false] {
+    for (cancel, drain) in [(true, false), (false, false), (true, true)] {
         let (cc, sc) = tls::configs(false, false)?;
         let addr = "127.0.0.1:0".parse()?;
         let mut config = quic::server_config(sc)?;
@@ -385,14 +388,19 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
         let reads = Arc::new(AtomicU32::new(0));
         let count = reads.clone();
         let payload = packet(96, false);
-        let pump = tokio::spawn(quic::pump(
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(quic::pump_with_report(
             c,
             move |buf| {
+                if count.load(Ordering::SeqCst) == QUIC_STREAMS && drain {
+                    return Ok(0);
+                }
                 buf[..payload.len()].copy_from_slice(&payload);
                 count.fetch_add(1, Ordering::SeqCst);
                 Ok(payload.len())
             },
             |_| panic!("unexpected packet"),
+            tx,
         ));
         timeout(Duration::from_secs(2), async {
             while reads.load(Ordering::SeqCst) < QUIC_STREAMS {
@@ -403,6 +411,17 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(reads.load(Ordering::SeqCst), QUIC_STREAMS);
         assert!(!pump.is_finished());
+        if drain {
+            s.set_max_concurrent_uni_streams(QUIC_STREAMS.into());
+            timeout(Duration::from_secs(5), async {
+                for _ in 0..QUIC_STREAMS {
+                    let mut stream = s.accept_uni().await?;
+                    assert_eq!(stream.read_to_end(ip::MTU).await?, packet(96, false));
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })
+            .await??;
+        }
         if cancel {
             pump.abort();
             assert!(
@@ -418,6 +437,16 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
             s.close(0u32.into(), b"stop");
             assert!(timeout(Duration::from_secs(2), pump).await??.is_err());
         }
+        let report = timeout(Duration::from_secs(2), rx).await??;
+        let remaining = if drain { 0 } else { QUIC_STREAMS as usize };
+        assert_eq!(
+            report,
+            quic::ShutdownReport {
+                outbound_packets: remaining,
+                outbound_bytes: remaining * 96,
+                ..Default::default()
+            }
+        );
         assert_eq!(reads.load(Ordering::SeqCst), QUIC_STREAMS);
     }
     Ok(())
@@ -529,6 +558,95 @@ async fn independent_profile_checks_initial_peer_credit_before_reading() -> Resu
             assert_eq!(classify(err.as_ref()), Failure::Protocol);
             assert!(err.to_string().contains("required_delivery=independent"));
         }
+    }
+    Ok(())
+}
+
+// The stream transports share packet validity rules. TCP gets an explicit
+// length prefix and TLS EOF, whereas a QUIC unidirectional stream ends at FIN.
+fn receive_tls_record(data: &[u8], declared: usize) -> Result<std::io::Result<Vec<u8>>> {
+    use axp_lab::transport::tcp::{self, Mode};
+    use std::io::Write;
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = std::thread::spawn(move || -> Result<_> {
+        let (conn, socket) = tcp::accept(Mode::Legacy.server(sc), listener.accept()?.0)?;
+        let rustls::Connection::Server(server) = conn else {
+            unreachable!()
+        };
+        Ok(rustls::StreamOwned::new(server, socket))
+    });
+    let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Legacy)?;
+    let rustls::Connection::Client(client) = conn else {
+        unreachable!()
+    };
+    let mut rx = peer.join().unwrap()?;
+    let mut tx = rustls::StreamOwned::new(client, socket);
+    tx.write_all(&(declared as u16).to_be_bytes())?;
+    tx.write_all(&data[..17])?;
+    tx.write_all(&data[17..])?;
+    tx.conn.send_close_notify();
+    tx.flush()?;
+    Ok(ip::receive(&mut rx))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_tls_and_quic_record_boundaries() -> Result<()> {
+    for (size, cut) in [(96, 0), (ip::MTU, 0), (96, 1), (ip::MTU + 1, 0)] {
+        let mut data = packet(size, false);
+        data.truncate(size - cut);
+        let valid = cut == 0 && size <= ip::MTU;
+        let tcp = receive_tls_record(&data, size)?;
+        if valid {
+            assert_eq!(tcp?, data);
+        } else {
+            let expected = if cut > 0 {
+                std::io::ErrorKind::UnexpectedEof
+            } else {
+                std::io::ErrorKind::InvalidData
+            };
+            assert_eq!(tcp.unwrap_err().kind(), expected);
+        }
+        timeout(Duration::from_secs(5), async {
+            let (_client, _server, c, s) = pair(false, false).await?;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let (report, reported) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(quic::pump_with_report(
+                s,
+                |_| Ok(0),
+                move |bytes| {
+                    tx.try_send(bytes.to_vec()).unwrap();
+                    Ok(())
+                },
+                report,
+            ));
+            let mut stream = c.open_uni().await?;
+            stream.write_all(&data[..17]).await?;
+            stream.write_all(&data[17..]).await?;
+            stream.finish()?;
+            if valid {
+                assert_eq!(rx.recv().await.unwrap(), data);
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+                assert_eq!(reported.await?, quic::ShutdownReport::default());
+            } else {
+                let err = task.await?.unwrap_err();
+                assert_eq!(
+                    axp_lab::transport::classify(err.as_ref()),
+                    axp_lab::transport::Failure::Protocol
+                );
+                let pending = reported.await?;
+                assert_eq!(pending.inbound_streams, 1);
+                assert!(pending.inbound_bytes <= ip::MTU);
+                if cut > 0 {
+                    assert_eq!(pending.inbound_bytes, data.len());
+                }
+            }
+            assert!(rx.recv().await.is_none());
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
     }
     Ok(())
 }
