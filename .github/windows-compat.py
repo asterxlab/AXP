@@ -60,7 +60,34 @@ def pipe_exchange(client, server):
 
 
 def adapter(index):
-    return [f"AXPCompat{index}", f"10.241.{index}.1/30", f"fd71:{index}::1/64"]
+    return [f"AXPCompat{index}", f"10.241.{index}.1/30", f"fd71:{index}::{index}/64"]
+
+
+def wait_addresses(index, proc):
+    # The adapter can start exchanging TLS records while Windows is still
+    # checking its IPv6 address. Wait for both configured source addresses.
+    name, ipv4, ipv6 = adapter(index)
+    command = f"""
+    $ErrorActionPreference = 'Stop'
+    $expected = @('{ipv4.split('/')[0]}', '{ipv6.split('/')[0]}')
+    $end = [DateTime]::UtcNow.AddSeconds(12)
+    do {{
+        $addresses = @(Get-NetIPAddress -InterfaceAlias '{name}' |
+            Where-Object {{ $_.IPAddress -in $expected }})
+        if (@($addresses | Where-Object AddressState -eq Preferred).Count -eq 2) {{
+            exit 0
+        }}
+        Start-Sleep -Milliseconds 200
+    }} while ([DateTime]::UtcNow -lt $end)
+    $addresses | Format-Table InterfaceAlias, IPAddress, AddressState
+    throw 'Adapter addresses did not become preferred'
+    """
+    try:
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command", command],
+                       check=True, timeout=20)
+    finally:
+        if proc.poll() is not None:
+            raise RuntimeError(f"{name} exited: {proc.stderr.read()!r}")
 
 
 def received_bytes(name):
@@ -77,7 +104,7 @@ def verify_direction(sender, receiver, ipv6):
     name = adapter(receiver)[0]
     before = received_bytes(name)
     with socket.socket(family, socket.SOCK_DGRAM) as sock:
-        sock.bind((prefix + "1", 0))
+        sock.bind((prefix + (str(sender) if ipv6 else "1"), 0))
         for seq in range(4):
             assert sock.sendto(bytes([seq]) * 1024, (prefix + "2", 9470)) == 1024
     for _ in range(3):
@@ -114,11 +141,16 @@ def run(version):
                 else:
                     for proc in (client, server):
                         ready(proc, "AXP adapter ready (AXP-IP/0.5)")
-                    time.sleep(3)
-                    for ipv6 in (False, True):
-                        verify_direction(left, right, ipv6)
-                        verify_direction(right, left, ipv6)
-                    assert client.poll() is None and server.poll() is None
+                    wait_addresses(left, client)
+                    wait_addresses(right, server)
+                    try:
+                        for ipv6 in (False, True):
+                            verify_direction(left, right, ipv6)
+                            verify_direction(right, left, ipv6)
+                    finally:
+                        for proc in (client, server):
+                            if proc.poll() is not None:
+                                raise RuntimeError(f"tunnel exited: {proc.stderr.read()!r}")
 
 
 if __name__ == "__main__":
