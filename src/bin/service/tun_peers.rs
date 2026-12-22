@@ -115,8 +115,7 @@ fn exchange(
     if duplex {
         return crate::duplex::run(
             &mut tunnel,
-            rustls::Connection::Server(tls.conn),
-            tls.sock,
+            super::linux::duplex_session(rustls::Connection::Server(tls.conn), tls.sock)?,
             deliver,
             |p| p.destination() == peer.address,
             peer.ipv6.as_ref(),

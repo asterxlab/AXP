@@ -620,14 +620,12 @@ fn receive_tls_record(
 fn decode_tls_record(version: &[u8], rx: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
     use ip::{heartbeat::Frame, session::Event};
     let mut decoder = ip::duplex::Decoder::default();
-    let event = match version {
-        ip::ALPN => return ip::receive(rx),
-        ip::duplex::ALPN => return Ok(decoder.read(rx)?.bytes().to_vec()),
-        ip::heartbeat::ALPN => Event::Traffic(decoder.read_v3(rx)?),
-        ip::session::ALPN => decoder.read_v4(rx)?,
-        ip::duplex::DUAL_ALPN => decoder.read_v5(rx)?,
-        _ => panic!("unexpected ALPN"),
-    };
+    if version == ip::ALPN {
+        return ip::receive(rx);
+    }
+    let event = ip::duplex::Version::from_alpn(version)
+        .expect("unexpected ALPN")
+        .read(&mut decoder, rx)?;
     match event {
         Event::Traffic(Frame::Data(packet)) => Ok(packet.bytes().to_vec()),
         Event::Traffic(Frame::Ipv6(packet)) => Ok(packet.bytes().to_vec()),

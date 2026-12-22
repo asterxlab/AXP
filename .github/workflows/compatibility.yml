@@ -96,3 +96,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  tunnel-compatibility:
+    name: AXP-IP / ${{ matrix.version }} / both roles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '0.1'
+            revision: 3fcf75935a90499014ee07d6f85df89a8079013b
+          - version: '0.2'
+            revision: 17029dcc35988d4ffb85ac27ab91cb9b18b3ced1
+          - version: '0.3'
+            revision: 64d67dbf9b0373248f5afd52f29af91c7e2973d6
+          - version: '0.4'
+            revision: 4443d227a35800971478ee8522a6dcf85657db4b
+          - version: '0.5'
+            revision: a0bcf1c985b148f252f0618cf39db33d4a36c573
+    steps:
+      - name: Check out current source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out historical tunnel
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          path: target/historical
+          persist-credentials: false
+      - name: Build both tunnel binaries with their own lockfiles
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --bin axp-tun --bin axp-server --bin axp-client
+          cargo +stable build --locked --manifest-path target/historical/Cargo.toml --target-dir target/old-tunnel --bin axp-tun
+      - name: Verify authenticated tunnels and negotiated ALPN
+        timeout-minutes: 2
+        run: sudo bash .github/tunnel-compat.sh "${{ matrix.version }}"

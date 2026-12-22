@@ -45,6 +45,42 @@ impl Default for Decoder {
     }
 }
 
+/// The negotiated duplex framing. Request/reply 0.1 uses Exchange instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    V2,
+    V3,
+    V4,
+    V5,
+}
+
+impl Version {
+    pub fn from_alpn(value: &[u8]) -> Option<Self> {
+        match value {
+            ALPN => Some(Self::V2),
+            super::heartbeat::ALPN => Some(Self::V3),
+            super::session::ALPN => Some(Self::V4),
+            DUAL_ALPN => Some(Self::V5),
+            _ => None,
+        }
+    }
+    pub fn has_settings(self) -> bool {
+        matches!(self, Self::V4 | Self::V5)
+    }
+    pub fn read<'a>(
+        self,
+        decoder: &'a mut Decoder,
+        input: &mut impl Read,
+    ) -> io::Result<Event<'a>> {
+        match self {
+            Self::V2 => decoder.read(input).map(|p| Event::Traffic(Frame::Data(p))),
+            Self::V3 => decoder.read_v3(input).map(Event::Traffic),
+            Self::V4 => decoder.read_v4(input),
+            Self::V5 => decoder.read_v5(input),
+        }
+    }
+}
+
 impl Decoder {
     /// WouldBlock preserves progress. Other errors terminate this stream.
     pub fn read<'a>(&'a mut self, input: &mut impl Read) -> io::Result<Packet<'a>> {

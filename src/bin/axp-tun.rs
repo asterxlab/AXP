@@ -235,18 +235,36 @@ mod linux {
         }
     }
 
+    pub(super) fn duplex_session(conn: Connection, socket: TcpStream) -> Result<tcp::Session> {
+        let mtu = if conn
+            .alpn_protocol()
+            .and_then(ip::duplex::Version::from_alpn)
+            .is_some_and(ip::duplex::Version::has_settings)
+        {
+            match std::env::var("AXP_MTU") {
+                Ok(value) => value.parse()?,
+                Err(std::env::VarError::NotPresent) => ip::MTU,
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            ip::MTU
+        };
+        tcp::Session::new(conn, socket, mtu)
+    }
+
     fn session(tunnel: &mut File, conn: Connection, socket: TcpStream, role: &str) -> Result<()> {
-        if conn.alpn_protocol().is_some_and(tcp::is_duplex) {
+        let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
+        eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
+        if tcp::is_duplex(protocol) {
             return super::duplex::run(
                 tunnel,
-                conn,
-                socket,
+                duplex_session(conn, socket)?,
                 |tun, p| deliver(tun, p.bytes()),
                 |_| true,
                 None,
             );
         }
-        if conn.alpn_protocol() != Some(ip::ALPN) {
+        if protocol != ip::ALPN {
             return Err("AXP-IP protocol negotiation failed".into());
         }
         match conn {

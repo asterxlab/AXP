@@ -206,10 +206,108 @@ fn authenticate(
 }
 
 pub fn is_duplex(v: &[u8]) -> bool {
-    v == ip::duplex::DUAL_ALPN
-        || v == ip::session::ALPN
-        || v == ip::duplex::ALPN
-        || v == ip::heartbeat::ALPN
+    ip::duplex::Version::from_alpn(v).is_some()
+}
+
+/// Enter nonblocking packet mode only after the authenticated settings exchange.
+pub struct Session {
+    tls: Connection,
+    socket: TcpStream,
+    version: ip::duplex::Version,
+    settings: ip::session::Settings,
+}
+impl Session {
+    pub fn new(mut tls: Connection, mut socket: TcpStream, mtu: usize) -> Result<Self> {
+        let version = tls
+            .alpn_protocol()
+            .and_then(ip::duplex::Version::from_alpn)
+            .ok_or("expected AXP-IP duplex protocol")?;
+        let settings = if version.has_settings() {
+            negotiate_session(&mut tls, &mut socket, mtu)?
+        } else {
+            ip::session::Settings {
+                mtu: ip::MTU,
+                heartbeat: version == ip::duplex::Version::V3,
+            }
+        };
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            tls,
+            socket,
+            version,
+            settings,
+        })
+    }
+}
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for Session {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.socket.as_raw_fd()
+    }
+}
+impl Read for Session {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tls.reader().read(buf)
+    }
+}
+impl super::DuplexIo for Session {
+    fn version(&self) -> ip::duplex::Version {
+        self.version
+    }
+    fn settings(&self) -> ip::session::Settings {
+        self.settings
+    }
+    fn is_client(&self) -> bool {
+        matches!(self.tls, Connection::Client(_))
+    }
+    fn wants_read(&self) -> bool {
+        self.tls.wants_read()
+    }
+    fn wants_write(&self) -> bool {
+        self.tls.wants_write()
+    }
+    fn receive_ready(&mut self) -> Result<bool> {
+        match self.tls.read_tls(&mut self.socket) {
+            Ok(0) => Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+            Ok(_) => {
+                self.tls.process_new_packets()?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn send_ready(&mut self) -> Result<bool> {
+        match self.tls.write_tls(&mut self.socket) {
+            Ok(0) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn queue(&mut self, data: &[u8]) -> io::Result<()> {
+        self.tls.writer().write_all(data)
+    }
+    fn notify_close(&mut self) {
+        self.tls.send_close_notify()
+    }
+    fn finish(&mut self, control: &[u8], deadline: Option<Instant>) -> Result<()> {
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + ip::session::Shutdown::BUDGET);
+        self.socket.set_nonblocking(false)?;
+        self.queue(control)?;
+        self.notify_close();
+        while self.wants_write() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("AXP-IP close timeout".into());
+            }
+            self.socket.set_write_timeout(Some(remaining))?;
+            if self.tls.write_tls(&mut self.socket)? == 0 {
+                return Err("TLS output closed".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Bound the application handshake separately from the TLS handshake.

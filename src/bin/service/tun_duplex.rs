@@ -1,12 +1,10 @@
-//! Drive both TLS directions without blocking the other on an idle TUN or socket.
+//! Drive both stream directions without blocking the other on an idle TUN or socket.
 use axp_core::ip::{self, Packet};
 use axp_lab::Result;
-use rustls::Connection;
+use axp_lab::transport::DuplexIo;
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::time::Instant;
 
 #[repr(C)]
 struct PollFd {
@@ -18,38 +16,14 @@ unsafe extern "C" {
     fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32;
 }
 
-use ip::session::{self, Event, Fault, Settings};
+use ip::session::{self, Event, Fault};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-fn finish(
-    tls: &mut Connection,
-    socket: &mut TcpStream,
-    control: &[u8],
-    deadline: Option<Instant>,
-) -> Result<()> {
-    let deadline = deadline.unwrap_or_else(|| Instant::now() + session::Shutdown::BUDGET);
-    socket.set_nonblocking(false)?;
-    tls.writer().write_all(control)?;
-    tls.send_close_notify();
-    while tls.wants_write() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("AXP-IP close timeout".into());
-        }
-        socket.set_write_timeout(Some(remaining))?;
-        if tls.write_tls(socket)? == 0 {
-            return Err("TLS output closed".into());
-        }
-    }
-    Ok(())
-}
-
 pub fn run(
     tun: &mut File,
-    mut tls: Connection,
-    mut socket: TcpStream,
+    mut stream: impl DuplexIo + AsRawFd,
     mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
@@ -64,24 +38,13 @@ pub fn run(
         };
         Ok(Duration::from_millis(n))
     };
-    let dual = tls.alpn_protocol() == Some(ip::duplex::DUAL_ALPN);
-    let v4 = dual || tls.alpn_protocol() == Some(session::ALPN);
-    let settings = if v4 {
-        let mtu = match std::env::var("AXP_MTU") {
-            Ok(value) => value.parse()?,
-            Err(std::env::VarError::NotPresent) => ip::MTU,
-            Err(e) => return Err(e.into()),
-        };
-        axp_lab::transport::tcp::negotiate_session(&mut tls, &mut socket, mtu)?
-    } else {
-        Settings {
-            mtu: ip::MTU,
-            heartbeat: false,
-        }
-    };
+    let version = stream.version();
+    let dual = version == ip::duplex::Version::V5;
+    let v4 = version.has_settings();
+    let settings = stream.settings();
     let mut shutdown = session::Shutdown::default();
     let mut stats = crate::shutdown_stats::ShutdownStats::default();
-    let mut heartbeat = if settings.heartbeat || tls.alpn_protocol() == Some(ip::heartbeat::ALPN) {
+    let mut heartbeat = if settings.heartbeat {
         Some(Heartbeat::new(
             Instant::now(),
             interval("AXP_IDLE_MS", 15000)?,
@@ -90,7 +53,7 @@ pub fn run(
     } else {
         None
     };
-    socket.set_nonblocking(true)?;
+
     let mut deferred_v6 = Vec::new();
     let mut delivery = ip::Delivery::default();
     let mut decoder = ip::duplex::Decoder::default();
@@ -103,38 +66,22 @@ pub fn run(
         {
             // A blocked device must not prevent reading the peer's CLOSED frame.
             stats.discard_pending(&mut delivery, &mut deferred_v6);
-            tls.writer().write_all(&close)?;
+            stream.queue(&close)?;
         }
         while !delivery.pending() && deferred_v6.is_empty() {
-            let event = if dual {
-                decoder.read_v5(&mut tls.reader())
-            } else if v4 {
-                decoder.read_v4(&mut tls.reader())
-            } else if heartbeat.is_some() {
-                decoder.read_v3(&mut tls.reader()).map(Event::Traffic)
-            } else {
-                decoder
-                    .read(&mut tls.reader())
-                    .map(Frame::Data)
-                    .map(Event::Traffic)
-            };
+            let event = version.read(&mut decoder, &mut stream);
             match event {
                 Ok(Event::Close) => {
                     let reply = shutdown
                         .receive_close(Instant::now())
                         .ok_or("duplicate AXP-IP close")?;
-                    return finish(&mut tls, &mut socket, &reply, shutdown.deadline());
+                    return stream.finish(&reply, shutdown.deadline());
                 }
                 Ok(Event::Closed) if shutdown.local() => {
-                    return finish(&mut tls, &mut socket, &[], shutdown.deadline());
+                    return stream.finish(&[], shutdown.deadline());
                 }
                 Ok(Event::Closed) => {
-                    return finish(
-                        &mut tls,
-                        &mut socket,
-                        &Fault::Unexpected.encode(),
-                        shutdown.deadline(),
-                    );
+                    return stream.finish(&Fault::Unexpected.encode(), shutdown.deadline());
                 }
                 Ok(Event::Error(code)) => return Err(format!("AXP-IP peer error {code}").into()),
                 Ok(Event::Traffic(frame)) => {
@@ -146,26 +93,16 @@ pub fn run(
                         && !settings.heartbeat
                         && !matches!(frame, Frame::Data(_) | Frame::Ipv6(_))
                     {
-                        return finish(
-                            &mut tls,
-                            &mut socket,
-                            &Fault::Capabilities.encode(),
-                            shutdown.deadline(),
-                        );
+                        return stream.finish(&Fault::Capabilities.encode(), shutdown.deadline());
                     }
                     if let Some(hb) = &mut heartbeat
                         && let Some(reply) = hb.received(Instant::now(), &frame)?
                     {
-                        tls.writer().write_all(&reply.encode())?;
+                        stream.queue(&reply.encode())?;
                     }
                     if let Frame::Ipv6(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return finish(
-                                &mut tls,
-                                &mut socket,
-                                &Fault::InvalidMtu.encode(),
-                                shutdown.deadline(),
-                            );
+                            return stream.finish(&Fault::InvalidMtu.encode(), shutdown.deadline());
                         }
                         if let Some(policy) = policy6 {
                             if p.source() != policy.address {
@@ -187,24 +124,14 @@ pub fn run(
                     }
                     if let Frame::Data(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return finish(
-                                &mut tls,
-                                &mut socket,
-                                &Fault::InvalidMtu.encode(),
-                                shutdown.deadline(),
-                            );
+                            return stream.finish(&Fault::InvalidMtu.encode(), shutdown.deadline());
                         }
                         delivery.submit(p, |packet| deliver(tun, packet))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if v4 && e.kind() == io::ErrorKind::InvalidData => {
-                    finish(
-                        &mut tls,
-                        &mut socket,
-                        &Fault::Malformed.encode(),
-                        shutdown.deadline(),
-                    )?;
+                    stream.finish(&Fault::Malformed.encode(), shutdown.deadline())?;
                     return Err(e.into());
                 }
                 Err(e) => return Err(e.into()),
@@ -218,18 +145,17 @@ pub fn run(
         } else if let Some(hb) = &mut heartbeat {
             let now = Instant::now();
             if let Some(ping) = hb.tick(now)? {
-                tls.writer().write_all(&ping.encode())?;
+                stream.queue(&ping.encode())?;
             }
             hb.remaining(now).as_millis().max(1) as i32
         } else {
             -1
         };
-        let timeout =
-            if v4 && matches!(tls, Connection::Client(_)) && (timeout < 0 || timeout > 100) {
-                100
-            } else {
-                timeout
-            };
+        let timeout = if v4 && stream.is_client() && (timeout < 0 || timeout > 100) {
+            100
+        } else {
+            timeout
+        };
         let mut socket_events = if delivery.pending() || !deferred_v6.is_empty() {
             0
         } else {
@@ -240,14 +166,14 @@ pub fn run(
         } else {
             0
         };
-        if tls.wants_write() {
+        if stream.wants_write() {
             socket_events |= 4;
         } else if shutdown.deadline().is_none() {
             tun_events |= 1;
         }
         let mut fds = [
             PollFd {
-                fd: socket.as_raw_fd(),
+                fd: stream.as_raw_fd(),
                 events: socket_events,
                 revents: 0,
             },
@@ -274,22 +200,10 @@ pub fn run(
             delivery.retry(|packet| deliver(tun, packet))?;
         }
         if fds[0].revents & (1 | 8 | 16) != 0 {
-            match tls.read_tls(&mut socket) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
-                Ok(_) => {
-                    tls.process_new_packets()?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
+            stream.receive_ready()?;
         }
         if fds[0].revents & 4 != 0 {
-            match tls.write_tls(&mut socket) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
+            stream.send_ready()?;
         }
         if fds[1].revents & (8 | 16 | 32) != 0 || fds[0].revents & 32 != 0 {
             return Err("invalid tunnel descriptor".into());
@@ -302,14 +216,12 @@ pub fn run(
                         && let Ok(p) = ip::PacketV6::parse(&packet[..n])
                         && policy6.is_none_or(|policy| p.destination() == policy.address)
                     {
-                        tls.writer()
-                            .write_all(ip::duplex::encode_v6_into(p, &mut frame))?;
+                        stream.queue(ip::duplex::encode_v6_into(p, &mut frame))?;
                     } else if let Ok(p) = Packet::parse(&packet[..n])
                         && n <= settings.mtu
                         && outgoing(p)
                     {
-                        tls.writer()
-                            .write_all(ip::duplex::encode_into(p, &mut frame))?;
+                        stream.queue(ip::duplex::encode_into(p, &mut frame))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -337,6 +249,8 @@ mod tests {
         tls,
         transport::tcp::{self, Mode},
     };
+    use rustls::Connection;
+    use std::{io::Write, net::TcpStream};
     use std::{
         net::TcpListener,
         os::{fd::OwnedFd, unix::net::UnixDatagram},
@@ -386,8 +300,7 @@ mod tests {
         let mut attempts = 0;
         let result = run(
             &mut tun,
-            conn,
-            socket,
+            tcp::Session::new(conn, socket, ip::MTU)?,
             |file, packet| {
                 attempts += 1;
                 let err = crate::linux::deliver(file, packet.bytes()).unwrap_err();

@@ -107,7 +107,11 @@ pub fn run() -> Result<()> {
         }
         let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint)?;
         if address6.is_some() {
-            return dual::pump(&adapter, conn, socket, || Ok(false));
+            return dual::pump(
+                &adapter,
+                tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
+                || Ok(false),
+            );
         }
         return match conn {
             Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false, || Ok(false)),

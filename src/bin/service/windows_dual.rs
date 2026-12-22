@@ -5,10 +5,10 @@ use axp_core::ip::{
     session::{self, Event},
 };
 use axp_lab::Result;
-use rustls::Connection;
+use axp_lab::transport::DuplexIo;
 use std::{
-    io::{self, Write},
-    net::{Ipv6Addr, SocketAddr, TcpStream},
+    io,
+    net::{Ipv6Addr, SocketAddr},
     time::{Duration, Instant},
 };
 
@@ -29,12 +29,13 @@ pub(super) fn address(text: &str, endpoint: SocketAddr) -> Result<Ipv6Addr> {
 
 pub(super) fn pump(
     adapter: &Adapter,
-    mut tls: Connection,
-    mut socket: TcpStream,
+    mut stream: impl DuplexIo,
     stop: impl Fn() -> Result<bool>,
 ) -> Result<()> {
-    let settings = axp_lab::transport::tcp::negotiate_session(&mut tls, &mut socket, ip::MTU)?;
-    socket.set_nonblocking(true)?;
+    if stream.version() != duplex::Version::V5 {
+        return Err("dual stack requires AXP-IP 0.5".into());
+    }
+    let settings = stream.settings();
     let mut hb = if settings.heartbeat {
         Some(Heartbeat::new(
             Instant::now(),
@@ -56,42 +57,29 @@ pub(super) fn pump(
             && stop()?
             && let Some(frame) = shutdown.request(Instant::now())
         {
-            tls.writer().write_all(&frame)?;
+            stream.queue(&frame)?;
         }
         if shutdown.deadline().is_some_and(|end| Instant::now() >= end) {
             return Err("AXP-IP close timeout".into());
         }
-        if tls.wants_write() {
-            match tls.write_tls(&mut socket) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-                Ok(_) => busy = true,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
+        if stream.wants_write() {
+            busy |= stream.send_ready()?;
         }
-        if shutdown.peer() && !tls.wants_write() {
+        if shutdown.peer() && !stream.wants_write() {
             if shutdown.local() {
                 return Ok(());
             }
             return Err("AXP-IP peer closed".into());
         }
-        if !shutdown.peer() && tls.wants_read() {
-            match tls.read_tls(&mut socket) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
-                Ok(_) => {
-                    tls.process_new_packets()?;
-                    busy = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
+        if !shutdown.peer() && stream.wants_read() {
+            busy |= stream.receive_ready()?;
         }
         // Bound each pass so neither a busy socket nor Wintun starves shutdown.
         for _ in 0..32 {
-            if shutdown.peer() || tls.wants_write() {
+            if shutdown.peer() || stream.wants_write() {
                 break;
             }
-            let event = match decoder.read_v5(&mut tls.reader()) {
+            let event = match decoder.read_v5(&mut stream) {
                 Ok(e) => e,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e.into()),
@@ -100,8 +88,8 @@ pub(super) fn pump(
             match event {
                 Event::Close => {
                     if let Some(reply) = shutdown.receive_close(Instant::now()) {
-                        tls.writer().write_all(&reply)?;
-                        tls.send_close_notify();
+                        stream.queue(&reply)?;
+                        stream.notify_close();
                     }
                 }
                 Event::Closed if shutdown.local() => return Ok(()),
@@ -116,7 +104,7 @@ pub(super) fn pump(
                     if let Some(h) = &mut hb
                         && let Some(reply) = h.received(Instant::now(), &f)?
                     {
-                        tls.writer().write_all(&reply.encode())?;
+                        stream.queue(&reply.encode())?;
                     }
                     let data = match f {
                         Frame::Data(p) => p.bytes(),
@@ -131,20 +119,19 @@ pub(super) fn pump(
                 }
             }
         }
-        if shutdown.deadline().is_none() && !tls.wants_write() {
+        if shutdown.deadline().is_none() && !stream.wants_write() {
             if let Some(h) = &mut hb
                 && let Some(control) = h.tick(Instant::now())?
             {
-                tls.writer().write_all(&control.encode())?;
+                stream.queue(&control.encode())?;
             }
             let n = adapter.read(&mut packet)?;
             if n > 0 && n <= settings.mtu {
                 let payload = &packet[..n];
                 if let Ok(p) = ip::Packet::parse(payload) {
-                    tls.writer().write_all(duplex::encode_into(p, &mut frame))?;
+                    stream.queue(duplex::encode_into(p, &mut frame))?;
                 } else if let Ok(p) = ip::PacketV6::parse(payload) {
-                    tls.writer()
-                        .write_all(duplex::encode_v6_into(p, &mut frame))?;
+                    stream.queue(duplex::encode_v6_into(p, &mut frame))?;
                 }
                 busy = true;
             }

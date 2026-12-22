@@ -240,7 +240,11 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     sample.connected();
                 }
                 if profile.address6.is_some() {
-                    super::dual::pump(&adapter, conn, socket, || stop.wait(0))
+                    super::dual::pump(
+                        &adapter,
+                        tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
+                        || stop.wait(0),
+                    )
                 } else {
                     let Connection::Client(client) = conn else {
                         unreachable!()

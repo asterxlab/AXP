@@ -4,6 +4,22 @@ use std::{error::Error, io};
 #[path = "transport_tcp.rs"]
 pub mod tcp;
 
+/// Nonblocking authenticated byte stream for a negotiated AXP-IP duplex session.
+/// Read consumes buffered plaintext. The readiness methods return false on
+/// WouldBlock and propagate terminal errors without replaying a partial write.
+pub trait DuplexIo: io::Read {
+    fn version(&self) -> axp_core::ip::duplex::Version;
+    fn settings(&self) -> axp_core::ip::session::Settings;
+    fn is_client(&self) -> bool;
+    fn wants_read(&self) -> bool;
+    fn wants_write(&self) -> bool;
+    fn receive_ready(&mut self) -> Result<bool>;
+    fn send_ready(&mut self) -> Result<bool>;
+    fn queue(&mut self, bytes: &[u8]) -> io::Result<()>;
+    fn notify_close(&mut self);
+    fn finish(&mut self, control: &[u8], deadline: Option<std::time::Instant>) -> Result<()>;
+}
+
 /// Per-session limits. Flow-control windows do not bound total process memory.
 pub const TCP_TLS_BUFFER: usize = 16 * 1024;
 pub const QUIC_STREAMS: u32 = 32;
