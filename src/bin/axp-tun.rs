@@ -293,9 +293,26 @@ mod linux {
     }
 
     pub(super) fn deliver(tunnel: &mut File, packet: &[u8]) -> io::Result<()> {
-        if !packet.is_empty() && tunnel.write(packet)? != packet.len() {
-            return Err(io::Error::other("short TUN packet write"));
+        if packet.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        match tunnel.write(packet) {
+            Ok(n) if n == packet.len() => Ok(()),
+            Ok(_) => Err(io::Error::other("short TUN packet write")),
+            Err(err) => {
+                // Keep the original errno for callers and omit routine backpressure.
+                if !matches!(
+                    err.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) {
+                    eprintln!(
+                        "AXP-IP TUN write failed bytes={} kind={:?}",
+                        packet.len(),
+                        err.kind()
+                    );
+                }
+                Err(err)
+            }
+        }
     }
 }

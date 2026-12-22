@@ -37,6 +37,71 @@ if ip -n "$client" link show invalid0; then exit 1; fi
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
 export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
+# Exercise kernel TUN write failures with the underlay still reachable.
+# An 8-byte UDP marker produces exactly one 36-byte IPv4 packet.
+send_marker() {
+    ip netns exec "$client" python3 -c '
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    assert sock.sendto(sys.argv[1].encode(), ("10.94.0.2", 9470)) == 8
+' "$1"
+}
+start_fault_client() {
+    ip netns exec "$client" "$bin/axp-tun" "${prefix}client" "$work/client" 10.93.0.2:9391 axp0 >"$work/client.log" 2>&1 &
+    fault_client=$!
+    pids+=("$fault_client")
+}
+for prefix in "" quic-; do
+    ip netns exec "$server" "$bin/axp-tun" "${prefix}server" "$work/server" 10.93.0.2:9391 axp0 >"$work/server.log" 2>&1 &
+    fault_server=$!
+    pids+=("$fault_server")
+    for i in {1..60}; do grep -q '^READY' "$work/server.log" && break; sleep .05; done
+    grep '^READY' "$work/server.log"
+    start_fault_client
+    ip netns exec "$client" ping -c 1 -w 5 10.94.0.2
+    ip netns exec "$server" python3 -u - >"$work/marker.log" 2>&1 <<'PY' &
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("0.0.0.0", 9470))
+    sock.settimeout(15)
+    print("listening")
+    assert sock.recv(64) == b"restored"
+    sock.settimeout(0.4)
+    try:
+        sock.recv(64)
+    except TimeoutError:
+        print("no replay")
+    else:
+        raise AssertionError("unexpected duplicate packet")
+PY
+    marker_pid=$!
+    pids+=("$marker_pid")
+    for i in {1..60}; do grep -q listening "$work/marker.log" && break; sleep .05; done
+    grep listening "$work/marker.log"
+    ip -n "$server" link set axp0 down
+    ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
+    send_marker rejected
+    for i in {1..60}; do grep -q 'session ended' "$work/server.log" && break; sleep .05; done
+    cat "$work/server.log"
+    test "$(grep -c '^AXP-IP TUN write failed bytes=36 ' "$work/server.log")" = 1
+    grep 'session ended' "$work/server.log"
+    kill -0 "$fault_server"
+    ip -n "$server" link set axp0 up
+    # The standalone QUIC client is single-session. TCP reconnects automatically.
+    if [[ -n "$prefix" ]]; then
+        kill "$fault_client" 2>/dev/null || true
+        wait "$fault_client" || true
+        start_fault_client
+    fi
+    ip netns exec "$client" ping -c 1 -w 6 10.94.0.2
+    send_marker restored
+    wait "$marker_pid" || { cat "$work/marker.log"; exit 1; }
+    grep 'no replay' "$work/marker.log"
+    kill "$fault_client" "$fault_server"
+    wait "$fault_client" || true
+    wait "$fault_server" || true
+done
+rm "$work/marker.log"
 # Both families share one TLS session. No IPv6 path exists on the underlay.
 ip -n "$client" -6 addr add fd94::1/64 dev axp0 nodad
 ip -n "$server" -6 addr add fd94::2/64 dev axp0 nodad
