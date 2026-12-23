@@ -12,6 +12,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
   connect PROFILE     Start a Linux or Windows tunnel in the foreground
+  check-profile PROFILE  Validate tunnel settings and identity offline
   disconnect PROFILE  Stop the managed tunnel
   release-guard PROFILE  Remove a stale Linux IPv4 guard
   import     Import a Linux client enrollment bundle
@@ -87,7 +88,7 @@ fn run() -> io::Result<i32> {
             return Ok(0);
         }
         #[cfg(windows)]
-        Some("connect" | "disconnect") => {
+        Some("connect" | "check-profile" | "disconnect") => {
             return windows::run()
                 .map(|_| 0)
                 .map_err(|e| io::Error::other(e.to_string()));
@@ -102,7 +103,7 @@ fn run() -> io::Result<i32> {
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
         #[cfg(target_os = "linux")]
-        Some("connect" | "disconnect" | "release-guard" | "import" | "peer" | "tun")
+        Some("connect" | "check-profile" | "disconnect" | "release-guard" | "import" | "peer" | "tun")
             if cfg!(target_os = "linux") =>
         {
             "axp-tun"
@@ -122,7 +123,7 @@ fn run() -> io::Result<i32> {
     let mut child = Command::new(&path);
     if matches!(
         verb.as_deref().and_then(|v| v.to_str()),
-        Some("connect" | "disconnect" | "release-guard" | "import" | "peer")
+        Some("connect" | "check-profile" | "disconnect" | "release-guard" | "import" | "peer")
     ) {
         child.arg(verb.unwrap());
     }

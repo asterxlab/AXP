@@ -133,7 +133,7 @@ mod linux {
             return setup(interface, cidr);
         }
         if let [cmd, path] = args.as_slice()
-            && matches!(cmd.as_str(), "connect" | "disconnect" | "release-guard")
+            && matches!(cmd.as_str(), "connect" | "check-profile" | "disconnect" | "release-guard")
         {
             return super::profile::run(cmd, path.as_ref());
         }

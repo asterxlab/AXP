@@ -318,6 +318,10 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             Ok(())
         },
     )?;
+    if command == "check-profile" {
+        println!("AXP tunnel profile OK");
+        return Ok(());
+    }
     let control = UnixListener::bind_addr(&address)?;
     let name = name.to_owned();
     let interface = interface.to_owned();

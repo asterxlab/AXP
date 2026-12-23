@@ -171,8 +171,6 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
     let profile = Profile::parse(&path, &std::fs::read_to_string(&path)?)?;
-    let done = Event::open(id, "done", true)?;
-    let stop = Event::open(id, "stop", true)?;
     let (local, mask) = axp_core::ip::network(&profile.address)?;
     let targets = failover::profile_targets(
         profile.endpoint,
@@ -201,6 +199,12 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             Ok(())
         },
     )?;
+    if command == "check-profile" {
+        println!("AXP tunnel profile OK");
+        return Ok(());
+    }
+    let done = Event::open(id, "done", true)?;
+    let stop = Event::open(id, "stop", true)?;
     let guard = profile
         .protect
         .then(|| Guard::acquire(&profile.address))
