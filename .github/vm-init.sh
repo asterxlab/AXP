@@ -38,6 +38,7 @@ for transport in tcp quic; do
     probe=$!
     sleep 1
     kill -0 "$pid"
+    kill -0 "$probe"
     rss=$(awk '/^VmRSS:/ {print $2}' /proc/$pid/status)
     threads=$(awk '/^Threads:/ {print $2}' /proc/$pid/status)
     fds=$(ls /proc/$pid/fd | wc -l)

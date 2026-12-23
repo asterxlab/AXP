@@ -60,8 +60,15 @@ with ExitStack() as stack:
         for role, log in logs.items():
             ids.add(re.search(rf"BOOT {role} ([a-f0-9-]{{36}})", log).group(1))
             for mode in ("tcp", "quic"):
-                if not re.search(rf"SAMPLE {role} {mode} rss_kib=[1-9]\d* threads=[1-9]\d* fds=[1-9]\d*", log):
+                sample = re.search(
+                    rf"SAMPLE {role} {mode} rss_kib=(\d+) threads=(\d+) fds=(\d+)", log)
+                if not sample:
                     raise RuntimeError(f"missing {role} {mode} process counters")
+                # Single-session Linux CLI, including the runtime and shared libraries.
+                # Allow headroom above the initial 5.2 MiB, one thread and eight fds.
+                rss, threads, fds = map(int, sample.groups())
+                if not (0 < rss <= 16 * 1024 and 0 < threads <= 2 and 0 < fds <= 16):
+                    raise RuntimeError(f"process budget exceeded: {sample.group()}")
         if len(ids) != 2:
             raise RuntimeError("guests must have independent kernel boot IDs")
     finally:
