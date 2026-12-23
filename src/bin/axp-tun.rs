@@ -235,6 +235,11 @@ mod linux {
                 dual,
                 None,
             ) {
+                if axp_lab::transport::classify(error.as_ref())
+                    == axp_lab::transport::Failure::RemoteClose
+                {
+                    return Err(error);
+                }
                 eprintln!("AXP-IP client session ended: {error}");
             }
             if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {

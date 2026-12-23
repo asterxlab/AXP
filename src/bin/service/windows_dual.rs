@@ -2,7 +2,7 @@ use super::wintun::Adapter;
 use axp_core::ip::{
     self, duplex,
     heartbeat::{Frame, Heartbeat},
-    session::{self, Event},
+    session::{self, Event, Fault},
 };
 use axp_lab::Result;
 use axp_lab::transport::DuplexIo;
@@ -60,41 +60,38 @@ pub(super) fn pump(
             stream.queue(&frame)?;
         }
         if shutdown.deadline().is_some_and(|end| Instant::now() >= end) {
-            return Err("AXP-IP close timeout".into());
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
         }
         if stream.wants_write() {
             busy |= stream.send_ready()?;
         }
-        if shutdown.peer() && !stream.wants_write() {
-            if shutdown.local() {
-                return Ok(());
-            }
-            return Err("AXP-IP peer closed".into());
-        }
-        if !shutdown.peer() && stream.wants_read() {
+        if stream.wants_read() {
             busy |= stream.receive_ready()?;
         }
         // Bound each pass so neither a busy socket nor Wintun starves shutdown.
         for _ in 0..32 {
-            if shutdown.peer() || stream.wants_write() {
+            if stream.wants_write() {
                 break;
             }
             let event = match decoder.read_v5(&mut stream) {
                 Ok(e) => e,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    return stream.reject(Fault::Malformed, shutdown.deadline());
+                }
                 Err(e) => return Err(e.into()),
             };
             busy = true;
             match event {
-                Event::Close => {
-                    if let Some(reply) = shutdown.receive_close(Instant::now()) {
-                        stream.queue(&reply)?;
-                        stream.notify_close();
-                    }
-                }
+                Event::Close => return stream.acknowledge_close(&mut shutdown),
                 Event::Closed if shutdown.local() => return Ok(()),
-                Event::Closed | Event::Error(_) => {
-                    return Err("unexpected AXP-IP session control".into());
+                Event::Closed => return stream.reject(Fault::Unexpected, shutdown.deadline()),
+                Event::Error(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unexpected AXP-IP session control",
+                    )
+                    .into());
                 }
                 Event::Traffic(f) => {
                     if shutdown.local() {
@@ -110,10 +107,10 @@ pub(super) fn pump(
                         Frame::Data(p) => p.bytes(),
                         Frame::Ipv6(p) => p.bytes(),
                         _ if hb.is_some() => continue,
-                        _ => return Err("unnegotiated heartbeat".into()),
+                        _ => return stream.reject(Fault::Capabilities, shutdown.deadline()),
                     };
                     if data.len() > settings.mtu {
-                        return Err("packet exceeds session MTU".into());
+                        return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                     }
                     adapter.write(data)?;
                 }

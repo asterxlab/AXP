@@ -48,6 +48,32 @@ pub trait DuplexIo: io::Read {
     fn queue(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn notify_close(&mut self);
     fn finish(&mut self, control: &[u8], deadline: Option<std::time::Instant>) -> Result<()>;
+
+    /// A peer-initiated CLOSE is terminal for clients even if writing CLOSED fails.
+    fn acknowledge_close(&mut self, shutdown: &mut axp_core::ip::session::Shutdown) -> Result<()> {
+        let Some(reply) = shutdown.receive_close(std::time::Instant::now()) else {
+            return Ok(());
+        };
+        let result = self.finish(&reply, shutdown.deadline());
+        if self.is_client() && !shutdown.local() {
+            return Err(RemoteClose(result.err()).into());
+        }
+        result
+    }
+
+    /// Reporting a protocol fault never makes the rejected session successful
+    /// or retryable, even when the peer disconnects during the final write.
+    fn reject(
+        &mut self,
+        fault: axp_core::ip::session::Fault,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<()> {
+        let message = match self.finish(&fault.encode(), deadline) {
+            Ok(()) => format!("AXP-IP protocol fault: {fault:?}"),
+            Err(e) => format!("AXP-IP protocol fault: {fault:?}, final write failed: {e}"),
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, message).into())
+    }
 }
 
 /// Per-session limits. Flow-control windows do not bound total process memory.
@@ -114,7 +140,10 @@ impl Transport {
 pub enum Failure {
     Cancelled,
     Timeout,
+    /// Unexpected EOF or reset. Managed profiles may reconnect.
     PeerClosed,
+    /// Explicit remote shutdown must stop automatic reconnection.
+    RemoteClose,
     Network,
     Authentication,
     Protocol,
@@ -126,8 +155,56 @@ impl Failure {
     }
 }
 
+#[derive(Debug)]
+struct RemoteClose(Option<Box<dyn Error + Send + Sync>>);
+
+impl std::fmt::Display for RemoteClose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AXP-IP peer closed")?;
+        if let Some(error) = &self.0 {
+            write!(f, ", acknowledgement failed: {error}")?;
+        }
+        Ok(())
+    }
+}
+impl Error for RemoteClose {}
+
+fn tls_alert(alert: rustls::AlertDescription) -> Failure {
+    use rustls::AlertDescription::*;
+    match alert {
+        NoCertificate
+        | BadCertificate
+        | UnsupportedCertificate
+        | CertificateRevoked
+        | CertificateExpired
+        | CertificateUnknown
+        | UnknownCA
+        | AccessDenied
+        | CertificateUnobtainable
+        | BadCertificateStatusResponse
+        | BadCertificateHashValue
+        | CertificateRequired => Failure::Authentication,
+        _ => Failure::Protocol,
+    }
+}
+
+fn quic_transport(code: quinn::TransportErrorCode) -> Failure {
+    if code == quinn::TransportErrorCode::NO_ERROR {
+        return Failure::RemoteClose;
+    }
+    // QUIC embeds a TLS alert in the low byte of a CRYPTO_ERROR code.
+    let value = u64::from(code);
+    if value >> 8 == 1 {
+        return tls_alert(rustls::AlertDescription::from(value as u8));
+    }
+    Failure::Protocol
+}
+
 pub fn classify(error: &(dyn Error + 'static)) -> Failure {
     use io::ErrorKind::*;
+    if error.is::<RemoteClose>() {
+        return Failure::RemoteClose;
+    }
     if error.is::<tcp::Cancelled>() {
         return Failure::Cancelled;
     }
@@ -149,6 +226,7 @@ pub fn classify(error: &(dyn Error + 'static)) -> Failure {
     }
     if let Some(e) = error.downcast_ref::<rustls::Error>() {
         return match e {
+            rustls::Error::AlertReceived(alert) => tls_alert(*alert),
             rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
                 Failure::Authentication
             }
@@ -169,7 +247,21 @@ pub fn classify(error: &(dyn Error + 'static)) -> Failure {
     {
         return classify(cause);
     }
+    if let Some(quinn::SendDatagramError::ConnectionLost(cause)) =
+        error.downcast_ref::<quinn::SendDatagramError>()
+    {
+        return classify(cause);
+    }
     match error.downcast_ref::<quinn::ConnectionError>() {
+        Some(quinn::ConnectionError::LocallyClosed) => Failure::Cancelled,
+        Some(quinn::ConnectionError::TransportError(e)) => quic_transport(e.code),
+        Some(quinn::ConnectionError::ConnectionClosed(e)) => quic_transport(e.error_code),
+        Some(quinn::ConnectionError::ApplicationClosed(e)) => match e.error_code.into_inner() {
+            0 => Failure::RemoteClose,
+            // AXP peer registry rejects revoked, unregistered or unavailable clients.
+            1 | 2 => Failure::Authentication,
+            _ => Failure::Protocol,
+        },
         Some(quinn::ConnectionError::TimedOut) => Failure::Timeout,
         Some(quinn::ConnectionError::Reset) => Failure::PeerClosed,
         Some(_) => Failure::Protocol,

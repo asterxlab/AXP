@@ -570,7 +570,11 @@ async fn saturated_sender_stops_reading_and_releases_on_cancel_or_peer_close() -
         } else {
             s.close(0u32.into(), b"stop");
             s.close(0u32.into(), b"stop");
-            assert!(timeout(Duration::from_secs(2), pump).await??.is_err());
+            let err = timeout(Duration::from_secs(2), pump).await??.unwrap_err();
+            assert_eq!(
+                axp_lab::transport::classify(err.as_ref()),
+                axp_lab::transport::Failure::RemoteClose
+            );
         }
         let report = timeout(Duration::from_secs(2), rx).await??;
         let remaining = if drain { 0 } else { QUIC_STREAMS as usize };
@@ -935,6 +939,34 @@ async fn shared_device_write_failure_does_not_replay_packets() -> Result<()> {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn remote_close_does_not_advance_to_a_backup() -> Result<()> {
+    use axp_lab::transport::{Failure, classify};
+    for (code, expected) in [
+        (0u32, Failure::RemoteClose),
+        (1, Failure::Authentication),
+        (2, Failure::Authentication),
+        (99, Failure::Protocol),
+    ] {
+        let (_client, _server, c, s) = pair(false, false).await?;
+        s.close(code.into(), b"same reason");
+        s.close(code.into(), b"duplicate");
+        let cause = timeout(Duration::from_secs(3), c.closed()).await?;
+        assert_eq!(classify(&cause), expected);
+        let result = axp_lab::failover::run(
+            &[1, 2],
+            false,
+            || Ok(false),
+            |target| {
+                assert_eq!(*target, 1);
+                Err(quinn::ReadError::ConnectionLost(cause.clone()).into())
+            },
+        );
+        assert_eq!(classify(result.unwrap_err().as_ref()), expected);
     }
     Ok(())
 }

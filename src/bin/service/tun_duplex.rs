@@ -71,19 +71,20 @@ pub fn run(
         while !delivery.pending() && deferred_v6.is_empty() {
             let event = version.read(&mut decoder, &mut stream);
             match event {
-                Ok(Event::Close) => {
-                    let reply = shutdown
-                        .receive_close(Instant::now())
-                        .ok_or("duplicate AXP-IP close")?;
-                    return stream.finish(&reply, shutdown.deadline());
-                }
+                Ok(Event::Close) => return stream.acknowledge_close(&mut shutdown),
                 Ok(Event::Closed) if shutdown.local() => {
                     return stream.finish(&[], shutdown.deadline());
                 }
                 Ok(Event::Closed) => {
-                    return stream.finish(&Fault::Unexpected.encode(), shutdown.deadline());
+                    return stream.reject(Fault::Unexpected, shutdown.deadline());
                 }
-                Ok(Event::Error(code)) => return Err(format!("AXP-IP peer error {code}").into()),
+                Ok(Event::Error(code)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("AXP-IP peer error {code}"),
+                    )
+                    .into());
+                }
                 Ok(Event::Traffic(frame)) => {
                     if shutdown.local() {
                         stats.record_late(&frame);
@@ -93,7 +94,7 @@ pub fn run(
                         && !settings.heartbeat
                         && !matches!(frame, Frame::Data(_) | Frame::Ipv6(_))
                     {
-                        return stream.finish(&Fault::Capabilities.encode(), shutdown.deadline());
+                        return stream.reject(Fault::Capabilities, shutdown.deadline());
                     }
                     if let Some(hb) = &mut heartbeat
                         && let Some(reply) = hb.received(Instant::now(), &frame)?
@@ -102,7 +103,7 @@ pub fn run(
                     }
                     if let Frame::Ipv6(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return stream.finish(&Fault::InvalidMtu.encode(), shutdown.deadline());
+                            return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                         }
                         if let Some(policy) = policy6 {
                             if p.source() != policy.address {
@@ -124,22 +125,21 @@ pub fn run(
                     }
                     if let Frame::Data(p) = frame {
                         if p.bytes().len() > settings.mtu {
-                            return stream.finish(&Fault::InvalidMtu.encode(), shutdown.deadline());
+                            return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                         }
                         delivery.submit(p, |packet| deliver(tun, packet))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if v4 && e.kind() == io::ErrorKind::InvalidData => {
-                    stream.finish(&Fault::Malformed.encode(), shutdown.deadline())?;
-                    return Err(e.into());
+                    return stream.reject(Fault::Malformed, shutdown.deadline());
                 }
                 Err(e) => return Err(e.into()),
             }
         }
         let timeout = if let Some(deadline) = shutdown.deadline() {
             if Instant::now() >= deadline {
-                return Err("AXP-IP close timeout".into());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
             }
             100
         } else if let Some(hb) = &mut heartbeat {

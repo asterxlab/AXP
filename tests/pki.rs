@@ -166,6 +166,11 @@ fn managed_server_identity_matrix() -> axp_lab::Result<()> {
                 let error = result.unwrap_err();
 
                 assert!(matches!(&error, quinn::ConnectionError::TransportError(e) if e.reason.contains(reason)), "{scenario}: {error}");
+                assert_eq!(
+                    axp_lab::transport::classify(&error),
+                    axp_lab::transport::Failure::Authentication,
+                    "{scenario}: {error}"
+                );
                 assert!(!failover::transient(&error));
                 assert!(remote.is_err());
             }

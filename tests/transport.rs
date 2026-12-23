@@ -353,12 +353,17 @@ fn managed_dial_skips_socket_when_stopped_and_completes_tls_when_active() -> Res
 #[test]
 fn quic_stream_errors_preserve_connection_retry_policy() {
     use quinn::{ConnectionError, ReadError, WriteError};
-    for cause in [
-        ConnectionError::TimedOut,
-        ConnectionError::Reset,
-        ConnectionError::LocallyClosed,
+    for (cause, expected) in [
+        (ConnectionError::TimedOut, Failure::Timeout),
+        (ConnectionError::Reset, Failure::PeerClosed),
+        (ConnectionError::LocallyClosed, Failure::Cancelled),
+        (ConnectionError::VersionMismatch, Failure::Protocol),
     ] {
-        let expected = classify(&cause);
+        assert_eq!(classify(&cause), expected);
+        assert_eq!(
+            classify(&quinn::SendDatagramError::ConnectionLost(cause.clone())),
+            expected
+        );
         assert_eq!(
             classify(&ReadError::ConnectionLost(cause.clone())),
             expected
@@ -367,4 +372,106 @@ fn quic_stream_errors_preserve_connection_retry_policy() {
     }
     assert!(!classify(&ReadError::Reset(1u32.into())).retryable());
     assert!(!classify(&WriteError::Stopped(1u32.into())).retryable());
+}
+
+#[test]
+fn reported_fault_is_terminal_even_if_the_close_deadline_expired() -> Result<()> {
+    use axp_lab::transport::DuplexIo;
+    use ip::session::Fault;
+    for expired in [false, true] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let peer = thread::spawn(move || -> Result<()> {
+            let (mut conn, mut socket) = tcp::accept(Mode::Dual.server(sc), listener.accept()?.0)?;
+            tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+            let rustls::Connection::Server(mut server) = conn else {
+                unreachable!()
+            };
+            let mut stream = rustls::Stream::new(&mut server, &mut socket);
+            let mut frame = [0; 4];
+            if expired {
+                assert!(stream.read_exact(&mut frame).is_err());
+            } else {
+                stream.read_exact(&mut frame)?;
+                assert_eq!(frame, Fault::InvalidMtu.encode());
+            }
+            Ok(())
+        });
+        let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Dual)?;
+        let mut session = tcp::Session::new(conn, socket, ip::MTU)?;
+        let err = session
+            .reject(Fault::InvalidMtu, expired.then(std::time::Instant::now))
+            .unwrap_err();
+        assert_eq!(classify(err.as_ref()), Failure::Protocol);
+        assert!(!axp_lab::failover::transient(err.as_ref()));
+        drop(session);
+        peer.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn certificate_alerts_and_negotiation_errors_are_distinct() {
+    for (alert, expected) in [
+        (rustls::AlertDescription::UnknownCA, Failure::Authentication),
+        (
+            rustls::AlertDescription::CertificateRequired,
+            Failure::Authentication,
+        ),
+        (
+            rustls::AlertDescription::NoApplicationProtocol,
+            Failure::Protocol,
+        ),
+    ] {
+        assert_eq!(classify(&rustls::Error::AlertReceived(alert)), expected);
+        let error = quinn::ConnectionError::ConnectionClosed(quinn::ConnectionClose {
+            error_code: quinn::TransportErrorCode::crypto(alert.into()),
+            frame_type: None,
+            reason: Default::default(),
+        });
+        assert_eq!(classify(&error), expected);
+        assert!(!expected.retryable());
+    }
+}
+
+#[test]
+fn remote_and_crossed_close_acknowledge_once_without_retry() -> Result<()> {
+    use axp_lab::transport::DuplexIo;
+    use ip::session::{CLOSED, Shutdown};
+    for crossed in [false, true] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let peer = thread::spawn(move || -> Result<()> {
+            let (mut conn, mut socket) = tcp::accept(Mode::Dual.server(sc), listener.accept()?.0)?;
+            tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+            let rustls::Connection::Server(mut server) = conn else {
+                unreachable!()
+            };
+            let mut stream = rustls::Stream::new(&mut server, &mut socket);
+            let mut replies = Vec::new();
+            stream.read_to_end(&mut replies)?;
+            assert_eq!(replies, CLOSED);
+            Ok(())
+        });
+        let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Dual)?;
+        let mut session = tcp::Session::new(conn, socket, ip::MTU)?;
+        let mut shutdown = Shutdown::default();
+        if crossed {
+            shutdown.request(std::time::Instant::now()).unwrap();
+        }
+        let result = session.acknowledge_close(&mut shutdown);
+        if crossed {
+            result?;
+        } else {
+            let err = result.unwrap_err();
+            assert_eq!(classify(err.as_ref()), Failure::RemoteClose);
+            assert!(!axp_lab::failover::transient(err.as_ref()));
+        }
+        session.acknowledge_close(&mut shutdown)?;
+        drop(session);
+        peer.join().unwrap()?;
+    }
+    Ok(())
 }

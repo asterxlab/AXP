@@ -299,11 +299,11 @@ impl super::DuplexIo for Session {
         while self.wants_write() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("AXP-IP close timeout".into());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
             }
             self.socket.set_write_timeout(Some(remaining))?;
             if self.tls.write_tls(&mut self.socket)? == 0 {
-                return Err("TLS output closed".into());
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "TLS output closed").into());
             }
         }
         Ok(())
