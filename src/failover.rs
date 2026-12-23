@@ -152,7 +152,7 @@ pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
     crate::transport::classify(error).retryable()
 }
 
-fn interruption_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
+pub(crate) fn interruption_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
     use crate::transport::Failure;
     match crate::transport::classify(error) {
         Failure::Timeout => "timeout",

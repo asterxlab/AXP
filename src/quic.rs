@@ -365,7 +365,8 @@ impl Managed {
                 delay = 1;
             }
             let label = if using_tcp { "TCP" } else { "QUIC" };
-            eprintln!("AXP {label} interrupted: {error}. Reconnecting in {delay} s");
+            let reason = crate::failover::interruption_label(error.as_ref());
+            eprintln!("AXP {label} interrupted: {reason}. Reconnecting in {delay} s");
             let deadline = std::time::Instant::now() + Duration::from_secs(delay);
             while std::time::Instant::now() < deadline {
                 if stop()? {
