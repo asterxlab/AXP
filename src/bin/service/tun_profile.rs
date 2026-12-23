@@ -1,7 +1,7 @@
 #[path = "tun_guard.rs"]
 mod guard;
 use axp_lab::{Result, failover};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::os::fd::AsRawFd;
@@ -263,10 +263,14 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     }
     let (local, mask) = super::linux::validate_adapter(interface, cidr)?;
     let mut networks = Vec::new();
+    let mut seen = BTreeSet::new();
     for route in routes.split(',').map(str::trim) {
         let (net, mask) = network(route)?;
         if net & mask != net {
             return Err("misaligned route or route covers server address".into());
+        }
+        if !seen.insert((net, mask)) {
+            return Err("duplicate IPv4 route".into());
         }
         networks.push(route);
     }

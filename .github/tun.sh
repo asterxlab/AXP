@@ -535,11 +535,13 @@ if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/mismatch" 2>"$wor
 grep -F 'server_name does not match server certificate' "$work/mismatch.log"
 test "$(ip -n "$client" route show)" = "$before"
 rm "$work/mismatch" "$work/mismatch.log"
+"$bin/axp" check-profile "$work/profile" | grep -Fx 'AXP tunnel profile OK'
+sed 's|routes=.*|routes=192.168.74.1/32,192.168.74.1/32|' "$work/profile" >"$work/duplicate"
+if "$bin/axp" check-profile "$work/duplicate" >"$work/duplicate.log" 2>&1; then exit 1; fi
+grep -F 'duplicate IPv4 route' "$work/duplicate.log"
 # Fail on the second route after creating the interface and installing the first.
 ip -n "$client" route add blackhole 192.168.75.0/24
-"$bin/axp" check-profile "$work/profile" | grep -Fx 'AXP tunnel profile OK'
 sed 's|routes=.*|routes=192.168.74.1/32,192.168.75.0/24|' "$work/profile" >"$work/conflict"
-if "$bin/axp" check-profile "$work/conflict"; then exit 1; fi
 if ip netns exec "$client" "$bin/axp" connect "$work/conflict"; then exit 1; fi
 if ip -n "$client" link show axp1; then exit 1; fi
 ip -n "$client" route del blackhole 192.168.75.0/24
