@@ -1,8 +1,8 @@
 //! Optional Wintun 0.14.1 bindings. All handles stay on the session thread.
-use axp_core::ip::{self, Exchange};
+use axp_core::ip;
 use axp_lab::Result;
 use std::ffi::c_void;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::process::Command;
 use std::ptr::null_mut;
@@ -261,15 +261,10 @@ impl Adapter {
     }
     pub(super) fn pump(
         &self,
-        stream: impl Read + Write,
-        server: bool,
+        mut wire: axp_lab::transport::tcp::LegacySession,
         stop: impl Fn() -> Result<bool>,
     ) -> Result<()> {
-        let mut wire = if server {
-            Exchange::server(stream)
-        } else {
-            Exchange::client(stream)
-        };
+        let server = !wire.is_client();
         let mut buf = [0; ip::MTU];
         eprintln!("AXP adapter ready");
         loop {

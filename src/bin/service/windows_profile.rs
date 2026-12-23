@@ -1,7 +1,6 @@
 //! Windows managed IP client and per-profile shutdown events.
 use super::{guard::Guard, wintun::Adapter};
 use axp_lab::{Result, failover};
-use rustls::{Connection, StreamOwned};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -249,10 +248,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                         || stop.wait(0),
                     )
                 } else {
-                    let Connection::Client(client) = conn else {
-                        unreachable!()
-                    };
-                    adapter.pump(StreamOwned::new(client, socket), false, || stop.wait(0))
+                    adapter.pump(tcp::LegacySession::new(conn, socket)?, || stop.wait(0))
                 }
             };
             use axp_lab::quic::{Managed, Transport};

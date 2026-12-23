@@ -2,7 +2,7 @@
 use crate::{Result, tls};
 use axp_core::ip;
 use rustls::{
-    ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection,
+    ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection, StreamOwned,
     pki_types::ServerName,
 };
 use std::{
@@ -207,6 +207,56 @@ fn authenticate(
 
 pub fn is_duplex(v: &[u8]) -> bool {
     ip::duplex::Version::from_alpn(v).is_some()
+}
+
+/// Blocking AXP-IP/0.1 request/reply session. The authenticated TLS role
+/// determines the first turn. The core exchange owns all framing and ordering.
+pub struct LegacySession(LegacyWire);
+
+enum LegacyWire {
+    Client(ip::Exchange<StreamOwned<ClientConnection, TcpStream>>),
+    Server(ip::Exchange<StreamOwned<ServerConnection, TcpStream>>),
+}
+
+impl LegacySession {
+    pub fn new(tls: Connection, socket: TcpStream) -> Result<Self> {
+        if tls.is_handshaking() || tls.alpn_protocol() != Some(ip::ALPN) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected negotiated AXP-IP/0.1",
+            )
+            .into());
+        }
+        Ok(Self(match tls {
+            Connection::Client(c) => {
+                LegacyWire::Client(ip::Exchange::client(StreamOwned::new(c, socket)))
+            }
+            Connection::Server(c) => {
+                LegacyWire::Server(ip::Exchange::server(StreamOwned::new(c, socket)))
+            }
+        }))
+    }
+
+    pub fn is_client(&self) -> bool {
+        matches!(self.0, LegacyWire::Client(_))
+    }
+
+    pub fn send(&mut self, packet: &[u8]) -> io::Result<()> {
+        match &mut self.0 {
+            LegacyWire::Client(wire) => wire.send(packet),
+            LegacyWire::Server(wire) => wire.send(packet),
+        }
+    }
+
+    pub fn receive<'a>(
+        &mut self,
+        storage: &'a mut [u8; ip::MTU],
+    ) -> io::Result<Option<ip::Packet<'a>>> {
+        match &mut self.0 {
+            LegacyWire::Client(wire) => wire.receive(storage),
+            LegacyWire::Server(wire) => wire.receive(storage),
+        }
+    }
 }
 
 /// Enter nonblocking packet mode only after the authenticated settings exchange.

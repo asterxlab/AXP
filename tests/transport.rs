@@ -112,6 +112,64 @@ fn real_tls_agrees_on_version_and_rejects_incompatible_peers() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn legacy_adapter_uses_tls_roles_and_preserves_request_reply_turns() -> Result<()> {
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = thread::spawn(move || tcp::accept(Mode::Legacy.server(sc), listener.accept()?.0));
+    let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4)?;
+    let mut client = tcp::LegacySession::new(conn, socket)?;
+    let (conn, socket) = peer.join().unwrap()?;
+    let mut server = tcp::LegacySession::new(conn, socket)?;
+    assert!(client.is_client());
+    assert!(!server.is_client());
+    let mut buf = [0; ip::MTU];
+    assert_eq!(
+        client.receive(&mut buf).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        server.send(&[]).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    for size in [0, 20, 96, ip::MTU, 0] {
+        let mut bytes = vec![0x5a; size];
+        if size > 0 {
+            bytes[0] = 0x45;
+            bytes[2..4].copy_from_slice(&(size as u16).to_be_bytes());
+        }
+        client.send(&bytes)?;
+        assert_eq!(
+            client.send(&bytes).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let received = server.receive(&mut buf)?;
+        assert_eq!(received.is_none(), size == 0);
+        server.send(received.map_or(&[], |p| p.bytes()))?;
+        let reply = client.receive(&mut buf)?;
+        assert_eq!(reply.is_none(), size == 0);
+        assert_eq!(reply.map_or(&[][..], |p| p.bytes()), bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_adapter_rejects_duplex_alpn_on_both_roles() -> Result<()> {
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = thread::spawn(move || tcp::accept(Mode::Dual.server(sc), listener.accept()?.0));
+    let client = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Dual)?;
+    for (conn, socket) in [client, peer.join().unwrap()?] {
+        let err = tcp::LegacySession::new(conn, socket)
+            .err()
+            .expect("accepted duplex as 0.1");
+        assert_eq!(classify(err.as_ref()), Failure::Protocol);
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Memory {
     bytes: std::collections::VecDeque<u8>,

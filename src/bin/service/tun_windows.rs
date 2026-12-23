@@ -1,9 +1,9 @@
 //! Windows packet bridge. Keep stdout exclusively for length-prefixed frames.
-use axp_core::ip::{self, Exchange};
+use axp_core::ip;
 use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
-use rustls::{Connection, StreamOwned};
-use std::io::{self, Read, Write};
+use rustls::Connection;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 
@@ -37,12 +37,8 @@ fn connect(
     }
 }
 
-fn bridge(stream: impl Read + Write, server: bool) -> Result<()> {
-    let mut wire = if server {
-        Exchange::server(stream)
-    } else {
-        Exchange::client(stream)
-    };
+fn bridge(mut wire: tcp::LegacySession) -> Result<()> {
+    let server = !wire.is_client();
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut buf = [0; ip::MTU];
@@ -122,10 +118,7 @@ pub fn run() -> Result<()> {
                 || Ok(false),
             );
         }
-        return match conn {
-            Connection::Client(c) => adapter.pump(StreamOwned::new(c, socket), false, || Ok(false)),
-            Connection::Server(c) => adapter.pump(StreamOwned::new(c, socket), true, || Ok(false)),
-        };
+        return adapter.pump(tcp::LegacySession::new(conn, socket)?, || Ok(false));
     }
     let [role, dir, endpoint] = args.as_slice() else {
         return Err(HELP.into());
@@ -136,8 +129,5 @@ pub fn run() -> Result<()> {
         _ => return Err(HELP.into()),
     };
     let (conn, socket) = connect(server, false, dir.as_ref(), endpoint.parse()?)?;
-    match conn {
-        Connection::Client(c) => bridge(StreamOwned::new(c, socket), false),
-        Connection::Server(c) => bridge(StreamOwned::new(c, socket), true),
-    }
+    bridge(tcp::LegacySession::new(conn, socket)?)
 }

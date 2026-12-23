@@ -1,7 +1,6 @@
 use axp_core::ip;
 use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
-use rustls::StreamOwned;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
@@ -69,13 +68,9 @@ fn exchange(
     config: Arc<rustls::ServerConfig>,
     peers: Arc<Registry>,
 ) -> Result<()> {
-    let (rustls::Connection::Server(conn), socket) = tcp::accept(config, socket)? else {
-        unreachable!()
-    };
+    let (conn, socket) = tcp::accept(config, socket)?;
     let duplex = conn.alpn_protocol().is_some_and(tcp::is_duplex);
-    let tls = StreamOwned::new(conn, socket);
-    let cert = tls
-        .conn
+    let cert = conn
         .peer_certificates()
         .and_then(|chain| chain.first())
         .ok_or("missing peer certificate")?;
@@ -84,7 +79,7 @@ fn exchange(
         .cloned()
         .ok_or("unregistered peer certificate")?;
     drop(peers);
-    if tls.conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
+    if conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
         return Err("peer has no IPv6 assignment".into());
     }
     let mut tunnel = peer
@@ -96,7 +91,7 @@ fn exchange(
         if access.revoked {
             return Err("peer revoked".into());
         }
-        access.socket = Some(tls.sock.try_clone()?);
+        access.socket = Some(socket.try_clone()?);
     }
     let _session = SessionGuard(&peer.access);
     let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> io::Result<()> {
@@ -115,13 +110,13 @@ fn exchange(
     if duplex {
         return crate::duplex::run(
             &mut tunnel,
-            super::linux::duplex_session(rustls::Connection::Server(tls.conn), tls.sock)?,
+            super::linux::duplex_session(conn, socket)?,
             deliver,
             |p| p.destination() == peer.address,
             peer.ipv6.as_ref(),
         );
     }
-    let mut exchange = ip::Exchange::server(tls);
+    let mut exchange = tcp::LegacySession::new(conn, socket)?;
     let mut inbound_storage = [0; ip::MTU];
     let mut buffer = [0; ip::MTU + 1];
     loop {

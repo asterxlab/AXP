@@ -39,7 +39,7 @@ mod linux {
     use axp_core::ip;
     use axp_lab::transport::tcp::{self, Mode};
     use axp_lab::{Result, tls};
-    use rustls::{Connection, StreamOwned};
+    use rustls::Connection;
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -179,7 +179,7 @@ mod linux {
                 loop {
                     let (socket, _) = listener.accept()?;
                     if let Err(error) = tcp::accept(cfg.clone(), socket)
-                        .and_then(|(conn, socket)| session(&mut tunnel, conn, socket, role))
+                        .and_then(|(conn, socket)| session(&mut tunnel, conn, socket))
                     {
                         eprintln!("AXP-IP server session ended: {error}");
                     }
@@ -211,7 +211,7 @@ mod linux {
         if let Some(sample) = observation {
             sample.connected();
         }
-        session(&mut activate()?, conn, socket, "client")
+        session(&mut activate()?, conn, socket)
     }
 
     pub(super) fn client(
@@ -266,7 +266,7 @@ mod linux {
         tcp::Session::new(conn, socket, mtu)
     }
 
-    fn session(tunnel: &mut File, conn: Connection, socket: TcpStream, role: &str) -> Result<()> {
+    fn session(tunnel: &mut File, conn: Connection, socket: TcpStream) -> Result<()> {
         let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
         eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
         if tcp::is_duplex(protocol) {
@@ -278,25 +278,11 @@ mod linux {
                 None,
             );
         }
-        if protocol != ip::ALPN {
-            return Err("AXP-IP protocol negotiation failed".into());
-        }
-        match conn {
-            Connection::Client(c) => pump(tunnel, StreamOwned::new(c, socket), role),
-            Connection::Server(c) => pump(tunnel, StreamOwned::new(c, socket), role),
-        }
-    }
-
-    fn pump(tunnel: &mut File, stream: impl Read + Write, role: &str) -> Result<()> {
+        let mut exchange = tcp::LegacySession::new(conn, socket)?;
         let mut buffer = [0u8; ip::MTU + 1];
-        let mut exchange = if role == "client" {
-            ip::Exchange::client(stream)
-        } else {
-            ip::Exchange::server(stream)
-        };
         let mut storage = [0; ip::MTU];
         loop {
-            if role == "server"
+            if !exchange.is_client()
                 && let Some(packet) = exchange.receive(&mut storage)?
             {
                 deliver(tunnel, packet.bytes())?;
@@ -314,7 +300,7 @@ mod linux {
                 packet
             };
             exchange.send(outbound)?;
-            if role == "client" {
+            if exchange.is_client() {
                 if let Some(reply) = exchange.receive(&mut storage)? {
                     deliver(tunnel, reply.bytes())?;
                 } else if outbound.is_empty() {
