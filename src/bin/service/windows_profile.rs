@@ -171,7 +171,8 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
     let profile = Profile::parse(&path, &std::fs::read_to_string(&path)?)?;
-    let (local, mask) = axp_core::ip::network(&profile.address)?;
+    let (local, mask) =
+        Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
     let targets = failover::profile_targets(
         profile.endpoint,
         profile.backups.as_deref(),
@@ -317,6 +318,20 @@ mod tests {
             [1000, 2000, 4000, 8000, 16000, 30000, 30000]
         );
     }
+    #[test]
+    fn validates_windows_ipv4_before_opening_an_adapter() {
+        let endpoint = "192.0.2.10:9380".parse().unwrap();
+        assert!(Adapter::validate_ipv4("office", "10.0.0.1/30", endpoint).is_ok());
+        for (name, address) in [
+            ("office/invalid", "10.0.0.1/30"),
+            ("office", "10.0.0.1/16"),
+            ("office", "10.0.0.0/30"),
+            ("office", "192.0.2.11/24"),
+        ] {
+            assert!(Adapter::validate_ipv4(name, address, endpoint).is_err());
+        }
+    }
+
     #[test]
     fn reconnect_requires_explicit_opt_in() {
         let path = Path::new("office.conf");

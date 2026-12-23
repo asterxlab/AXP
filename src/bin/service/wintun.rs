@@ -55,13 +55,11 @@ impl Drop for Adapter {
 }
 
 impl Adapter {
-    pub(super) fn open(
+    pub(super) fn validate_ipv4(
         name: &str,
         cidr: &str,
         endpoint: std::net::SocketAddr,
-        guard: Option<&super::guard::Guard>,
-        address6: Option<std::net::Ipv6Addr>,
-    ) -> Result<Self> {
+    ) -> Result<(u32, u32)> {
         let (address, mask) = ip::network(cidr)?;
         let prefix = mask.count_ones();
         if !(24..=31).contains(&prefix)
@@ -83,6 +81,17 @@ impl Adapter {
         {
             return Err("invalid adapter address or tunnel endpoint overlaps subnet".into());
         }
+        Ok((address, mask))
+    }
+
+    pub(super) fn open(
+        name: &str,
+        cidr: &str,
+        endpoint: std::net::SocketAddr,
+        guard: Option<&super::guard::Guard>,
+        address6: Option<std::net::Ipv6Addr>,
+    ) -> Result<Self> {
+        let (address, mask) = Self::validate_ipv4(name, cidr, endpoint)?;
         let (dev, index, luid) = Self::create_session(name, 0x400000)?;
         if let Some(guard) = guard {
             guard.update(Some((luid, address6)))?;
