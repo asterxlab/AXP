@@ -113,6 +113,42 @@ impl Ipv6Profile {
     }
 }
 
+fn resolver_destination(address: Ipv4Addr, local: u32, routes: &[(u32, u32)]) -> bool {
+    let destination = u32::from(address);
+    if address.is_loopback()
+        || address.is_multicast()
+        || address.is_broadcast()
+        || address.octets()[0] == 0
+        || destination == local
+    {
+        return false;
+    }
+    routes
+        .iter()
+        .filter(|&&(base, mask)| destination & mask == base)
+        .max_by_key(|&&(_, mask)| mask.count_ones())
+        .is_some_and(|&(base, mask)| {
+            mask.count_ones() >= 31 || (destination != base && destination != (base | !mask))
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn resolver_requires_a_host_in_the_most_specific_route() {
+    let subnet = network("192.0.2.0/24").unwrap();
+    let host = network("192.0.2.255/32").unwrap();
+    let local = u32::from(Ipv4Addr::new(192, 0, 2, 1));
+    let allowed = |address: &str, routes: &[_]| {
+        resolver_destination(address.parse().unwrap(), local, routes)
+    };
+    assert!(allowed("192.0.2.53", &[subnet]));
+    assert!(!allowed("192.0.2.0", &[subnet]));
+    assert!(!allowed("192.0.2.255", &[subnet]));
+    assert!(allowed("192.0.2.255", &[subnet, host]));
+    assert!(!allowed("192.0.2.1", &[subnet]));
+    assert!(!allowed("198.51.100.53", &[subnet]));
+}
+
 struct Resolver {
     address: Ipv4Addr,
     tls_name: Option<String>,
@@ -262,20 +298,10 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         if !seen.insert((net, mask)) {
             return Err("duplicate IPv4 route".into());
         }
-        networks.push(route);
+        networks.push((net, mask));
     }
     let resolver = if let Some(address) = dns {
-        let destination = u32::from(address);
-        if !guard_dns
-            || address.is_loopback()
-            || address.is_multicast()
-            || address.is_broadcast()
-            || address.octets()[0] == 0
-            || destination == local
-            || !networks
-                .iter()
-                .any(|route| network(route).is_ok_and(|(net, mask)| destination & mask == net))
-        {
+        if !guard_dns || !resolver_destination(address, local, &networks) {
             return Err("dns requires guard_dns=on and a unicast address in routes".into());
         }
         Some(Resolver {
@@ -305,7 +331,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             }
             if networks
                 .iter()
-                .any(|route| network(route).is_ok_and(|(net, mask)| peer & mask == net))
+                .any(|&(base, mask)| peer & mask == base)
             {
                 return Err("misaligned route or route covers server address".into());
             }
