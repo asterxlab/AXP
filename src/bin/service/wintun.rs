@@ -92,6 +92,7 @@ impl Adapter {
         address6: Option<std::net::Ipv6Addr>,
     ) -> Result<Self> {
         let (address, mask) = Self::validate_ipv4(name, cidr, endpoint)?;
+        let local = std::net::Ipv4Addr::from(address);
         let (dev, index, luid) = Self::create_session(name, 0x400000)?;
         if let Some(guard) = guard {
             guard.update(Some((luid, address6)))?;
