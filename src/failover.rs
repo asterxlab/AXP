@@ -172,11 +172,27 @@ impl Selection {
     }
 }
 
+/// Variation of Quinn's RTT estimate between adjacent observations of one connection.
+/// The interval is normally 15 seconds but the final report can arrive sooner.
+#[derive(Default)]
+struct PathRtt {
+    previous: std::cell::Cell<Option<(Instant, Duration)>>,
+}
+
+impl PathRtt {
+    fn record(&self, now: Instant, rtt: Duration) -> Option<(Duration, Duration)> {
+        let (previous_time, previous_rtt) = self.previous.replace(Some((now, rtt)))?;
+        let interval = now.duration_since(previous_time);
+        Some((interval, rtt.abs_diff(previous_rtt)))
+    }
+}
+
 /// Observations are scoped to one dial, including any automatic TCP fallback.
 pub struct Observation {
     started: Instant,
     index: usize,
     cost: std::cell::Cell<Option<u64>>,
+    path_rtt: PathRtt,
 }
 
 impl Observation {
@@ -185,6 +201,7 @@ impl Observation {
             started: Instant::now(),
             index: index + 1,
             cost: std::cell::Cell::new(None),
+            path_rtt: PathRtt::default(),
         }
     }
     pub fn connected(&self) {
@@ -196,8 +213,16 @@ impl Observation {
         let loss = (u128::from(lost) * 10000 / u128::from(sent.max(1))).min(10000) as u64;
         let ms = rtt.as_millis() as u64;
         self.cost.set(Some(ms.min(30000) + loss / 2));
+        let variation = match self.path_rtt.record(Instant::now(), rtt) {
+            Some((interval, delta)) => format!(
+                "rtt_delta_us={} sample_interval_us={}",
+                delta.as_micros(),
+                interval.as_micros()
+            ),
+            None => "rtt_delta_us=na sample_interval_us=na".into(),
+        };
         eprintln!(
-            "AXP health server={} rtt_ms={ms} lost={lost} sent={sent}",
+            "AXP health server={} rtt_ms={ms} lost={lost} sent={sent} {variation}",
             self.index
         );
     }
@@ -308,6 +333,19 @@ pub fn run_selected<T>(
 mod tests {
     use super::*;
     use std::io;
+    #[test]
+    fn rtt_variation_uses_adjacent_samples_and_actual_elapsed_time() {
+        let path = PathRtt::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(path.record(start, ms(10)), None);
+        let series = [(15000, 14, 15000, 4), (15003, 8, 3, 6), (15004, 8, 1, 0)];
+        for (at, rtt, interval, delta) in series {
+            let sample = path.record(start + ms(at), ms(rtt));
+            assert_eq!(sample, Some((ms(interval), ms(delta))));
+        }
+    }
+
     #[test]
     fn adaptive_ranking_prioritizes_reachability_then_path_quality() {
         assert!(Selection::parse(Some("random")).is_err());
