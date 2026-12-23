@@ -527,11 +527,12 @@ EOF
     ip netns exec "${spaces[2]}" ping -c 1 -w 3 10.99.4.2
 
     # A rejected generation must not partially revoke Bob.
-    head -n 2 "$work/pki-peers" | sed "s/$ca_pin/$next_ca_pin/" >"$work/staged"
+    head -n 2 "$work/pki-peers" >"$work/alice-only"
+    sed "s/$ca_pin/$next_ca_pin/" "$work/alice-only" >"$work/staged"
     reload_pki 'reload rejected: CA SHA-256 mismatch'
     ip netns exec "${spaces[2]}" ping -c 1 -w 3 10.99.4.2
     ip netns exec "${spaces[1]}" ping -c 1 -w 3 10.99.1.2
-    head -n 2 "$work/pki-peers" >"$work/staged"
+    mv "$work/alice-only" "$work/staged"
     reload_pki 'reloaded 1 peers'
     expect_session_closed "$bob" "${spaces[2]}" bob0
     kill -0 "$enrolled"
