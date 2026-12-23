@@ -4,6 +4,7 @@ use axp_core::ip::heartbeat::Frame;
 /// Excludes TLS buffers, control frames and packets still in the OS.
 #[derive(Default)]
 pub(crate) struct ShutdownStats {
+    pending_packets: u64,
     pending_bytes: usize,
     late_packets: u64,
     late_bytes: u64,
@@ -17,7 +18,9 @@ impl ShutdownStats {
         ipv6: &mut Vec<u8>,
     ) {
         debug_assert!(!ipv4.pending() || ipv6.is_empty());
-        self.pending_bytes += ipv4.discard_pending() + ipv6.len();
+        let ipv4_bytes = ipv4.discard_pending();
+        self.pending_packets += u64::from(ipv4_bytes != 0) + u64::from(!ipv6.is_empty());
+        self.pending_bytes += ipv4_bytes + ipv6.len();
         ipv6.clear();
     }
 
@@ -37,7 +40,7 @@ impl Drop for ShutdownStats {
         if self.pending_bytes != 0 || self.late_packets != 0 {
             eprintln!(
                 "AXP-IP shutdown pending_packets={} pending_bytes={} late_packets={} late_bytes={}",
-                u8::from(self.pending_bytes != 0),
+                self.pending_packets,
                 self.pending_bytes,
                 self.late_packets,
                 self.late_bytes
@@ -50,6 +53,19 @@ impl Drop for ShutdownStats {
 mod tests {
     use super::*;
     use axp_core::ip::{Delivery, Packet, PacketV6};
+
+    #[test]
+    fn aggregates_distinct_discards_without_recounting_empty_buffers() {
+        let mut stats = ShutdownStats::default();
+        let mut delivery = Delivery::default();
+        let mut deferred = Vec::new();
+        for size in [40, 48] {
+            deferred.resize(size, 0);
+            stats.discard_pending(&mut delivery, &mut deferred);
+            stats.discard_pending(&mut delivery, &mut deferred);
+        }
+        assert_eq!((stats.pending_packets, stats.pending_bytes), (2, 88));
+    }
 
     #[test]
     fn counts_each_pending_packet_once_and_excludes_control_frames() {
@@ -75,6 +91,7 @@ mod tests {
             stats.discard_pending(&mut delivery, &mut deferred);
             stats.discard_pending(&mut delivery, &mut deferred);
             assert!(!delivery.pending() && deferred.is_empty());
+            assert_eq!(stats.pending_packets, 1);
             assert_eq!(stats.pending_bytes, if ipv6 { 48 } else { 20 });
             stats.record_late(&Frame::Ping(1));
             stats.record_late(&Frame::Pong(1));
