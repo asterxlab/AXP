@@ -49,6 +49,13 @@ struct Metrics {
     peak: usize,
 }
 
+impl Metrics {
+    fn missing_ack_rate(&self) -> Option<f64> {
+        let sent = self.samples.len() + self.discarded as usize;
+        (sent != 0).then(|| f64::from(self.discarded) / sent as f64)
+    }
+}
+
 fn run(
     rounds: u32,
     size: usize,
@@ -242,7 +249,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     println!(
-        "scenario,bytes,acked,unacked,peak_inflight,first_ack_us,p50_us,p95_us,p99_us,acks_per_second,recovery_us"
+        "scenario,bytes,acked,unacked,peak_inflight,first_ack_us,p50_us,p95_us,p99_us,acks_per_second,recovery_us,missing_ack_rate"
     );
     let mut cases = Vec::new();
     if mode != "resilience" {
@@ -261,7 +268,7 @@ fn main() -> Result<()> {
         let us = |d: Duration| d.as_secs_f64() * 1e6;
         let percentile = |p: usize| us(m.samples[(m.samples.len() * p).div_ceil(100) - 1]);
         println!(
-            "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{}",
+            "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{}",
             profile.name,
             size,
             m.samples.len(),
@@ -274,6 +281,9 @@ fn main() -> Result<()> {
             m.samples.len() as f64 / m.elapsed.as_secs_f64(),
             m.recovery
                 .map(|d| format!("{:.2}", us(d)))
+                .unwrap_or_default(),
+            m.missing_ack_rate()
+                .map(|rate| format!("{rate:.6}"))
                 .unwrap_or_default()
         );
     }
@@ -282,6 +292,15 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_ack_rate_counts_discarded_attempts_before_retry() {
+        assert_eq!(Metrics::default().missing_ack_rate(), None);
+        let baseline = run(17, 64, BASE, false, false).unwrap();
+        assert_eq!(baseline.missing_ack_rate(), Some(0.0));
+        let recovery = run(17, 64, LOSS, false, false).unwrap();
+        assert_eq!(recovery.missing_ack_rate(), Some(4.0 / 21.0));
+    }
+
     #[test]
     fn mutual_tls_echo() {
         assert_eq!(run(5, 1200, BASE, false, false).unwrap().samples.len(), 5);
