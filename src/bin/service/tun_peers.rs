@@ -464,7 +464,8 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
         let peers = current.peers.clone();
         sessions.push(std::thread::Builder::new().spawn(move || {
             if let Err(error) = exchange(socket, config, peers) {
-                eprintln!("AXP-IP session ended: {error}");
+                let reason = axp_lab::failover::diagnostic_label(error.as_ref());
+                eprintln!("AXP-IP session ended: {reason}");
             }
         })?);
     }

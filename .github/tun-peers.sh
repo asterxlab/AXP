@@ -72,7 +72,7 @@ grep 'duplicate client IPv6 address' "$work/server.log"
 ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 fd99:1::2
 ip -n "${spaces[1]}" -6 addr add fd99:2::1/128 dev lo nodad
 if ip netns exec "${spaces[1]}" ping -6 -I fd99:2::1 -c 1 -W 1 fd99:1::2; then exit 1; fi
-grep 'IPv6 source address does not match authenticated peer' "$work/server.log"
+grep -Fx 'AXP-IP IPv6 source mismatch' "$work/server.log"
 ip netns exec "${spaces[2]}" ping -6 -c 1 -W 2 fd99:2::2
 kill "${dual_clients[@]}" "$server_pid"
 for pid in "${dual_clients[@]}" "$server_pid"; do wait "$pid" || true; done

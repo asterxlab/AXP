@@ -111,9 +111,8 @@ pub fn run(
                                 {
                                     continue;
                                 }
-                                return Err(
-                                    "IPv6 source address does not match authenticated peer".into(),
-                                );
+                                eprintln!("AXP-IP IPv6 source mismatch");
+                                return Err(io::ErrorKind::InvalidData.into());
                             }
                             if !policy.permits(p) {
                                 continue;

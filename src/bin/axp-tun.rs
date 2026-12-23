@@ -181,7 +181,8 @@ mod linux {
                     if let Err(error) = tcp::accept(cfg.clone(), socket)
                         .and_then(|(conn, socket)| session(&mut tunnel, conn, socket))
                     {
-                        eprintln!("AXP-IP server session ended: {error}");
+                        let reason = axp_lab::failover::diagnostic_label(error.as_ref());
+                        eprintln!("AXP-IP server session ended: {reason}");
                     }
                 }
             }
@@ -240,7 +241,8 @@ mod linux {
                 {
                     return Err(error);
                 }
-                eprintln!("AXP-IP client session ended: {error}");
+                let reason = axp_lab::failover::diagnostic_label(error.as_ref());
+                eprintln!("AXP-IP client session ended: {reason}");
             }
             if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(());
