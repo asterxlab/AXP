@@ -180,3 +180,21 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 3
         run: python .github/windows-compat.py "${{ matrix.version }}" "${{ matrix.role || 'both' }}"
+
+  guest-pair:
+    name: AXP-IP / two isolated Linux kernels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install guest test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio zstd
+      - name: Build tunnel and identity tools
+        run: cargo +stable build --release --locked --bin axp-tun --bin axp-client --bin axp-server
+      - name: Verify TCP and QUIC between virtual machines
+        timeout-minutes: 5
+        run: bash .github/vm-pair.sh
