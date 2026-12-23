@@ -115,3 +115,54 @@ fn json_runtime_error_does_not_disclose_the_identity_path() {
     assert!(log.contains(r#""code":"NOT_FOUND""#), "{log}");
     assert!(!log.contains("missing-secret-path"));
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
+    let dir = std::env::temp_dir().join(format!("axp-managed-profile-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let identity = dir.join("client");
+    let server = dir.join("server");
+    for (binary, path) in [
+        (env!("CARGO_BIN_EXE_axp-client"), &identity),
+        (env!("CARGO_BIN_EXE_axp-server"), &server),
+    ] {
+        let result = Command::new(binary)
+            .arg("init-peer")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    fs::copy(server.join("server.cert"), identity.join("server.cert")).unwrap();
+
+    let profile = dir.join("managed.cfg");
+    let check = |subnet: &str| {
+        let mut text = format!(
+            "identity=client\ninterface=axp-test\nserver=192.0.2.10:9380\naddress={subnet}\n"
+        );
+        if cfg!(target_os = "linux") {
+            text.push_str("routes=198.51.100.0/24\n");
+        }
+        fs::write(&profile, text).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_axp"))
+            .arg("check-profile")
+            .arg(&profile)
+            .output()
+            .unwrap()
+    };
+    let valid = check("10.0.0.1/30");
+    let overlap = check("192.0.2.11/24");
+    fs::remove_dir_all(dir).unwrap();
+
+    assert!(valid.status.success(), "{valid:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&valid.stdout).trim(),
+        "AXP tunnel profile OK"
+    );
+    assert!(!overlap.status.success(), "{overlap:?}");
+    assert!(
+        String::from_utf8_lossy(&overlap.stderr).contains("overlap"),
+        "{overlap:?}"
+    );
+}
