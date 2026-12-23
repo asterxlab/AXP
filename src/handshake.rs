@@ -145,6 +145,41 @@ fn wire_samples() -> Result<()> {
     Ok(())
 }
 
+fn dual_stack_wire_sample() -> Result<()> {
+    use ip::{duplex, heartbeat::Frame, session::Event};
+
+    // TCP length prefix followed by an IPv6 packet with no next header,
+    // from 2001:db8::1 to 2001:db8::2. QUIC carries only the IP bytes.
+    #[rustfmt::skip]
+    let frame = [
+        0, 40,
+        0x60, 0, 0, 0, 0, 0, 59, 64,
+        0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    ];
+    let payload = &frame[2..];
+    let mut decoder = duplex::Decoder::default();
+    let Event::Traffic(Frame::Ipv6(packet)) = decoder.read_v5(&mut frame.as_slice())? else {
+        return Err("tcp-v5-ipv6: expected IPv6 traffic".into());
+    };
+    let mut storage = [0; duplex::MAX_FRAME_LEN];
+    if packet.bytes() != payload || duplex::encode_v6_into(packet, &mut storage) != frame {
+        return Err("tcp-v5-ipv6: packet bytes differ".into());
+    }
+
+    let mut stream = ip::quic::StreamPacket::default();
+    for chunk in payload.chunks(7) {
+        stream.push(chunk)?;
+    }
+    for packet in [ip::quic::Payload::parse(payload)?, stream.finish()?] {
+        if !matches!(packet, ip::quic::Payload::V6(ipv6) if ipv6.bytes() == payload) {
+            return Err("quic-v1-ipv6: packet bytes differ".into());
+        }
+    }
+    println!("fixed IPv6 sample passed for TCP 0.5 and QUIC 0.1 datagram and stream");
+    Ok(())
+}
+
 fn delivery_profiles() -> Result<()> {
     use axp_lab::transport::Transport;
     for (name, expected, ordered, independent) in [
@@ -179,6 +214,7 @@ fn delivery_profiles() -> Result<()> {
 
 pub fn compatibility() -> Result<()> {
     wire_samples()?;
+    dual_stack_wire_sample()?;
     delivery_profiles()?;
     let current = ip::protocols();
     let dual = vec![ip::duplex::DUAL_ALPN.to_vec()];

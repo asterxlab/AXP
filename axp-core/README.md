@@ -440,7 +440,7 @@ Each listed CIDR permits the authenticated peer to send IPv4 packets to that des
 
 AXP Lab 0.2 and AXP-IP 0.2 are separate protocols. The Lab header is 11 bytes (magic, version, kind, lane, sequence, length). Its probes and acknowledgements are synthetic. Never interpret a Lab acknowledgement as proof of IP delivery.
 
-For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN identifier for the entire connection. The current server preference is `axp-ip/0.4`, `axp-ip/0.3`, `axp-ip/0.2`, `axp-ip/0.1`. Missing or unsupported negotiation ends the connection before processing data. Version selection does not inspect the first frame.
+For AXP-IP, authenticate both peers with TLS 1.3 first. Select exactly one ALPN identifier for the entire connection. The IPv4 profile preference is `axp-ip/0.4`, `axp-ip/0.3`, `axp-ip/0.2`, `axp-ip/0.1`. The dual-stack profile requires `axp-ip/0.5` and an MTU of at least 1280 bytes. Mixed servers prefer 0.5 when the client offers it, then follow the IPv4 preference order. Missing or unsupported negotiation ends the connection before processing data. Version selection does not inspect the first frame.
 
 | Byte offset | Size | Field | 0.1 | 0.2 | 0.3 |
 | --- | --- | --- | --- | --- | --- |
