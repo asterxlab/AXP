@@ -103,11 +103,9 @@ fn run() -> io::Result<i32> {
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
         #[cfg(target_os = "linux")]
-        Some("connect" | "check-profile" | "disconnect" | "release-guard" | "import" | "peer" | "tun")
-            if cfg!(target_os = "linux") =>
-        {
-            "axp-tun"
-        }
+        Some(
+            "connect" | "check-profile" | "disconnect" | "release-guard" | "import" | "peer" | "tun",
+        ) => "axp-tun",
         Some("tun") if cfg!(windows) => "axp-tun",
         Some("tun") => {
             eprintln!("axp tun requires Linux");

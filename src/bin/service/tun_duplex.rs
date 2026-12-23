@@ -112,7 +112,7 @@ pub fn run(
                                     continue;
                                 }
                                 eprintln!("AXP-IP IPv6 source mismatch");
-                                return Err(io::ErrorKind::InvalidData.into());
+                                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
                             }
                             if !policy.permits(p) {
                                 continue;
