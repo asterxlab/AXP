@@ -110,7 +110,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 - [ ] **AXP-22 · Dừng phiên có kiểm soát** — Ngừng nhận dữ liệu mới, giới hạn thời gian chờ và báo riêng lượng dữ liệu còn tồn. Kiểm thử khi hai đầu cùng đóng. Không coi dữ liệu đã ghi vào socket là đã tới đích. Phụ thuộc AXP-19.
 - [ ] **AXP-23 · Kiểm tra cấu hình trước khi áp dụng** — Mở rộng lệnh kiểm tra hồ sơ hiện có để phát hiện xung đột giữa transport, địa chỉ, MTU, DNS và tuyến. Kiểm tra ngoại tuyến phải chạy được khi không có quyền quản trị và không sửa mạng. Phụ thuộc AXP-18.
+  - Offline check-profile CLI uses the connection preflight on Linux and Windows. CLI tests cover valid profiles and subnet overlap. Pending CI.
 - [ ] **AXP-24 · Nạp lại cấu hình nguyên tử** — Nếu một mục không hợp lệ, giữ toàn bộ cấu hình đã chạy. Kiểm tra khi đổi nhiều trường cùng lúc và khi hai yêu cầu cập nhật trùng nhau. Tách thay đổi áp dụng ngay khỏi thay đổi cần tạo phiên mới. Phụ thuộc AXP-08, AXP-23.
+  - Concurrent peer policy test checks persisted state and live traffic for both updates. Pending CI.
 - [ ] **AXP-25 · Tách quyền hệ điều hành** — Xác định thao tác nào thực sự cần đặc quyền trên Linux. Kiểm thử bộ phân tích bản tin và tác vụ truyền dữ liệu không cần quyền root sau khởi tạo. Xác nhận lỗi thiếu quyền không để lại thay đổi mạng. Phụ thuộc AXP-02, AXP-08.
   - 23/12/2026 · Thử TCP/TLS trong `sudo bash .github/tun.sh` với hai UID không đặc quyền. Tiến trình quản lý tạo và gán quyền TUN, địa chỉ, MTU và tuyến. Worker chỉ mở thiết bị được giao. Kiểm tra từ chối tạo TUN mới, trạng thái mạng và ping hai chiều. Chưa áp dụng cho dịch vụ nhiều peer.
 - [ ] **AXP-26 · Chẩn đoán bảo vệ dữ liệu riêng tư** — Kiểm thử nhật ký mặc định với dữ liệu giả có dấu nhận biết. Không xuất khóa, nội dung gói, truy vấn DNS hay thông tin nhận dạng thiết bị ngoài danh sách cho phép. Mã lỗi vẫn phải phân biệt được các nhóm sự cố. Phụ thuộc AXP-19.
@@ -122,7 +124,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-35 · Ngủ, đánh thức và thay đổi đồng hồ** — Mô phỏng ngủ dài hơn thời hạn phiên và thay đổi giờ hệ thống theo hai chiều. Không sử dụng lại phiên hết hạn, không nhân đôi tuyến hoặc tác vụ nền. Xác minh trạng thái DNS sau khi thức dậy. Phụ thuộc AXP-24, AXP-30.
 - [ ] **AXP-36 · Đo chất lượng phiên** — Định nghĩa đơn vị, cửa sổ mẫu và cách tính RTT, biến thiên độ trễ và tỷ lệ phản hồi thiếu. Tách phản hồi thiếu ở tầng ứng dụng khỏi mất gói mạng. Kiểm tra kết quả bằng chuỗi thời gian đã biết, kể cả trường hợp không có mẫu. Phụ thuộc AXP-26, AXP-30.
   - AXP Lab ghi `missing_ack_rate` bằng số probe thiếu ACK chia tổng lượt gửi trong từng lần benchmark, kể cả lượt gửi trước khi kết nối lại. Ca kiểm thử bao gồm không có mẫu, đủ ACK và thiếu 4/21 ACK.
-  - QUIC ghi độ chênh tuyệt đối giữa hai ước lượng RTT liên tiếp và khoảng cách thời gian thực giữa hai mẫu (microgiây). Mẫu đầu của phiên ghi `na`. Kiểm thử dùng mốc thời gian cố định cho RTT tăng, giảm và giữ nguyên. Còn đo tỷ lệ thiếu phản hồi ở tầng ứng dụng.
+  - QUIC ghi độ chênh tuyệt đối giữa hai ước lượng RTT liên tiếp và khoảng cách thời gian thực giữa hai mẫu (microgiây). Mẫu đầu của phiên ghi `na`. Kiểm thử dùng mốc thời gian cố định cho RTT tăng, giảm và giữ nguyên. Lab additionally reports mean_ack_delta_us, the mean absolute difference between consecutive ACK timings before percentile sorting. Fewer than two samples produce an empty value.
 - [ ] **AXP-37 · Kiểm tra rò rỉ tài nguyên dài hạn** — Mở rộng bài soak hiện có với chu kỳ mở, hủy, kết nối lại và thu hồi thiết bị. Ghi bộ nhớ, số luồng và mô tả tệp trước tải, sau khởi động nóng và sau khi nghỉ. Chốt ngưỡng trước khi chạy 24 giờ và lưu chuỗi đo nếu vượt ngưỡng. Phụ thuộc AXP-04, AXP-22, AXP-26.
   - 23/12/2026 · Trên Linux, `target/release/axp-lab soak 60 4 --csv target/soak.csv` kiểm tra RSS, luồng và descriptor. Bài ngắn chưa thay thế thử tải 24 giờ.
 
@@ -153,7 +155,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-49 · Thử nghiệm nhiều máy** — Ngắt máy chính và đo phục hồi trên máy dự phòng độc lập.
 - [ ] **AXP-50 · Đánh giá độc lập** — Ghi phạm vi, kết quả và bằng chứng xử lý phát hiện.
 - [ ] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
-  - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Workflow tag yêu cầu đúng commit push main, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Chỉ áp dụng cho prerelease Lab.
+  - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
 - [ ] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
   - 23/12/2026 · Linux x64 chạy `bash .github/repro.sh` để so sánh từng byte và SHA-256 của hai gói Lab cùng môi trường. CI dùng `--verify-existing` để tận dụng bản dựng đầu. Còn chữ ký và xác minh trên máy độc lập.
 
