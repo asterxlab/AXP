@@ -448,6 +448,9 @@ for id in alice bob guest; do
     cp "$work/ca/ca.cert" "$work/$id/ca.cert"
 done
 ca_pin=$(sha256sum "$work/ca/ca.cert" | cut -d' ' -f1)
+"$bin/axp" pki request client alice "$work/renewed"
+"$bin/axp" pki sign "$work/ca" client alice "$work/renewed/client.csr" "$work/renewed/client.cert" 180
+cp "$work/ca/ca.cert" "$work/renewed/"
 # Prepare a second trust root and both leaves before publishing any changes.
 "$bin/axp" pki init-ca "$work/new-ca"
 "$bin/axp" pki request server axp.test "$work/pki-server/next"
@@ -534,6 +537,17 @@ EOF
     kill -0 "$enrolled"
     ip netns exec "${spaces[1]}" ping -c 1 -w 3 10.99.1.2
 
+    # Renew the same identity under the original CA with a fresh key.
+    sed 's|alice/client.cert|renewed/client.cert|' "$work/pki-peers" >"$work/staged"
+    reload_pki 'reloaded 1 peers'
+    expect_session_closed "$enrolled" "${spaces[1]}" axp0
+    sed 's/identity=alice/identity=renewed/' "$work/pki-profile" >"$work/renewed-profile"
+    ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/renewed-profile" >"$work/renewed.log" 2>&1 &
+    enrolled=$!
+    pids+=("$enrolled")
+    for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
+    ping_peer 1
+
     # Replace the authority and both leaves in the same live generation.
     cat >"$work/staged" <<EOF
 authority new-ca/ca.cert axp.test $next_ca_pin
@@ -558,9 +572,9 @@ from pathlib import Path
 import sys
 
 root = Path(sys.argv[1])
-logs = [root / f"{name}.log" for name in ("pki", "alice", "bob", "guest", "next")]
+logs = [root / f"{name}.log" for name in ("pki", "alice", "bob", "guest", "renewed", "next")]
 keys = ["ca/ca.key", "new-ca/ca.key", "pki-server/server.key", "pki-server/next/server.key"]
-keys.extend(f"{name}/client.key" for name in ("alice", "bob", "guest", "alice-next"))
+keys.extend(f"{name}/client.key" for name in ("alice", "bob", "guest", "renewed", "alice-next"))
 for log in logs:
     data = log.read_bytes()
     if b"PRIVATE KEY-----" in data:
