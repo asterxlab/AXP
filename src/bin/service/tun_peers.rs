@@ -74,10 +74,10 @@ fn exchange(
         .peer_certificates()
         .and_then(|chain| chain.first())
         .ok_or("missing peer certificate")?;
-    let peer = peers
-        .get(cert.as_ref())
-        .cloned()
-        .ok_or("unregistered peer certificate")?;
+    let Some(peer) = peers.get(cert.as_ref()).cloned() else {
+        eprintln!("AXP-IP peer enrollment required");
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    };
     drop(peers);
     if conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
         return Err("peer has no IPv6 assignment".into());

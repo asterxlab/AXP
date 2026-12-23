@@ -519,7 +519,7 @@ EOF
         echo required_delivery=ordered >>"$work/pki-profile"
         sed 's/identity=alice/identity=guest/' "$work/pki-profile" >"$work/guest-profile"
         if timeout 8 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/guest-profile" >"$work/guest.log" 2>&1; then exit 1; fi
-        grep 'unregistered peer certificate' "$work/pki.log"
+        grep -Fx 'AXP-IP peer enrollment required' "$work/pki.log"
     else
         echo transport=quic >>"$work/pki-profile"
     fi
