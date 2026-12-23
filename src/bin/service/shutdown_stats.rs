@@ -40,10 +40,7 @@ impl Drop for ShutdownStats {
         if self.pending_bytes != 0 || self.late_packets != 0 {
             eprintln!(
                 "AXP-IP shutdown pending_packets={} pending_bytes={} late_packets={} late_bytes={}",
-                self.pending_packets,
-                self.pending_bytes,
-                self.late_packets,
-                self.late_bytes
+                self.pending_packets, self.pending_bytes, self.late_packets, self.late_bytes
             );
         }
     }
