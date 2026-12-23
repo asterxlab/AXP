@@ -261,7 +261,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
-    let (local, mask) = network(cidr)?;
+    let (local, mask) = super::linux::validate_adapter(interface, cidr)?;
     let mut networks = Vec::new();
     for route in routes.split(',').map(str::trim) {
         let (net, mask) = network(route)?;

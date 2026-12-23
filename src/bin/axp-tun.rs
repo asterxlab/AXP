@@ -52,7 +52,7 @@ mod linux {
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     }
 
-    pub(super) fn attach(name: &str, exclusive: bool) -> io::Result<File> {
+    fn validate_tun_name(name: &str) -> io::Result<()> {
         if name.is_empty()
             || name.len() >= 16
             || !name
@@ -61,6 +61,16 @@ mod linux {
         {
             return Err(io::Error::other("invalid TUN name"));
         }
+        Ok(())
+    }
+
+    pub(super) fn validate_adapter(interface: &str, cidr: &str) -> io::Result<(u32, u32)> {
+        validate_tun_name(interface)?;
+        ip::network(cidr)
+    }
+
+    pub(super) fn attach(name: &str, exclusive: bool) -> io::Result<File> {
+        validate_tun_name(name)?;
         // Linux ifreq: IFNAMSIZ bytes, native-endian flags, then union padding.
         let mut request = [0u8; 40];
         request[..name.len()].copy_from_slice(name.as_bytes());
@@ -79,12 +89,9 @@ mod linux {
     }
 
     pub(super) fn configured(interface: &str, cidr: &str) -> Result<File> {
-        let (address, prefix) = cidr.split_once('/').ok_or("expected IPv4/prefix")?;
-        let address: std::net::Ipv4Addr = address.parse()?;
-        let prefix: u8 = prefix.parse()?;
-        if !(1..=32).contains(&prefix) {
-            return Err("expected IPv4 prefix length 1..32".into());
-        }
+        let (address, mask) = validate_adapter(interface, cidr)?;
+        let address = std::net::Ipv4Addr::from(address);
+        let prefix = mask.count_ones();
         let cidr = format!("{address}/{prefix}");
         let mtu = ip::MTU.to_string();
         // The last descriptor closing deletes this new interface until persistence is enabled.
@@ -102,6 +109,24 @@ mod linux {
             }
         }
         Ok(device)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn validates_tun_name_and_address_without_opening_device() {
+        assert_eq!(
+            validate_adapter("axp-test_0", "10.0.0.1/30").unwrap(),
+            (0x0a00_0001, 0xffff_fffc)
+        );
+        for (name, cidr) in [
+            ("", "10.0.0.1/30"),
+            ("abcdefghijklmnop", "10.0.0.1/30"),
+            ("axp/test", "10.0.0.1/30"),
+            ("axp0", "10.0.0.1/0"),
+            ("axp0", "10.0.0.1/33"),
+        ] {
+            assert!(validate_adapter(name, cidr).is_err());
+        }
     }
 
     fn setup(interface: &str, cidr: &str) -> Result<()> {
