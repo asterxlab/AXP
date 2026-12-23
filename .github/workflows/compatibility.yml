@@ -78,11 +78,11 @@ jobs:
         run: python .github/service.py
       - name: Verify AXP-IP with ping and HTTP through two TUN interfaces
         if: runner.os == 'Linux'
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
-          if ! command -v nft; then
+          if ! command -v nft || ! command -v tc; then
             sudo apt-get update
-            sudo apt-get install -y nftables
+            sudo apt-get install -y nftables iproute2
           fi
           sudo bash .github/tun.sh
       - name: Verify concurrent authenticated tunnel clients
