@@ -96,10 +96,8 @@ fn exchange(
     let _session = SessionGuard(&peer.access);
     let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> io::Result<()> {
         if packet.source() != peer.address {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "source address does not match authenticated peer",
-            ));
+            eprintln!("AXP-IP IPv4 source mismatch");
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let policy = peer.policy.read().unwrap();
         if policy.permits(packet) {

@@ -456,12 +456,12 @@ filter_tunnel() {
 }
 filter_tunnel -I
 for i in {1..60}; do
-    if grep -q 'AXP-IP heartbeat timeout' "$work/client.log" &&
-       grep -q 'AXP-IP heartbeat timeout' "$work/server.log"; then break; fi
+    if grep -q 'session ended: timeout' "$work/client.log" &&
+       grep -q 'session ended: timeout' "$work/server.log"; then break; fi
     sleep .1
 done
-grep 'AXP-IP heartbeat timeout' "$work/client.log"
-grep 'AXP-IP heartbeat timeout' "$work/server.log"
+grep 'session ended: timeout' "$work/client.log"
+grep 'session ended: timeout' "$work/server.log"
 kill -0 "$tunnel" "$server_pid"
 filter_tunnel -D
 for i in {1..15}; do

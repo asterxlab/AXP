@@ -197,7 +197,7 @@ cmp "$work/body2" "$work/www/sample"
 # A registered certificate is restricted to its assigned source address.
 ip -n "${spaces[1]}" addr add 10.99.2.1/32 dev lo
 if ip netns exec "${spaces[1]}" ping -I 10.99.2.1 -c 1 -W 1 10.99.1.2; then exit 1; fi
-grep -q 'source address does not match authenticated peer' "$work/server.log"
+grep -Fxq 'AXP-IP IPv4 source mismatch' "$work/server.log"
 
 ip -n "${spaces[1]}" addr del 10.99.2.1/32 dev lo
 ping_peer() { ip netns exec "${spaces[$1]}" ping -c 2 -w 5 "10.99.$1.2"; }
