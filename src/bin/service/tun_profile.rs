@@ -1,7 +1,7 @@
 #[path = "tun_guard.rs"]
 mod guard;
 use axp_lab::{Result, failover};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::os::fd::AsRawFd;
@@ -179,18 +179,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    let text = std::fs::read_to_string(&path)?;
-    let mut fields = BTreeMap::new();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let (key, value) = line.split_once('=').ok_or("expected key=value")?;
-        if fields.insert(key.trim(), value.trim()).is_some() {
-            return Err("duplicate profile key".into());
-        }
-    }
+    let text = axp_lab::config::read_tunnel_profile(&path)?;
+    let mut fields = axp_lab::config::tunnel_profile_fields(&text)?;
     let interface = fields.remove("interface").ok_or("missing interface")?;
     let cidr = fields.remove("address").ok_or("missing address")?;
     let endpoint: SocketAddrV4 = fields.remove("server").ok_or("missing server")?.parse()?;

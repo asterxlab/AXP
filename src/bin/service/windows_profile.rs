@@ -1,7 +1,6 @@
 //! Windows managed IP client and per-profile shutdown events.
 use super::{guard::Guard, wintun::Adapter};
 use axp_lab::{Result, failover};
-use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -82,18 +81,7 @@ struct Profile {
 }
 impl Profile {
     fn parse(path: &Path, text: &str) -> Result<Self> {
-        let mut fields = BTreeMap::new();
-        for line in text
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        {
-            let (key, value) = line.split_once('=').ok_or("expected key=value")?;
-            if value.trim().is_empty() || fields.insert(key.trim(), value.trim()).is_some() {
-                return Err("empty or duplicate profile value".into());
-            }
-        }
+        let mut fields = axp_lab::config::tunnel_profile_fields(text)?;
         let endpoint: SocketAddr = fields.remove("server").ok_or("missing server")?.parse()?;
         if endpoint.port() == 0 || endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() {
             return Err("invalid server endpoint".into());
@@ -170,7 +158,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    let profile = Profile::parse(&path, &std::fs::read_to_string(&path)?)?;
+    let profile = Profile::parse(&path, &axp_lab::config::read_tunnel_profile(&path)?)?;
     let (local, mask) =
         Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
     let targets = failover::profile_targets(

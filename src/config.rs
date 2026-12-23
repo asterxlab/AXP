@@ -5,6 +5,44 @@ mod profiles;
 pub use profiles::Profiles;
 pub const HELP: &str = "Options: [--config <file>] [--profile <name>] [--set key=value]...\nOffline: config check|list|show [options] or config export <new-file> [options]\nOne key=value per line. Server only: sessions=1 (1..10000), workers=1 (1..32), idle_ms=0 (0 disables, max 86400000). Defaults: bind_ip (server) or server_ip (client) = 127.0.0.1 (loopback or private IPv4), lanes=4 (1..4), payload_bytes=1200 (client only, 1..16384), timeout_ms=5000 (1..60000), log=error (error|info|debug), log_format=text (text|json).";
 
+/// Load a managed tunnel profile without reading an unbounded input.
+pub fn read_tunnel_profile(path: &std::path::Path) -> io::Result<String> {
+    use std::io::Read;
+
+    const MAX_BYTES: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid("tunnel profile exceeds 65536 bytes"));
+    }
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Parse the key/value fields shared by Linux and Windows tunnel profiles.
+pub fn tunnel_profile_fields(text: &str) -> io::Result<std::collections::BTreeMap<&str, &str>> {
+    let mut fields = std::collections::BTreeMap::new();
+    for line in text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| invalid("expected key=value"))?;
+        let (key, value) = (key.trim(), value.trim());
+        if key.is_empty() || value.is_empty() {
+            return Err(invalid("empty tunnel profile key or value"));
+        }
+        if fields.insert(key, value).is_some() {
+            return Err(invalid("duplicate profile key"));
+        }
+    }
+    Ok(fields)
+}
+
 #[derive(Default, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum Level {
     #[default]

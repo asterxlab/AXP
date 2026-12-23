@@ -166,3 +166,13 @@ fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
         "{overlap:?}"
     );
 }
+
+#[test]
+fn managed_profile_fields_agree_on_empty_duplicate_and_bom_handling() {
+    use axp_lab::config::tunnel_profile_fields;
+    let values = tunnel_profile_fields("\u{feff}# profile\r\n interface = axp0\r\n").unwrap();
+    assert_eq!(values.get("interface"), Some(&"axp0"));
+    for text in ["identity=", " =value", "routes=a\nroutes=b", "no-equals"] {
+        assert!(tunnel_profile_fields(text).is_err(), "{text:?}");
+    }
+}
