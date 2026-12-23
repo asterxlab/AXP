@@ -115,15 +115,21 @@ fn real_tls_agrees_on_version_and_rejects_incompatible_peers() -> Result<()> {
 #[derive(Default)]
 struct Memory {
     bytes: std::collections::VecDeque<u8>,
-    blocked: bool,
+    write_limit: Option<usize>,
+    pause_when_empty: bool,
 }
 impl Write for Memory {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if self.blocked {
+        let remaining = self
+            .write_limit
+            .unwrap_or(usize::MAX)
+            .saturating_sub(self.bytes.len());
+        if remaining == 0 && !b.is_empty() {
             return Err(ErrorKind::WouldBlock.into());
         }
-        self.bytes.extend(b.iter().take(2));
-        Ok(b.len().min(2))
+        let n = b.len().min(2).min(remaining);
+        self.bytes.extend(&b[..n]);
+        Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -131,7 +137,7 @@ impl Write for Memory {
 }
 impl Read for Memory {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        if self.blocked {
+        if self.pause_when_empty && self.bytes.is_empty() && !b.is_empty() {
             return Err(ErrorKind::WouldBlock.into());
         }
         let n = b.len().min(3).min(self.bytes.len());
@@ -143,19 +149,144 @@ impl Read for Memory {
 }
 
 #[test]
+fn shared_split_points_resume_or_terminate_without_replay() -> Result<()> {
+    use ip::{
+        duplex::{Decoder, Version},
+        heartbeat::Frame,
+        session::Event,
+    };
+    for ipv6 in [false, true] {
+        let mut packet: Vec<u8> = (0..96).collect();
+        if ipv6 {
+            packet[0] = 0x60;
+            packet[4..6].copy_from_slice(&56u16.to_be_bytes());
+        } else {
+            packet[0] = 0x45;
+            packet[2..4].copy_from_slice(&96u16.to_be_bytes());
+        }
+        let mut storage = [0; ip::duplex::MAX_FRAME_LEN];
+        let frame = if ipv6 {
+            ip::duplex::encode_v6_into(ip::PacketV6::parse(&packet)?, &mut storage)
+        } else {
+            ip::duplex::encode_into(ip::Packet::parse(&packet)?, &mut storage)
+        };
+        let mut next = frame.to_vec();
+        *next.last_mut().unwrap() ^= 1;
+        // Only 0.5 supports IPv6 on the byte stream.
+        for version in [Version::V2, Version::V3, Version::V4, Version::V5] {
+            if ipv6 && version != Version::V5 {
+                continue;
+            }
+            for split in 0..frame.len() {
+                for pause in [true, false] {
+                    let mut wire = Memory {
+                        pause_when_empty: pause,
+                        ..Default::default()
+                    };
+                    wire.write_all(&frame[..split])?;
+                    let mut decoder = Decoder::default();
+                    let err = version.read(&mut decoder, &mut wire).unwrap_err();
+                    assert!(wire.bytes.is_empty());
+                    wire.write_all(&frame[split..])?;
+                    wire.write_all(&next)?;
+                    if !pause {
+                        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+                        let remaining = wire.bytes.len();
+                        assert_eq!(
+                            version.read(&mut decoder, &mut wire).unwrap_err().kind(),
+                            ErrorKind::BrokenPipe
+                        );
+                        assert_eq!(wire.bytes.len(), remaining);
+                        continue;
+                    }
+                    assert_eq!(err.kind(), ErrorKind::WouldBlock);
+                    for expected in [packet.as_slice(), &next[2..]] {
+                        match version.read(&mut decoder, &mut wire)? {
+                            Event::Traffic(Frame::Data(p)) if !ipv6 => {
+                                assert_eq!(p.bytes(), expected)
+                            }
+                            Event::Traffic(Frame::Ipv6(p)) if ipv6 => {
+                                assert_eq!(p.bytes(), expected)
+                            }
+                            other => panic!("unexpected event {other:?}"),
+                        }
+                    }
+                    assert!(wire.bytes.is_empty());
+                }
+            }
+        }
+        // QUIC streams use FIN instead of a length prefix. DATAGRAM is atomic.
+        for split in 0..packet.len() {
+            let mut partial = ip::quic::StreamPacket::default();
+            partial.push(&packet[..split])?;
+            assert!(partial.finish().is_err());
+            assert_eq!(
+                partial.push(&packet[split..]).unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
+            let mut complete = ip::quic::StreamPacket::default();
+            complete.push(&packet[..split])?;
+            complete.push(&packet[split..])?;
+            assert_eq!(complete.finish()?.bytes(), packet);
+            assert!(complete.finish().is_err());
+            assert!(ip::quic::Payload::parse(&packet[..split]).is_err());
+        }
+        // Blocking 0.1 exchanges cannot resume a partial read.
+        if !ipv6 {
+            for split in 0..frame.len() {
+                for pause in [true, false] {
+                    let mut wire = Memory {
+                        pause_when_empty: pause,
+                        ..Default::default()
+                    };
+                    wire.write_all(&frame[..split])?;
+                    let mut exchange = ip::Exchange::server(wire);
+                    let mut buf = [0; ip::MTU];
+                    let err = exchange.receive(&mut buf).unwrap_err();
+                    assert_eq!(
+                        err.kind(),
+                        if pause {
+                            ErrorKind::WouldBlock
+                        } else {
+                            ErrorKind::UnexpectedEof
+                        }
+                    );
+                    assert_eq!(
+                        exchange.receive(&mut buf).unwrap_err().kind(),
+                        ErrorKind::BrokenPipe
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn blocked_frame_cannot_be_replayed_on_the_same_exchange() {
-    let mut exchange = ip::Exchange::client(Memory {
-        blocked: true,
-        ..Default::default()
-    });
-    assert_eq!(
-        exchange.send(&[]).unwrap_err().kind(),
-        ErrorKind::WouldBlock
-    );
-    assert_eq!(
-        exchange.send(&[]).unwrap_err().kind(),
-        ErrorKind::BrokenPipe
-    );
+    let mut packet = [0; 96];
+    packet[0] = 0x45;
+    packet[3] = 96;
+    let mut storage = [0; ip::duplex::MAX_FRAME_LEN];
+    let frame = ip::duplex::encode_into(ip::Packet::parse(&packet).unwrap(), &mut storage);
+    for split in 0..frame.len() {
+        let mut wire = Memory {
+            write_limit: Some(split),
+            ..Default::default()
+        };
+        {
+            let mut exchange = ip::Exchange::client(&mut wire);
+            assert_eq!(
+                exchange.send(&packet).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                exchange.send(&packet).unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
+        }
+        assert_eq!(wire.bytes.make_contiguous(), &frame[..split]);
+    }
 }
 
 #[test]

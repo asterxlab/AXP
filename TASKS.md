@@ -14,11 +14,11 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 - AXP-02 đạt phạm vi Linux. [CI 3a61da5](https://github.com/creyt2012/AXP/actions/runs/50959692829) tách kiểm thử workspace khỏi TUN hai namespace và nhiều peer. [tun.sh](.github/tun.sh) kiểm tra ping hai chiều, HTTP, ngắt phiên, phục hồi tuyến. [tun-peers.sh](.github/tun-peers.sh) đối chiếu đích được phép, từ chối, thu hồi và dọn giao diện.
 - AXP-03 và AXP-18 đạt phạm vi phiên bản và hợp đồng truyền tải hiện tại. Trên Windows x64, AXP Lab 0.21.0, Core 0.6.1, `cargo run --offline --locked --bin axp-lab -- compat` đạt 25 cặp ALPN TCP, 20 tổ hợp required_delivery, mẫu TCP 0.1–0.5 và QUIC 0.1. `cargo test --offline --locked --workspace` đạt 142 ca, bỏ qua 5 theo cấu hình. [Kiểm thử QUIC](tests/quic.rs) kiểm tra ALPN hai đầu và quyền mở 0, 1, 2 luồng. Cấu hình mâu thuẫn bị từ chối trước khi tạo adapter. Quyền mở luồng của peer được xác minh sau bắt tay, trước khi đọc adapter.
-- AXP-04 đã đạt phạm vi kiểm thử tài nguyên của lõi. AXP-19 đã đủ điều kiện rà soát vòng đời phiên. AXP-20 có bộ thử chung nhưng chờ nghiệm thu AXP-19. AXP-21 chờ AXP-20. AXP-01 đã đạt kiểm thử xác thực trên Linux x64, ARM64 và Windows x64. AXP-05 và AXP-06 còn các tiêu chí vòng đời CA và fuzz bên dưới.
+- AXP-04 đã đạt phạm vi kiểm thử tài nguyên của lõi. AXP-19 đã đạt kiểm thử vòng đời phiên. AXP-20 đang kiểm tra các điểm cắt bản tin. AXP-21 chờ AXP-20. AXP-01 đã đạt kiểm thử xác thực trên Linux x64, ARM64 và Windows x64. AXP-05 và AXP-06 còn các tiêu chí vòng đời CA và fuzz bên dưới.
 
 ## Thứ tự triển khai đề xuất
 
-1. Rà soát và nghiệm thu lần lượt AXP-19, AXP-20 và AXP-21.
+1. Rà soát và nghiệm thu AXP-20 và AXP-21.
 2. Xác minh vòng đời chứng chỉ, khôi phục mạng và tách quyền trước khi thử tải dài hạn.
 3. Đo trên nhiều máy, đánh giá độc lập và áp dụng điều kiện phát hành.
 
@@ -81,7 +81,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - AXP-21 · 22/12/2026 · AXP Lab 0.21.0, Core 0.6.1. [DuplexIo](src/transport.rs) tách đọc, ghi và đóng phiên khỏi vòng xử lý gói Linux và Windows. [Session](src/transport_tcp.rs) giữ socket và trạng thái TLS. AXP Core chọn bộ giải mã 0.2–0.5, vẫn không có phụ thuộc TCP/TLS ngoài thư viện chuẩn. Windows x64 chạy `cargo test --offline --locked --workspace` đạt 142 ca, 5 ca bỏ qua theo cấu hình. Kiểm tra chéo Linux musl đã biên dịch. [CI tương thích](.github/tunnel-compat.sh) ghép axp-tun hiện tại với năm commit lịch sử trên Linux x64, kiểm tra ALPN và ping ở hai vai trò. Chỉ 0.5 mang IPv6. [Windows](.github/windows-compat.py) ghép hai vai trò cho pipe 0.1 (00af004bf8) và Wintun 0.5 (81d3f18e2a). Đối chiếu từng byte cho pipe và độ tăng bộ đếm nhận IPv4/IPv6 trên hai adapter cho Wintun. Các bản Windows lịch sử này không có 0.2–0.4. Các bài thử chạy trên một runner, không đo hiệu năng Internet.
 
 - [x] **AXP-18 · Hợp đồng truyền tải** — Phân biệt luồng byte có thứ tự và datagram giữ ranh giới bản tin. Mỗi mô-đun khai báo giới hạn kích thước, đặc tính giao nhận và khả năng hỗ trợ nhiều luồng. Từ chối cấu hình không đáp ứng yêu cầu trước khi tạo giao diện mạng. Phụ thuộc AXP-03.
-- [ ] **AXP-19 · Vòng đời và lỗi kết nối** — Quy định hành vi khi mở, xác thực, đọc ghi từng phần, hủy và đóng. Phân biệt hết thời gian, đầu kia đóng, lỗi xác thực và lỗi giao thức. Kiểm thử đóng hai lần, hủy khi hàng đợi đầy và lỗi giữa bản tin. Phụ thuộc AXP-04, AXP-18.
+- [x] **AXP-19 · Vòng đời và lỗi kết nối** — Quy định hành vi khi mở, xác thực, đọc ghi từng phần, hủy và đóng. Phân biệt hết thời gian, đầu kia đóng, lỗi xác thực và lỗi giao thức. Kiểm thử đóng hai lần, hủy khi hàng đợi đầy và lỗi giữa bản tin. Phụ thuộc AXP-04, AXP-18.
+  - 23/12/2026 · AXP Lab 0.21.0, Core 0.6.1. [CI 10d45c9](https://github.com/creyt2012/AXP/actions/runs/51274560068) đạt 12/12 trên Linux x64, ARM64 và Windows x64. Trên Windows, `cargo test --offline --locked --workspace` đạt 151 ca, bỏ qua 6 theo cấu hình. Phân biệt lỗi xác thực TLS/QUIC, timeout, hủy cục bộ, reset, lỗi giao thức và đóng chủ động. Kiểm tra đóng lặp, đóng đồng thời, ngắt giữa gói, hủy khi đầy hàng đợi và không đổi máy chủ sau khi bị thu hồi. Phạm vi AXP-22 vẫn gồm thống kê và thời hạn dừng có kiểm soát.
 - [ ] **AXP-20 · Bộ kiểm thử chung cho transport** — Dùng mô-đun trong bộ nhớ để tái hiện đọc ngắn, ghi ngắn, chặn tạm thời và đóng bất ngờ. Mỗi transport phải chạy cùng bộ kiểm thử theo khả năng đã khai báo. Ca không áp dụng phải ghi rõ lý do. Phụ thuộc AXP-19.
 - [ ] **AXP-21 · Tách TCP/TLS hiện tại thành mô-đun tham chiếu** — Giữ tương thích cấu hình, xác thực hai chiều và bản tin 0.1–0.3. Đối chiếu kết quả với bản cũ ở cả hai vai trò. Không thêm phụ thuộc TCP hay TLS vào `axp-core`. Phụ thuộc AXP-01, AXP-02, AXP-20.
 
