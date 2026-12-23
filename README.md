@@ -2,7 +2,7 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.21.0](https://github.com/creyt2012/AXP/tree/v0.21.0) · Rust 2024 · Windows x64 · Linux x64 and ARM64**
+**[AXP Lab v0.21.0](https://github.com/asterxlab/AXP/tree/v0.21.0) · Rust 2024 · Windows x64 · Linux x64 and ARM64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
@@ -25,7 +25,7 @@ On Windows use `axp.exe`. The tunnel command requires Linux. Use `axp --version`
 
 ## Prebuilt packages
 
-Download the archive for your machine and `SHA256SUMS` from [GitHub Releases](https://github.com/creyt2012/AXP/releases). These are experimental builds.
+Download the archive for your machine and `SHA256SUMS` from [GitHub Releases](https://github.com/asterxlab/AXP/releases). These are experimental builds.
 
 | Platform | Archive suffix |
 | --- | --- |
@@ -44,7 +44,7 @@ For maintainers, wait for the Compatibility workflow on main to succeed. Push a 
 Use a current stable Rust toolchain with Cargo, a native C compiler and a linker. Run these commands from a terminal with Git installed.
 
 ```sh
-git clone https://github.com/creyt2012/AXP.git
+git clone https://github.com/asterxlab/AXP.git
 cd AXP
 cargo test --workspace --locked
 cargo run --locked --release --bin axp-lab -- check
@@ -354,7 +354,7 @@ AXP/0.2 has no error frame. Discard an endpoint after a failed exchange. In Rust
 
 ### Compatibility checks
 
-[![Compatibility](https://github.com/creyt2012/AXP/actions/workflows/compatibility.yml/badge.svg?branch=main)](https://github.com/creyt2012/AXP/actions/workflows/compatibility.yml)
+[![Compatibility](https://github.com/asterxlab/AXP/actions/workflows/compatibility.yml/badge.svg?branch=main)](https://github.com/asterxlab/AXP/actions/workflows/compatibility.yml)
 
 The [workflow](.github/workflows/compatibility.yml) runs on pushes to `main` and on manual dispatch. The table shows configured coverage. Open the badge for actual results by commit.
 
