@@ -32,6 +32,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
     {
         let mut access = peer.access.lock().unwrap();
         if access.revoked || access.quic.is_some() {
+            eprintln!("AXP QUIC peer unavailable");
             conn.close(2u32.into(), b"peer unavailable");
             return Err("peer revoked or already connected".into());
         }

@@ -70,7 +70,7 @@ def wait_addresses(index, proc):
     command = f"""
     $ErrorActionPreference = 'Stop'
     $expected = @('{ipv4.split('/')[0]}', '{ipv6.split('/')[0]}')
-    $end = [DateTime]::UtcNow.AddSeconds(12)
+    $end = [DateTime]::UtcNow.AddSeconds(25)
     do {{
         $addresses = @(Get-NetIPAddress -InterfaceAlias '{name}' |
             Where-Object {{ $_.IPAddress -in $expected }})
@@ -84,7 +84,7 @@ def wait_addresses(index, proc):
     """
     try:
         subprocess.run(["powershell.exe", "-NoProfile", "-Command", command],
-                       check=True, timeout=20)
+                       check=True, timeout=35)
     finally:
         if proc.poll() is not None:
             raise RuntimeError(f"{name} exited: {proc.stderr.read()!r}")

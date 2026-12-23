@@ -141,7 +141,7 @@ quic_admin revoke 10.99.3.1
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 test "$(quic_admin list | grep -c ' online ')" = 2
 if ip netns exec "${spaces[3]}" timeout 5 "$bin/axp-tun" quic-client "$work/client1" 10.97.0.1:9381 axp0; then exit 1; fi
-grep 'peer revoked or already connected' "$work/quic.log"
+grep -Fx 'AXP QUIC peer unavailable' "$work/quic.log"
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
 ip -n "${spaces[1]}" -6 addr add fd99:2::1/128 dev lo nodad
 if ip netns exec "${spaces[1]}" ping -6 -I fd99:2::1 -c 1 -W 1 fd99:1::2; then exit 1; fi
