@@ -44,7 +44,7 @@ for transport in tcp quic; do
     echo "SAMPLE $role $transport rss_kib=$rss threads=$threads fds=$fds"
     wait "$probe"
     cat /ping-$transport
-    grep -q '64 packets transmitted, 64 received,' /ping-$transport
+    grep -Eq '^64 packets transmitted, 64 (packets )?received, 0% packet loss' /ping-$transport
     echo "PASS $role $transport"
 done
 # Keep both tunnels up until the host has checked both directions.
