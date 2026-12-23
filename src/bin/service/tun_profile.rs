@@ -138,9 +138,8 @@ fn resolver_requires_a_host_in_the_most_specific_route() {
     let subnet = network("192.0.2.0/24").unwrap();
     let host = network("192.0.2.255/32").unwrap();
     let local = u32::from(Ipv4Addr::new(192, 0, 2, 1));
-    let allowed = |address: &str, routes: &[_]| {
-        resolver_destination(address.parse().unwrap(), local, routes)
-    };
+    let allowed =
+        |address: &str, routes: &[_]| resolver_destination(address.parse().unwrap(), local, routes);
     assert!(allowed("192.0.2.53", &[subnet]));
     assert!(!allowed("192.0.2.0", &[subnet]));
     assert!(!allowed("192.0.2.255", &[subnet]));
@@ -329,10 +328,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             if local & mask == peer & mask {
                 return Err("interface subnet overlaps server address".into());
             }
-            if networks
-                .iter()
-                .any(|&(base, mask)| peer & mask == base)
-            {
+            if networks.iter().any(|&(base, mask)| peer & mask == base) {
                 return Err("misaligned route or route covers server address".into());
             }
             Ok(())

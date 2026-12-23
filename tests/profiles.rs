@@ -137,13 +137,14 @@ fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
     fs::copy(server.join("server.cert"), identity.join("server.cert")).unwrap();
 
     let profile = dir.join("managed.cfg");
-    let check = |subnet: &str| {
+    let check = |subnet: &str, extra: &str| {
         let mut text = format!(
             "identity=client\ninterface=axp-test\nserver=192.0.2.10:9380\naddress={subnet}\n"
         );
         if cfg!(target_os = "linux") {
             text.push_str("routes=198.51.100.0/24\n");
         }
+        text.push_str(extra);
         fs::write(&profile, text).unwrap();
         Command::new(env!("CARGO_BIN_EXE_axp"))
             .arg("check-profile")
@@ -151,8 +152,22 @@ fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
             .output()
             .unwrap()
     };
-    let valid = check("10.0.0.1/30");
-    let overlap = check("192.0.2.11/24");
+    let valid = check("10.0.0.1/30", "");
+    let overlap = check("192.0.2.11/24", "");
+    #[cfg(target_os = "linux")]
+    {
+        let check_dns = |address| {
+            check(
+                "10.0.0.1/30",
+                &format!("kill_switch=on\nguard_dns=on\ndns={address}\n"),
+            )
+        };
+        let dns = check_dns("198.51.100.53");
+        assert!(dns.status.success(), "{dns:?}");
+        let broadcast = check_dns("198.51.100.255");
+        assert!(!broadcast.status.success(), "{broadcast:?}");
+        assert!(String::from_utf8_lossy(&broadcast.stderr).contains("unicast address"));
+    }
     fs::remove_dir_all(dir).unwrap();
 
     assert!(valid.status.success(), "{valid:?}");
