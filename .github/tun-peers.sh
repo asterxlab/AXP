@@ -372,8 +372,18 @@ fetch 2 32k &
 download=$!
 for i in {1..100}; do [[ -s "$work/body2" ]] && break; sleep .05; done
 test -s "$work/body2"
-admin allow 10.99.1.1 10.99.1.2/32
-admin list | grep '10.99.1.1 enrolled1 online destinations=10.99.1.2/32'
+# Submit independent updates together and require both to survive.
+admin allow 10.99.1.1 10.99.1.2/32 >"$work/allow-first.log" &
+allow_first=$!
+admin allow 10.99.2.1 10.99.2.2/32,192.168.72.1/32 >"$work/allow-second.log" &
+allow_second=$!
+wait "$allow_first"
+wait "$allow_second"
+admin list >"$work/after-concurrent-allow"
+grep '10.99.1.1 enrolled1 online destinations=10.99.1.2/32' "$work/after-concurrent-allow"
+grep '10.99.2.1 .*online destinations=10.99.2.2/32,192.168.72.1/32' "$work/after-concurrent-allow"
+grep -F '10.99.2.2/32,192.168.72.1/32' "$work/peers"
+ip netns exec "${spaces[2]}" ping -c 1 -W 2 192.168.72.1
 if ip netns exec "${spaces[1]}" ping -c 1 -W 1 192.168.71.1; then exit 1; fi
 ping_peer 1
 wait "$download"
