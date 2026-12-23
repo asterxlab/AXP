@@ -66,17 +66,28 @@ cp "$work/server/server.cert" "$work/client/"
             --bounding-set=-all --no-new-privs "$@"
     }
     snapshot() {
-        ip -n "$client" -o addr show
-        ip -n "$client" -4 route show table all
+        ip -n "$client" -4 -o addr show | sort
+        ip -n "$client" -4 route show table all | sort
     }
     before=$(snapshot)
-    if (unprivileged "$client" 60001 "$sandbox/axp" tun setup denied0 10.95.0.1/30); then exit 1; fi
-    if ip -n "$client" link show denied0 2>/dev/null; then exit 1; fi
-    [[ $(snapshot) == "$before" ]]
+    if (unprivileged "$client" 60001 "$sandbox/axp" tun setup denied0 10.95.0.1/30); then
+        echo "Unprivileged TUN setup unexpectedly succeeded" >&2
+        exit 1
+    fi
+    if ip -n "$client" link show denied0 2>/dev/null; then
+        echo "Denied setup left a TUN behind" >&2
+        exit 1
+    fi
+    after=$(snapshot)
+    if [[ $after != "$before" ]]; then
+        diff -u <(echo "$before") <(echo "$after") >&2 || true
+        exit 1
+    fi
+    echo "Denied TUN setup preserved the IPv4 configuration"
     unprivileged "$server" 60002 "$sandbox/axp-tun" server "$sandbox/server" 10.93.0.2:9392 worker0 >"$sandbox/server.log" 2>&1 &
     workers+=("$!")
     for i in {1..100}; do grep -q '^READY' "$sandbox/server.log" && break; sleep .05; done
-    grep '^READY' "$sandbox/server.log"
+    grep '^READY' "$sandbox/server.log" || { cat "$sandbox/server.log" >&2; exit 1; }
     unprivileged "$client" 60001 "$sandbox/axp-tun" client "$sandbox/client" 10.93.0.2:9392 worker0 >"$sandbox/client.log" 2>&1 &
     workers+=("$!")
     ip netns exec "$client" ping -c 1 -w 6 10.96.0.2
