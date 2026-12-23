@@ -152,6 +152,16 @@ pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
     crate::transport::classify(error).retryable()
 }
 
+fn interruption_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
+    use crate::transport::Failure;
+    match crate::transport::classify(error) {
+        Failure::Timeout => "timeout",
+        Failure::PeerClosed => "peer_closed",
+        Failure::Network => "network",
+        _ => "transport",
+    }
+}
+
 pub fn next_delay(current: u32) -> u32 {
     current.saturating_mul(2).min(30_000)
 }
@@ -305,9 +315,10 @@ pub fn run_selected<T>(
                     history[index].failures
                 );
             }
+            let label = interruption_label(error.as_ref());
             if position + 1 < targets.len() {
                 eprintln!(
-                    "AXP transport interrupted: {error}. Trying server {} of {}",
+                    "AXP transport interrupted: {label}. Trying server {} of {}",
                     order[position + 1] + 1,
                     targets.len()
                 );
@@ -316,7 +327,7 @@ pub fn run_selected<T>(
             if !reconnect {
                 return Err(error);
             }
-            eprintln!("AXP transport interrupted: {error}. Reconnecting in {delay} ms");
+            eprintln!("AXP transport interrupted: {label}. Reconnecting in {delay} ms");
             let until = Instant::now() + Duration::from_millis(delay.into());
             while Instant::now() < until {
                 if stop()? {
@@ -333,6 +344,19 @@ pub fn run_selected<T>(
 mod tests {
     use super::*;
     use std::io;
+    #[test]
+    fn retry_diagnostics_use_only_fixed_failure_labels() {
+        for (kind, label) in [
+            (io::ErrorKind::TimedOut, "timeout"),
+            (io::ErrorKind::ConnectionReset, "peer_closed"),
+            (io::ErrorKind::ConnectionRefused, "network"),
+        ] {
+            let error = io::Error::new(kind, "synthetic-device.example:7443");
+            assert!(transient(&error));
+            assert_eq!(interruption_label(&error), label);
+        }
+    }
+
     #[test]
     fn rtt_variation_uses_adjacent_samples_and_actual_elapsed_time() {
         let path = PathRtt::default();
