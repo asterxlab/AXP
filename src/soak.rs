@@ -149,6 +149,8 @@ pub fn run(args: &[String]) -> Result<()> {
             return Err(error.into());
         }
         if let Some(m) = monitor.as_mut() {
+            #[cfg(target_os = "linux")]
+            thread::sleep(INTERVAL);
             m.record(
                 report.completed,
                 report.failed,

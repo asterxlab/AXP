@@ -4,9 +4,10 @@ use std::{fs, process::Command};
 #[cfg(any(windows, target_os = "linux"))]
 fn resource_csv_tracks_completed_work_and_preserves_existing_files() {
     let path = std::env::temp_dir().join(format!("axp-resources-{}.csv", std::process::id()));
+    let seconds = if cfg!(target_os = "linux") { "7" } else { "2" };
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_axp-lab"))
-            .args(["soak", "2", "2", "--csv"])
+            .args(["soak", seconds, "2", "--csv"])
             .arg(&path)
             .output()
             .unwrap()
@@ -42,4 +43,14 @@ fn resource_csv_tracks_completed_work_and_preserves_existing_files() {
     let out = String::from_utf8(result.stdout).unwrap();
     assert!(out.contains(&format!("completed={completed} failed=0")));
     assert!(out.contains("RESOURCES peak_cpu_pct="));
+    #[cfg(target_os = "linux")]
+    for phase in ["baseline", "warm", "idle"] {
+        assert!(
+            out.lines().any(|line| {
+                line.starts_with(&format!("SOAK_CHECKPOINT phase={phase} "))
+                    && line.contains(" fds=")
+            }),
+            "{out}"
+        );
+    }
 }

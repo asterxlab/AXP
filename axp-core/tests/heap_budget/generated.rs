@@ -33,6 +33,23 @@ impl Samples {
     }
 }
 
+fn check_round_trip(seed: u64, index: usize, version: u8, wire: &[u8], chunk: usize) {
+    let observe = |candidate: &[u8]| {
+        let (result, heap) = measured(|| check_data(version, candidate, chunk));
+        (result.map_err(|error| error.kind()), heap)
+    };
+    let (result, heap) = observe(wire);
+    if result != Ok(true) || heap != 0 {
+        let reduced = shortest_prefix(wire, |candidate| {
+            let (outcome, bytes) = observe(candidate);
+            outcome == result && (bytes > 0) == (heap > 0)
+        });
+        panic!(
+            "seed={seed} index={index} version={version} chunk={chunk} heap={heap} result={result:?} prefix={reduced:02x?}"
+        );
+    }
+}
+
 #[test]
 fn generated_ipv4_round_trips() {
     let initial = seed();
@@ -69,18 +86,7 @@ fn generated_ipv4_round_trips() {
             "seed={initial} index={index}"
         );
         for version in 1..=3 {
-            let (result, heap) = measured(|| check_data(version, wire, chunk));
-            if !matches!(result, Ok(true)) || heap != 0 {
-                let reduced = shortest_prefix(wire, |candidate| {
-                    let (outcome, bytes) = measured(|| check_data(version, candidate, chunk));
-                    let classify = |r: std::io::Result<bool>| r.map_err(|e| e.kind());
-                    classify(outcome) == result.as_ref().copied().map_err(|e| e.kind())
-                        && (bytes > 0) == (heap > 0)
-                });
-                panic!(
-                    "seed={initial} index={index} version={version} chunk={chunk} heap={heap} result={result:?} prefix={reduced:02x?}"
-                );
-            }
+            check_round_trip(initial, index, version, wire, chunk);
             check_rejection(version, &wire[..cut], chunk, ErrorKind::UnexpectedEof);
         }
     }
@@ -112,11 +118,7 @@ fn generated_ipv6_round_trips_and_length_mutations() {
             wire,
             "seed={initial} index={index}"
         );
-        let (result, heap) = measured(|| check_data(5, wire, chunk));
-        assert!(
-            matches!(result, Ok(true)) && heap == 0,
-            "seed={initial} index={index} chunk={chunk} heap={heap} result={result:?} wire={wire:02x?}"
-        );
+        check_round_trip(initial, index, 5, wire, chunk);
         check_rejection(4, wire, chunk, ErrorKind::InvalidData);
         check_rejection(5, &wire[..cut], chunk, ErrorKind::UnexpectedEof);
 

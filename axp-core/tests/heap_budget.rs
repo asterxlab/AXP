@@ -113,15 +113,23 @@ fn check_data(version: u8, wire: &[u8], chunk: usize) -> io::Result<bool> {
     Ok(input.bytes.is_empty() && packet.is_some_and(|p| p.bytes() == &wire[2..]))
 }
 
-// Reduce allocation regressions only. Keep the original IPv4 header and
-// payload prefix, updating both length fields for each shorter candidate.
+// Keep the complete IP header and payload prefix, repairing both lengths.
+// IPv4 counts the whole packet. IPv6 excludes its 40-byte base header.
 fn shortest_prefix(wire: &[u8], mut reproduces: impl FnMut(&[u8]) -> bool) -> Vec<u8> {
     let mut candidate = wire.to_vec();
-    let header_end = 2 + usize::from(wire[2] & 15) * 4;
+    let header_end = match wire[2] >> 4 {
+        4 => 2 + usize::from(wire[2] & 15) * 4,
+        6 => 2 + 40,
+        _ => panic!("expected an IPv4 or IPv6 fixture"),
+    };
     for end in header_end..wire.len() {
         let len = ((end - 2) as u16).to_be_bytes();
         candidate[..2].copy_from_slice(&len);
-        candidate[4..6].copy_from_slice(&len);
+        if wire[2] >> 4 == 6 {
+            candidate[6..8].copy_from_slice(&((end - header_end) as u16).to_be_bytes());
+        } else {
+            candidate[4..6].copy_from_slice(&len);
+        }
         if reproduces(&candidate[..end]) {
             candidate.truncate(end);
             return candidate;
@@ -141,6 +149,22 @@ fn reduction_preserves_valid_lengths_and_finds_first_non_monotonic_match() {
         matches!(candidate.len(), 25 | 40 | 52)
     });
     assert_eq!(small.len(), 25);
+    assert_eq!(shortest_prefix(&wire, |_| false), wire);
+}
+
+#[test]
+fn reduction_keeps_ipv6_flow_label_and_recomputes_payload_length() {
+    let mut wire = [0x55; 320];
+    wire[..8].copy_from_slice(&[1, 62, 0x6f, 0x12, 0x34, 0x56, 1, 22]);
+    let small = shortest_prefix(&wire, |candidate| {
+        assert!(check_data(5, candidate, 1).unwrap());
+        assert_eq!(&candidate[2..6], &wire[2..6]);
+        assert_eq!(&candidate[8..], &wire[8..candidate.len()]);
+        matches!(candidate.len(), 299 | 315)
+    });
+    assert_eq!(small.len(), 299);
+    assert_eq!(&small[6..8], &[1, 1]);
+    assert_eq!(shortest_prefix(&wire, |_| true).len(), 42);
     assert_eq!(shortest_prefix(&wire, |_| false), wire);
 }
 

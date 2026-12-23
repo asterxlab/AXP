@@ -1,5 +1,6 @@
 """Pack only the native Lab binaries and exercise a clean extraction."""
 
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -24,6 +25,20 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def linux_archive(stage, archive):
+    def normalize(info):
+        executable = info.isdir() or Path(info.name).name in (*NAMES, "check-linux.sh")
+        info.mode = 0o755 if executable else 0o644
+        info.uid = info.gid = info.mtime = 0
+        info.uname = info.gname = ""
+        return info
+
+    with archive.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+                bundle.add(stage, arcname=stage.name, filter=normalize)
+
+
 def verify_version(binary, target):
     actual = subprocess.check_output([binary, "--version"], text=True).strip()
     if actual != f"axp-lab {VERSION} {target}":
@@ -37,9 +52,10 @@ def package():
     if target not in {"windows-x86_64", "linux-x86_64", "linux-aarch64"}:
         raise ValueError(f"Unsupported release target: {target}")
     label = f"axp-lab-{VERSION}-{target}"
-    source = ROOT / "target/release"
+    build = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    source = build / "release"
     verify_version(source / NAMES[0], target)
-    output = ROOT / "target/packages"
+    output = build / "packages"
     output.mkdir(exist_ok=True)
     archive = output / (label + (".zip" if WINDOWS else ".tar.gz"))
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -61,8 +77,7 @@ def package():
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(unpacked)
         else:
-            with tarfile.open(archive, "w:gz") as bundle:
-                bundle.add(stage, arcname=label)
+            linux_archive(stage, archive)
             with tarfile.open(archive) as bundle:
                 bundle.extractall(unpacked, filter="data")
         extracted = unpacked / label

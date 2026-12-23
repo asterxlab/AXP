@@ -27,6 +27,46 @@ struct Sample {
     threads: u64,
 }
 
+#[cfg(any(test, target_os = "linux"))]
+struct IdleBudget {
+    threads: u64,
+    fds: usize,
+    warm_rss: Option<u64>,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl IdleBudget {
+    fn check(&self, idle: &Sample, fds: usize) -> io::Result<()> {
+        if fds > self.fds {
+            return Err(io::Error::other(
+                "soak retained file descriptors after idle",
+            ));
+        }
+        if idle.threads > self.threads {
+            return Err(io::Error::other("soak retained threads after idle"));
+        }
+        if let Some(warm) = self.warm_rss
+            && idle.rss.saturating_sub(warm) > 8192
+        {
+            return Err(io::Error::other("idle RSS exceeds warm RSS by over 8 MiB"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn checkpoint(phase: &str, sample: &Sample) -> io::Result<usize> {
+    let count = std::fs::read_dir("/proc/self/fd")?
+        .try_fold(0usize, |count, entry| entry.map(|_| count + 1))?;
+    // Exclude the descriptor opened by read_dir itself.
+    let fds = count.saturating_sub(1);
+    println!(
+        "SOAK_CHECKPOINT phase={phase} rss_kib={} threads={} fds={fds}",
+        sample.rss, sample.threads
+    );
+    Ok(fds)
+}
+
 #[derive(Default)]
 struct Growth {
     start: u64,
@@ -47,6 +87,8 @@ impl Growth {
 }
 
 pub(crate) struct Monitor {
+    #[cfg(target_os = "linux")]
+    budget: IdleBudget,
     file: File,
     started: Instant,
     previous_at: Instant,
@@ -68,6 +110,12 @@ impl Monitor {
         )?;
         writeln!(file, "0,,{},{},0,0,0,0,0", previous.rss, previous.threads)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            budget: IdleBudget {
+                threads: previous.threads,
+                fds: checkpoint("baseline", &previous)?,
+                warm_rss: None,
+            },
             file,
             started,
             previous_at: started,
@@ -118,12 +166,20 @@ impl Monitor {
         )?;
         self.previous = current;
         self.previous_at = now;
+        #[cfg(target_os = "linux")]
+        if !final_row && self.budget.warm_rss.is_none() && (now - self.started).as_secs() >= 5 {
+            checkpoint("warm", &self.previous)?;
+            self.budget.warm_rss = Some(self.previous.rss);
+        }
         if final_row {
             self.file.flush()?;
             println!(
                 "RESOURCES peak_cpu_pct={:.2} peak_rss_kib={} peak_threads={} growth_warning={}",
                 self.peak_cpu, self.peak_rss, self.peak_threads, self.warned
             );
+            #[cfg(target_os = "linux")]
+            self.budget
+                .check(&self.previous, checkpoint("idle", &self.previous)?)?;
         }
         Ok(())
     }
@@ -131,6 +187,29 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_budget_checks_each_resource_independently() {
+        let mut budget = IdleBudget {
+            threads: 1,
+            fds: 4,
+            warm_rss: Some(4096),
+        };
+        let mut idle = Sample {
+            cpu: Duration::ZERO,
+            rss: 4096 + 8192,
+            threads: 1,
+        };
+        assert!(budget.check(&idle, 4).is_ok());
+        assert!(budget.check(&idle, 5).is_err());
+        idle.threads = 2;
+        assert!(budget.check(&idle, 4).is_err());
+        idle.threads = 1;
+        idle.rss += 1;
+        assert!(budget.check(&idle, 4).is_err());
+        budget.warm_rss = None;
+        assert!(budget.check(&idle, 4).is_ok());
+    }
+
     #[test]
     fn requires_sustained_growth() {
         let mut g = Growth::default();

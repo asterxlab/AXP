@@ -36,6 +36,58 @@ if ip -n "$client" link show invalid0; then exit 1; fi
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
+# The supervisor owns network setup. The TCP workers only own their TUN and keys.
+(
+    sandbox=$(mktemp -d)
+    workers=()
+    stop_workers() {
+        for pid in "${workers[@]}"; do kill "$pid" 2>/dev/null || true; done
+        wait || true
+        rm -f "$sandbox"/{client,server}/* "$sandbox"/{axp,axp-tun,client.log,server.log}
+        rmdir "$sandbox"/{client,server} "$sandbox" 2>/dev/null || true
+    }
+    trap stop_workers EXIT
+    install -m 755 "$bin/axp" "$bin/axp-tun" "$sandbox/"
+    chmod 711 "$sandbox"
+    for side in client server; do
+        if [[ $side == client ]]; then ns=$client; id=60001; host=1
+        else ns=$server; id=60002; host=2; fi
+        install -d -m 700 "$sandbox/$side"
+        install -m 600 "$work/$side/"* "$sandbox/$side/"
+        chown "$id:$id" "$sandbox/$side/"* "$sandbox/$side"
+        ip netns exec "$ns" ip tuntap add dev worker0 mode tun user "$id"
+        ip -n "$ns" addr add "10.96.0.$host/30" dev worker0
+        ip -n "$ns" link set worker0 mtu 1400 up
+    done
+    unprivileged() {
+        local ns=$1 user=$2
+        shift 2
+        exec ip netns exec "$ns" setpriv --reuid="$user" --regid="$user" --clear-groups \
+            --bounding-set=-all --no-new-privs "$@"
+    }
+    snapshot() {
+        ip -n "$client" -o addr show
+        ip -n "$client" -4 route show table all
+    }
+    before=$(snapshot)
+    if (unprivileged "$client" 60001 "$sandbox/axp" tun setup denied0 10.95.0.1/30); then exit 1; fi
+    if ip -n "$client" link show denied0 2>/dev/null; then exit 1; fi
+    [[ $(snapshot) == "$before" ]]
+    unprivileged "$server" 60002 "$sandbox/axp-tun" server "$sandbox/server" 10.93.0.2:9392 worker0 >"$sandbox/server.log" 2>&1 &
+    workers+=("$!")
+    for i in {1..100}; do grep -q '^READY' "$sandbox/server.log" && break; sleep .05; done
+    grep '^READY' "$sandbox/server.log"
+    unprivileged "$client" 60001 "$sandbox/axp-tun" client "$sandbox/client" 10.93.0.2:9392 worker0 >"$sandbox/client.log" 2>&1 &
+    workers+=("$!")
+    ip netns exec "$client" ping -c 1 -w 6 10.96.0.2
+    ip netns exec "$server" ping -c 2 -w 6 10.96.0.1
+    for pid in "${workers[@]}"; do
+        grep -Eq '^Uid:[[:space:]]+6000[12][[:space:]]' "/proc/$pid/status"
+        grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$pid/status"
+        grep -Eq '^NoNewPrivs:[[:space:]]+1$' "/proc/$pid/status"
+    done
+)
+for ns in "$client" "$server"; do ip netns exec "$ns" ip tuntap del dev worker0 mode tun; done
 export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
 # Exercise kernel TUN write failures with the underlay still reachable.
 # An 8-byte UDP marker produces exactly one 36-byte IPv4 packet.
