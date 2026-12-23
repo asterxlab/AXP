@@ -26,12 +26,6 @@ ip -n "$client" addr add 10.93.0.1/30 dev underlay
 ip -n "$server" addr add 10.93.0.2/30 dev other
 ip -n "$client" link set underlay up
 ip -n "$server" link set other up
-ip netns exec "$client" "$bin/axp" tun setup axp0 10.94.0.1/30
-ip netns exec "$server" "$bin/axp" tun setup axp0 10.94.0.2/30
-# Repeating setup must preserve the existing interface and its address.
-if ip netns exec "$client" "$bin/axp" tun setup axp0 10.95.0.1/30; then exit 1; fi
-if ip netns exec "$client" "$bin/axp" tun setup invalid0 10.94.0.1/33; then exit 1; fi
-if ip -n "$client" link show invalid0; then exit 1; fi
 "$bin/axp-client" init-peer "$work/client"
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
@@ -69,6 +63,12 @@ cp "$work/server/server.cert" "$work/client/"
         ip -n "$client" -4 -o addr show | sort
         ip -n "$client" -4 route show table all | sort
     }
+    # Persistent TUNs acquire linkdown asynchronously until a worker attaches.
+    for i in {1..100}; do
+        ip -n "$client" -4 route show dev worker0 | grep -q linkdown && break
+        sleep .05
+    done
+    ip -n "$client" -4 route show dev worker0 | grep linkdown
     before=$(snapshot)
     if (unprivileged "$client" 60001 "$sandbox/axp" tun setup denied0 10.95.0.1/30); then
         echo "Unprivileged TUN setup unexpectedly succeeded" >&2
@@ -99,6 +99,12 @@ cp "$work/server/server.cert" "$work/client/"
     done
 )
 for ns in "$client" "$server"; do ip netns exec "$ns" ip tuntap del dev worker0 mode tun; done
+ip netns exec "$client" "$bin/axp" tun setup axp0 10.94.0.1/30
+ip netns exec "$server" "$bin/axp" tun setup axp0 10.94.0.2/30
+# Repeating setup must preserve the existing interface and its address.
+if ip netns exec "$client" "$bin/axp" tun setup axp0 10.95.0.1/30; then exit 1; fi
+if ip netns exec "$client" "$bin/axp" tun setup invalid0 10.94.0.1/33; then exit 1; fi
+if ip -n "$client" link show invalid0; then exit 1; fi
 export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
 # Exercise kernel TUN write failures with the underlay still reachable.
 # An 8-byte UDP marker produces exactly one 36-byte IPv4 packet.
