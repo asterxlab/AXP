@@ -152,7 +152,8 @@ pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
     crate::transport::classify(error).retryable()
 }
 
-pub(crate) fn diagnostic_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
+/// A fixed failure category suitable for default session logs.
+pub fn diagnostic_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
     use crate::transport::Failure;
     match crate::transport::classify(error) {
         Failure::Timeout => "timeout",

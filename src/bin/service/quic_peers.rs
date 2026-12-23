@@ -151,7 +151,10 @@ pub(super) fn serve(
                         }
                     }
                     Some(result)=sessions.join_next()=>{
-                        if let Err(e)=result? {eprintln!("AXP QUIC peer session ended: {e}");}
+                        if let Err(e)=result? {
+                            let reason=axp_lab::failover::diagnostic_label(e.as_ref());
+                            eprintln!("AXP QUIC peer session ended: {reason}");
+                        }
                     }
                 }
             }
