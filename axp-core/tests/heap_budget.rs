@@ -99,6 +99,15 @@ fn check_data(version: u8, wire: &[u8], chunk: usize) -> io::Result<bool> {
             Frame::Data(p) => Some(p),
             _ => None,
         },
+        4 | 5 => {
+            let event = if version == 4 {
+                decoder.read_v4(&mut input)?
+            } else {
+                decoder.read_v5(&mut input)?
+            };
+            return Ok(input.bytes.is_empty()
+                && matches!(event, ip::session::Event::Traffic(Frame::Ipv6(p)) if p.bytes() == &wire[2..]));
+        }
         _ => unreachable!(),
     };
     Ok(input.bytes.is_empty() && packet.is_some_and(|p| p.bytes() == &wire[2..]))

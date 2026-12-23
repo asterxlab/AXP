@@ -2,7 +2,7 @@
 use super::{Reader, check_data, check_rejection, measured, shortest_prefix};
 use axp_core::ip::{
     self,
-    duplex::{Decoder, MAX_FRAME_LEN, encode_into},
+    duplex::{Decoder, MAX_FRAME_LEN, encode_into, encode_v6_into},
     heartbeat::{Control, Frame},
 };
 use std::io::ErrorKind;
@@ -83,6 +83,52 @@ fn generated_ipv4_round_trips() {
             }
             check_rejection(version, &wire[..cut], chunk, ErrorKind::UnexpectedEof);
         }
+    }
+}
+
+#[test]
+fn generated_ipv6_round_trips_and_length_mutations() {
+    let initial = seed();
+    eprintln!("AXP_TEST_SEED={initial} IPv6 cases={CASES}");
+    let mut source = Samples(initial);
+    let mut storage = [0; MAX_FRAME_LEN];
+    let mut encoded = [0; MAX_FRAME_LEN];
+    for index in 0..CASES {
+        // Cycle through every possible payload length, including zero and full MTU.
+        let payload = index % (ip::MTU - 40 + 1);
+        let size = 40 + payload;
+        let wire = &mut storage[..size + 2];
+        for part in wire.chunks_mut(8) {
+            part.copy_from_slice(&source.next().to_le_bytes()[..part.len()]);
+        }
+        wire[..2].copy_from_slice(&(size as u16).to_be_bytes());
+        wire[2] = 0x60 | (wire[2] & 15);
+        wire[6..8].copy_from_slice(&(payload as u16).to_be_bytes());
+        let chunk = 1 + source.below(wire.len());
+        let cut = source.below(wire.len());
+        let packet = ip::PacketV6::parse(&wire[2..]).unwrap();
+        assert_eq!(
+            encode_v6_into(packet, &mut encoded),
+            wire,
+            "seed={initial} index={index}"
+        );
+        let (result, heap) = measured(|| check_data(5, wire, chunk));
+        assert!(
+            matches!(result, Ok(true)) && heap == 0,
+            "seed={initial} index={index} chunk={chunk} heap={heap} result={result:?} wire={wire:02x?}"
+        );
+        check_rejection(4, wire, chunk, ErrorKind::InvalidData);
+        check_rejection(5, &wire[..cut], chunk, ErrorKind::UnexpectedEof);
+
+        // Change one bit of the inner payload length, leaving framing intact.
+        let bit = source.below(16);
+        wire[6 + bit / 8] ^= 1 << (bit % 8);
+        check_rejection(5, wire, chunk, ErrorKind::InvalidData);
+        wire[6 + bit / 8] ^= 1 << (bit % 8);
+
+        // A shorter outer length must fail even with the missing byte available.
+        wire[..2].copy_from_slice(&((size - 1) as u16).to_be_bytes());
+        check_rejection(5, wire, chunk, ErrorKind::InvalidData);
     }
 }
 

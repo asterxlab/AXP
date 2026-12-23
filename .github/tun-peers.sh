@@ -442,15 +442,51 @@ wait "$server_pid" || true
 "$bin/axp" pki init-ca "$work/ca"
 "$bin/axp" pki request server axp.test "$work/pki-server"
 "$bin/axp" pki sign "$work/ca" server axp.test "$work/pki-server/server.csr" "$work/pki-server/server.cert" 90
-for id in alice guest; do
+for id in alice bob guest; do
     "$bin/axp" pki request client "$id" "$work/$id"
     "$bin/axp" pki sign "$work/ca" client "$id" "$work/$id/client.csr" "$work/$id/client.cert" 90
     cp "$work/ca/ca.cert" "$work/$id/ca.cert"
 done
 ca_pin=$(sha256sum "$work/ca/ca.cert" | cut -d' ' -f1)
-echo "authority ca/ca.cert axp.test $ca_pin" >"$work/pki-peers"
-echo "10.99.1.1 pkitun alice/client.cert 10.99.1.2/30 10.99.1.2/32" >>"$work/pki-peers"
+# Prepare a second trust root and both leaves before publishing any changes.
+"$bin/axp" pki init-ca "$work/new-ca"
+"$bin/axp" pki request server axp.test "$work/pki-server/next"
+"$bin/axp" pki sign "$work/new-ca" server axp.test "$work/pki-server/next/server.csr" "$work/pki-server/next/server.cert" 90
+"$bin/axp" pki request client alice "$work/alice-next"
+"$bin/axp" pki sign "$work/new-ca" client alice "$work/alice-next/client.csr" "$work/alice-next/client.cert" 90
+cp "$work/new-ca/ca.cert" "$work/alice-next/"
+next_ca_pin=$(sha256sum "$work/new-ca/ca.cert" | cut -d' ' -f1)
+next_leaf_pin=$(sha256sum "$work/pki-server/next/server.cert" | cut -d' ' -f1)
+reload_pki() {
+    local offset
+    offset=$(wc -l <"$work/pki.log")
+    mv "$work/staged" "$work/pki-peers"
+    kill -HUP "$server_pid"
+    for i in {1..100}; do
+        if tail -n "+$((offset+1))" "$work/pki.log" | grep -F "$1"; then return; fi
+        sleep .05
+    done
+    echo "Missing PKI reload result: $1" >&2
+    return 1
+}
+expect_session_closed() {
+    for i in {1..100}; do
+        if ! kill -0 "$1" 2>/dev/null; then
+            wait "$1" || true
+            if ip -n "$2" link show "$3" >/dev/null 2>&1; then return 1; fi
+            return 0
+        fi
+        sleep .05
+    done
+    echo "Session on $3 survived revocation" >&2
+    return 1
+}
 for mode in serve-peers serve-peers-quic; do
+    cat >"$work/pki-peers" <<EOF
+authority ca/ca.cert axp.test $ca_pin
+10.99.1.1 pkitun alice/client.cert 10.99.1.2/30 10.99.1.2/32
+10.99.4.1 pkibob bob/client.cert 10.99.4.2/30 10.99.4.2/32
+EOF
     ip netns exec "$server" "$bin/axp" tun "$mode" "$work/pki-server" 10.97.0.1:9390 "$work/pki-peers" >"$work/pki.log" 2>&1 &
     server_pid=$!
     pids+=("$server_pid")
@@ -469,18 +505,69 @@ EOF
     if [[ "$mode" == serve-peers ]]; then
         echo required_delivery=ordered >>"$work/pki-profile"
         sed 's/identity=alice/identity=guest/' "$work/pki-profile" >"$work/guest-profile"
-        if timeout 8 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/guest-profile"; then exit 1; fi
+        if timeout 8 ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/guest-profile" >"$work/guest.log" 2>&1; then exit 1; fi
         grep 'unregistered peer certificate' "$work/pki.log"
     else
         echo transport=quic >>"$work/pki-profile"
     fi
-    ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/pki-profile" &
+    ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/pki-profile" >"$work/alice.log" 2>&1 &
     enrolled=$!
     pids+=("$enrolled")
     for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
     ping_peer 1
-    ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/pki-profile"
+    sed -e 's/identity=alice/identity=bob/' -e 's/interface=axp0/interface=bob0/' \
+        -e 's/10[.]99[.]1[.]/10.99.4./g' "$work/pki-profile" >"$work/bob-profile"
+    ip netns exec "${spaces[2]}" "$bin/axp" connect "$work/bob-profile" >"$work/bob.log" 2>&1 &
+    bob=$!
+    pids+=("$bob")
+    for i in {1..100}; do ip -n "${spaces[2]}" route show | grep -q '10.99.4.2 dev bob0' && break; sleep .05; done
+    ip netns exec "${spaces[2]}" ping -c 1 -w 3 10.99.4.2
+
+    # A rejected generation must not partially revoke Bob.
+    head -n 2 "$work/pki-peers" | sed "s/$ca_pin/$next_ca_pin/" >"$work/staged"
+    reload_pki 'reload rejected: CA SHA-256 mismatch'
+    ip netns exec "${spaces[2]}" ping -c 1 -w 3 10.99.4.2
+    ip netns exec "${spaces[1]}" ping -c 1 -w 3 10.99.1.2
+    head -n 2 "$work/pki-peers" >"$work/staged"
+    reload_pki 'reloaded 1 peers'
+    expect_session_closed "$bob" "${spaces[2]}" bob0
+    kill -0 "$enrolled"
+    ip netns exec "${spaces[1]}" ping -c 1 -w 3 10.99.1.2
+
+    # Replace the authority and both leaves in the same live generation.
+    cat >"$work/staged" <<EOF
+authority new-ca/ca.cert axp.test $next_ca_pin
+server-identity next axp.test $next_leaf_pin
+10.99.1.1 pkitun alice-next/client.cert 10.99.1.2/30 10.99.1.2/32
+EOF
+    reload_pki 'reloaded 1 peers'
+    expect_session_closed "$enrolled" "${spaces[1]}" axp0
+    sed 's/identity=alice/identity=alice-next/' "$work/pki-profile" >"$work/next-profile"
+    ip netns exec "${spaces[1]}" "$bin/axp" connect "$work/next-profile" >"$work/next.log" 2>&1 &
+    enrolled=$!
+    pids+=("$enrolled")
+    for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
+    ping_peer 1
+    ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/next-profile"
     wait "$enrolled"
     kill "$server_pid"
     wait "$server_pid" || true
+    python3 - "$work" <<'PY'
+import base64
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+logs = [root / f"{name}.log" for name in ("pki", "alice", "bob", "guest", "next")]
+keys = ["ca/ca.key", "new-ca/ca.key", "pki-server/server.key", "pki-server/next/server.key"]
+keys.extend(f"{name}/client.key" for name in ("alice", "bob", "guest", "alice-next"))
+for log in logs:
+    data = log.read_bytes()
+    if b"PRIVATE KEY-----" in data:
+        sys.exit(f"Private key marker in {log.name}")
+    for name in keys:
+        key = (root / name).read_bytes()
+        if any(value in data for value in (key, key.hex().encode(), key.hex().upper().encode(), base64.b64encode(key))):
+            sys.exit(f"Private key material in {log.name}")
+PY
 done
