@@ -365,7 +365,7 @@ impl Managed {
                 delay = 1;
             }
             let label = if using_tcp { "TCP" } else { "QUIC" };
-            let reason = crate::failover::interruption_label(error.as_ref());
+            let reason = crate::failover::diagnostic_label(error.as_ref());
             eprintln!("AXP {label} interrupted: {reason}. Reconnecting in {delay} s");
             let deadline = std::time::Instant::now() + Duration::from_secs(delay);
             while std::time::Instant::now() < deadline {
@@ -499,7 +499,8 @@ pub fn run_with_device(
                     let incoming = endpoint.accept().await.ok_or("QUIC endpoint closed")?;
                     if let Ok(Ok(conn)) = timeout(Duration::from_secs(8), incoming).await {
                         if let Err(e) = pump(conn, &mut read, &mut write).await {
-                            eprintln!("AXP QUIC session ended: {e}");
+                            let reason = crate::failover::diagnostic_label(e.as_ref());
+                            eprintln!("AXP QUIC session ended: {reason}");
                         }
                     }
                 }

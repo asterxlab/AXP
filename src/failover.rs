@@ -152,13 +152,17 @@ pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
     crate::transport::classify(error).retryable()
 }
 
-pub(crate) fn interruption_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
+pub(crate) fn diagnostic_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
     use crate::transport::Failure;
     match crate::transport::classify(error) {
         Failure::Timeout => "timeout",
         Failure::PeerClosed => "peer_closed",
         Failure::Network => "network",
-        _ => "transport",
+        Failure::Cancelled => "cancelled",
+        Failure::RemoteClose => "remote_close",
+        Failure::Authentication => "authentication",
+        Failure::Protocol => "protocol",
+        Failure::Other => "transport",
     }
 }
 
@@ -315,7 +319,7 @@ pub fn run_selected<T>(
                     history[index].failures
                 );
             }
-            let label = interruption_label(error.as_ref());
+            let label = diagnostic_label(error.as_ref());
             if position + 1 < targets.len() {
                 eprintln!(
                     "AXP transport interrupted: {label}. Trying server {} of {}",
@@ -350,10 +354,11 @@ mod tests {
             (io::ErrorKind::TimedOut, "timeout"),
             (io::ErrorKind::ConnectionReset, "peer_closed"),
             (io::ErrorKind::ConnectionRefused, "network"),
+            (io::ErrorKind::InvalidData, "protocol"),
         ] {
             let error = io::Error::new(kind, "synthetic-device.example:7443");
-            assert!(transient(&error));
-            assert_eq!(interruption_label(&error), label);
+            assert_eq!(transient(&error), kind != io::ErrorKind::InvalidData);
+            assert_eq!(diagnostic_label(&error), label);
         }
     }
 
