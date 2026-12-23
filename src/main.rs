@@ -50,6 +50,19 @@ struct Metrics {
 }
 
 impl Metrics {
+    fn mean_ack_delta_us(&self) -> Option<f64> {
+        let pairs = self.samples.len().checked_sub(1)?;
+        if pairs == 0 {
+            return None;
+        }
+        let total: Duration = self
+            .samples
+            .windows(2)
+            .map(|pair| pair[0].abs_diff(pair[1]))
+            .sum();
+        Some(total.as_nanos() as f64 / 1_000.0 / pairs as f64)
+    }
+
     fn missing_ack_rate(&self) -> Option<f64> {
         let sent = self.samples.len() + self.discarded as usize;
         (sent != 0).then(|| f64::from(self.discarded) / sent as f64)
@@ -249,7 +262,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     println!(
-        "scenario,bytes,acked,unacked,peak_inflight,first_ack_us,p50_us,p95_us,p99_us,acks_per_second,recovery_us,missing_ack_rate"
+        "scenario,bytes,acked,unacked,peak_inflight,first_ack_us,p50_us,p95_us,p99_us,acks_per_second,recovery_us,missing_ack_rate,mean_ack_delta_us"
     );
     let mut cases = Vec::new();
     if mode != "resilience" {
@@ -264,11 +277,12 @@ fn main() -> Result<()> {
     }
     for (profile, count, size) in cases {
         let mut m = run(count, size, profile, false, false)?;
+        let mean_ack_delta = m.mean_ack_delta_us();
         m.samples.sort_unstable();
         let us = |d: Duration| d.as_secs_f64() * 1e6;
         let percentile = |p: usize| us(m.samples[(m.samples.len() * p).div_ceil(100) - 1]);
         println!(
-            "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{}",
+            "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{}",
             profile.name,
             size,
             m.samples.len(),
@@ -284,6 +298,9 @@ fn main() -> Result<()> {
                 .unwrap_or_default(),
             m.missing_ack_rate()
                 .map(|rate| format!("{rate:.6}"))
+                .unwrap_or_default(),
+            mean_ack_delta
+                .map(|delta| format!("{delta:.2}"))
                 .unwrap_or_default()
         );
     }
@@ -292,6 +309,18 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mean_ack_delta_uses_ack_order() {
+        let mut metrics = Metrics::default();
+        assert_eq!(metrics.mean_ack_delta_us(), None);
+        metrics.samples.push(Duration::from_micros(10));
+        assert_eq!(metrics.mean_ack_delta_us(), None);
+        metrics
+            .samples
+            .extend([Duration::from_micros(30), Duration::from_micros(20)]);
+        assert_eq!(metrics.mean_ack_delta_us(), Some(15.0));
+    }
+
     #[test]
     fn missing_ack_rate_counts_discarded_attempts_before_retry() {
         assert_eq!(Metrics::default().missing_ack_rate(), None);

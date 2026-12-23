@@ -55,9 +55,9 @@ trap - EXIT
 results=$(./axp-lab all)
 printf '%s\n' "$results"
 printf '%s\n' "$results" | awk -F, '
-NR == 1 { if ($1 != "scenario" || $11 != "recovery_us" || $12 != "missing_ack_rate") exit 1; next }
+NR == 1 { if ($1 != "scenario" || $11 != "recovery_us" || $12 != "missing_ack_rate" || $13 != "mean_ack_delta_us") exit 1; next }
 {
-    if (NF != 12 || seen[$1,$2]++ || $7 > $8 || $8 > $9 || $10 <= 0) exit 1
+    if (NF != 13 || $13 !~ /^[0-9]+[.][0-9]+$/ || seen[$1,$2]++ || $7 > $8 || $8 > $9 || $10 <= 0) exit 1
     if ($1 == "single" || $1 == "batch4") {
         if ($2 !~ /^(64|1200|4096|16384)$/ || $3 != 1000 || $4 != 0 ||
             $5 != ($1 == "single" ? 1 : 4)) exit 1
