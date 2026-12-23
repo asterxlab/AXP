@@ -7,7 +7,10 @@ import subprocess
 def required_steps():
     jobs = {"AXP-IP / two isolated Linux kernels": {"Verify TCP and QUIC between virtual machines"}}
     for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"):
-        steps = {"Test workspace", "Report decoder heap budgets", "Retain verified archive and digest"}
+        steps = {
+            "Test workspace", "Report decoder heap budgets",
+            "Verify AXP-IP version negotiation", "Retain verified archive and digest",
+        }
         if runner.startswith("ubuntu"):
             steps.update({
                 "Verify concurrent authenticated tunnel clients",

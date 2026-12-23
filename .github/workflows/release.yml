@@ -1,8 +1,12 @@
-name: Publish AXP Lab
+name: Publish production AXP Lab
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      production_tag:
+        description: 'Confirm the approved production tag selected for this run'
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -11,6 +15,7 @@ permissions:
 
 jobs:
   gate:
+    if: github.ref_type == 'tag' && github.ref_name == inputs.production_tag
     runs-on: ubuntu-24.04
     outputs:
       run_id: ${{ steps.build.outputs.run_id }}
@@ -26,6 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
           python3 .github/release_gate.py >> "$GITHUB_OUTPUT"
 
   publish:
@@ -47,7 +54,7 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: packages
-      - name: Verify all three archives and publish the prerelease
+      - name: Verify all three archives and publish the production release
         working-directory: packages
         shell: bash
         run: |
@@ -59,5 +66,4 @@ jobs:
             sha256sum "$archive" | cmp - "$archive.sha256"
           done
           gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
-            --verify-tag --prerelease --title "AXP Lab $GITHUB_REF_NAME" \
-            --notes "Experimental mutual TLS probe runner for Windows x64 and Linux x64/ARM64. Verify the archive against SHA256SUMS before extracting. This build does not route VPN traffic."
+            --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes

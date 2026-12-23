@@ -34,6 +34,16 @@ class ReleaseGateTest(unittest.TestCase):
                 verify(self.run_data, "abc", self.jobs, [])
             item["conclusion"] = "success"
 
+    def test_requires_protocol_compatibility_on_every_native_runner(self):
+        for job in self.jobs:
+            if not job["name"].startswith("AXP / "):
+                continue
+            with self.subTest(runner=job["name"]):
+                steps = [s for s in job["steps"] if s["name"] != "Verify AXP-IP version negotiation"]
+                jobs = [dict(j, steps=steps) if j is job else j for j in self.jobs]
+                with self.assertRaises(ValueError):
+                    verify(self.run_data, "abc", jobs, [])
+
     def test_blocker(self):
         issues = [dict(number=1, labels=[dict(name="bug")])]
         self.assertEqual(verify(self.run_data, "abc", self.jobs, issues), 42)

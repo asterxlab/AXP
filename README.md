@@ -2,7 +2,7 @@
 
 # Aster Exchange Protocol
 
-**[AXP Lab v0.21.0](https://github.com/asterxlab/AXP/tree/v0.21.0) · Rust 2024 · Windows x64 · Linux x64 and ARM64**
+**AXP Lab 0.21.0 · Rust 2024 · Windows x64 · Linux x64 and ARM64**
 
 AXP is a network protocol experiment by **asterxlabs**. What happens when a connection drops after the server receives a batch of messages but before the client gets the acknowledgements? AXP Lab reproduces that failure on localhost and measures how long it takes to receive the next acknowledgement.
 
@@ -23,21 +23,11 @@ Build the native tools together with `cargo build --release --locked --bins`. Th
 
 On Windows use `axp.exe`. The tunnel command requires Linux. Use `axp --version` for the CLI version and `axp <command> --help` for component options.
 
-## Prebuilt packages
+## Development builds and production releases
 
-Download the archive for your machine and `SHA256SUMS` from [GitHub Releases](https://github.com/asterxlab/AXP/releases). These are experimental builds.
+The [Compatibility workflow](https://github.com/asterxlab/AXP/actions/workflows/compatibility.yml) tests development builds on Windows x64, Linux x64 and Linux ARM64. Open a successful run to download its package artifacts, or build from source with the quick start below.
 
-| Platform | Archive suffix |
-| --- | --- |
-| Windows x64 | `windows-x86_64.zip` |
-| Linux x64 | `linux-x86_64.tar.gz` |
-| Linux ARM64 | `linux-aarch64.tar.gz` |
-
-On Linux, place only the selected archive and the checksum file in a fresh directory, then run `sha256sum --check --ignore-missing SHA256SUMS`. Confirm that the selected filename has an `OK` result. After extracting, open the package directory and run `sh check-linux.sh`. Linux packages are built on Ubuntu 24.04 with glibc.
-
-On Windows, use `Get-FileHash .\axp-lab-0.21.0-windows-x86_64.zip -Algorithm SHA256` in PowerShell. Compare the hash with the matching line in `SHA256SUMS` before extracting. Run `.\axp-lab.exe check` from the extracted directory.
-
-For maintainers, wait for the Compatibility workflow on main to succeed. Push a matching version tag within seven days of that build. The [release workflow](.github/workflows/release.yml) retrieves the tested archives for that commit, compares their SHA-256 digests and publishes a prerelease. If the artifacts expired, run Compatibility again on the same main commit before tagging.
+[GitHub Releases](https://github.com/asterxlab/AXP/releases) is reserved for production. Once a version is approved for production, tag the tested main commit with its Cargo version prefixed by `v`. Manually run **Publish production AXP Lab** on that tag and enter the same tag as confirmation. The workflow requires a successful Compatibility run for that exact main commit, its three retained package artifacts and a passing release gate. It checks the archive digests before publishing.
 
 ## Quick start
 
