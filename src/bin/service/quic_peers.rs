@@ -65,10 +65,8 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
             let allowed = match Payload::parse(bytes)? {
                 Payload::V4(p) => {
                     if p.source() != peer.address {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "QUIC IPv4 source does not match peer",
-                        ));
+                        eprintln!("AXP QUIC IPv4 source mismatch");
+                        return Err(io::ErrorKind::InvalidData.into());
                     }
                     peer.policy.read().unwrap().permits(p)
                 }
@@ -80,10 +78,8 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
                         return Ok(());
                     }
                     if p.source() != policy.address {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "QUIC IPv6 source does not match peer",
-                        ));
+                        eprintln!("AXP QUIC IPv6 source mismatch");
+                        return Err(io::ErrorKind::InvalidData.into());
                     }
                     policy.permits(p)
                 }

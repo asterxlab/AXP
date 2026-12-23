@@ -145,12 +145,12 @@ grep -Fx 'AXP QUIC peer unavailable' "$work/quic.log"
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
 ip -n "${spaces[1]}" -6 addr add fd99:2::1/128 dev lo nodad
 if ip netns exec "${spaces[1]}" ping -6 -I fd99:2::1 -c 1 -W 1 fd99:1::2; then exit 1; fi
-grep 'QUIC IPv6 source does not match peer' "$work/quic.log"
+grep -Fx 'AXP QUIC IPv6 source mismatch' "$work/quic.log"
 ip -n "${spaces[1]}" -6 addr del fd99:2::1/128 dev lo
 ip netns exec "${spaces[2]}" ping -6 -c 1 -W 2 fd99:2::2
 ip -n "${spaces[2]}" addr add 10.99.1.1/32 dev lo
 if ip netns exec "${spaces[2]}" ping -I 10.99.1.1 -c 1 -W 1 10.99.2.2; then exit 1; fi
-grep 'QUIC IPv4 source does not match peer' "$work/quic.log"
+grep -Fx 'AXP QUIC IPv4 source mismatch' "$work/quic.log"
 ip -n "${spaces[2]}" addr del 10.99.1.1/32 dev lo
 for pid in "${quic_clients[@]}" "$udp_server"; do
     kill "$pid" 2>/dev/null || true
