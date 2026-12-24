@@ -347,7 +347,16 @@ mod linux {
         let mut exchange = tcp::LegacySession::new(conn, socket)?;
         let mut buffer = [0u8; ip::MTU + 1];
         let mut storage = [0; ip::MTU];
+        let client_clock = exchange
+            .is_client()
+            .then(axp_lab::transport::SessionClock::default);
         loop {
+            if let Some(clock) = &client_clock {
+                if super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(());
+                }
+                clock.check()?;
+            }
             if !exchange.is_client()
                 && let Some(packet) = exchange.receive(&mut storage)?
             {
@@ -368,6 +377,7 @@ mod linux {
             exchange.send(outbound)?;
             if exchange.is_client() {
                 if let Some(reply) = exchange.receive(&mut storage)? {
+                    client_clock.as_ref().unwrap().check()?;
                     deliver(tunnel, reply.bytes())?;
                 } else if outbound.is_empty() {
                     std::thread::sleep(Duration::from_millis(5));

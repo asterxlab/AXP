@@ -2,7 +2,7 @@
 use axp_core::ip::{self, Packet};
 use axp_lab::Result;
 use axp_lab::failover::{Observation, SessionHeartbeat};
-use axp_lab::transport::{DuplexIo, IncompleteShutdown};
+use axp_lab::transport::{DuplexIo, IncompleteShutdown, SessionClock};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -86,6 +86,7 @@ fn drive(
     let mut decoder = ip::duplex::Decoder::default();
     let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
+    let clock = stream.is_client().then(SessionClock::default);
     'session: loop {
         if !v4 && STOP.load(Ordering::Relaxed) {
             return Ok(());
@@ -107,6 +108,11 @@ fn drive(
                 .is_some_and(|deadline| Instant::now() >= deadline)
             {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
+            }
+            if !shutdown.local()
+                && let Some(clock) = &clock
+            {
+                clock.check()?;
             }
             let event = version.read(&mut decoder, &mut stream);
             match event {
@@ -230,6 +236,14 @@ fn drive(
                 continue;
             }
             return Err(err.into());
+        }
+        if !shutdown.local() {
+            if STOP.load(Ordering::Relaxed) {
+                continue 'session;
+            }
+            if let Some(clock) = &clock {
+                clock.check()?;
+            }
         }
         if (delivery.pending() || !deferred_v6.is_empty()) && fds[0].revents & (8 | 16) != 0 {
             return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());

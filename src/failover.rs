@@ -160,6 +160,9 @@ pub fn transient(error: &(dyn std::error::Error + 'static)) -> bool {
 /// A fixed failure category suitable for default session logs.
 pub fn diagnostic_label(error: &(dyn std::error::Error + 'static)) -> &'static str {
     use crate::transport::Failure;
+    if crate::transport::clock_discontinuity(error) {
+        return "clock_discontinuity";
+    }
     match crate::transport::classify(error) {
         Failure::Timeout => "timeout",
         Failure::PeerClosed => "peer_closed",
@@ -517,10 +520,12 @@ pub fn run_selected_with_history<T>(
                 if cost.is_some() || recovery_started.is_none() {
                     recovery_started = Some(Instant::now());
                 }
-                history[index].record(cost);
-                if let Some(store) = store {
-                    history[index].updated = quality_history::now_seconds();
-                    store.persist(&history);
+                if !crate::transport::clock_discontinuity(error.as_ref()) {
+                    history[index].record(cost);
+                    if let Some(store) = store {
+                        history[index].updated = quality_history::now_seconds();
+                        store.persist(&history);
+                    }
                 }
                 eprintln!(
                     "AXP health server={} consecutive_setup_failures={}",

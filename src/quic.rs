@@ -491,7 +491,9 @@ impl Managed {
                     "[::]:0"
                 };
                 let endpoint = client_with_congestion(bind.parse()?, self.tls.clone(), congestion)?;
+                let clock = crate::transport::SessionClock::default();
                 let mut receive = |buf: &mut [u8; MTU]| {
+                    clock.check()?;
                     let n = read(buf)?;
                     Ok(if !self.dual && n > 0 && buf[0] >> 4 == 6 {
                         0
@@ -500,6 +502,7 @@ impl Managed {
                     })
                 };
                 let mut deliver = |data: &[u8]| {
+                    clock.check()?;
                     if !self.dual && data[0] >> 4 == 6 {
                         return Ok(());
                     }
@@ -524,6 +527,7 @@ impl Managed {
                     } else {
                         Vec::new()
                     };
+                    clock.check()?;
                     activate()?;
                     if let Some(sample) = observation {
                         sample.connected();
@@ -544,6 +548,7 @@ impl Managed {
                 };
                 let shutdown = async {
                     while !stop()? {
+                        clock.check()?;
                         tokio::time::sleep(Duration::from_millis(40)).await;
                     }
                     Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())

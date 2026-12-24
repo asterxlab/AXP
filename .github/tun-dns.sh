@@ -262,6 +262,24 @@ phase=restart
 start_tunnel
 timeout 8 resolvectl query --type=A host.private.test | grep -F '192.0.2.53'
 
+phase=resume-after-pause
+index=$(ip -o link show axpdns0 | cut -d: -f1)
+before=$(grep -c 'AXP-IP negotiated' "$work/client.log")
+kill -STOP "$managed"
+sleep 16
+kill -CONT "$managed"
+for i in {1..100}; do
+    if [[ $(grep -c 'AXP-IP negotiated' "$work/client.log") -gt $before ]]; then break; fi
+    kill -0 "$managed"
+    sleep .1
+done
+grep -F 'AXP transport interrupted: clock_discontinuity' "$work/client.log"
+test "$(grep -c 'AXP-IP negotiated' "$work/client.log")" -eq "$((before + 1))"
+test "$(ip -o link show axpdns0 | cut -d: -f1)" = "$index"
+test "$(ip -4 route show exact 192.168.74.1/32 | wc -l)" -eq 1
+resolvectl domain axpdns0 | grep -F '~private.test'
+timeout 8 resolvectl query --type=A host.private.test | grep -F '192.0.2.53'
+
 phase=disconnect
 "$bin/axp" disconnect "$work/profile"
 wait "$managed"

@@ -1,6 +1,11 @@
 //! AXP-IP transport selection and failure policy shared by managed clients.
 use crate::Result;
-use std::{error::Error, io};
+use std::{
+    cell::Cell,
+    error::Error,
+    io,
+    time::{Duration, Instant, SystemTime},
+};
 #[path = "transport_tcp.rs"]
 pub mod tcp;
 
@@ -216,6 +221,93 @@ impl Error for IncompleteShutdown {
     }
 }
 
+/// A running client observed a suspend, long scheduling gap or clock step.
+#[derive(Debug)]
+pub struct ClockDiscontinuity;
+
+impl std::fmt::Display for ClockDiscontinuity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AXP session invalidated by a clock discontinuity")
+    }
+}
+
+impl Error for ClockDiscontinuity {}
+
+pub struct SessionClock(Cell<(Instant, SystemTime)>);
+
+impl Default for SessionClock {
+    fn default() -> Self {
+        Self(Cell::new((Instant::now(), SystemTime::now())))
+    }
+}
+
+impl SessionClock {
+    const MAX_GAP: Duration = Duration::from_secs(15);
+    const MAX_SKEW: Duration = Duration::from_secs(5);
+
+    pub fn check(&self) -> io::Result<()> {
+        let now = (Instant::now(), SystemTime::now());
+        let before = self.0.replace(now);
+        if Self::discontinuous(before, now) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                ClockDiscontinuity,
+            ));
+        }
+        Ok(())
+    }
+
+    fn discontinuous(before: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool {
+        let elapsed = now.0.saturating_duration_since(before.0);
+        elapsed >= Self::MAX_GAP
+            || match now.1.duration_since(before.1) {
+                Ok(wall) => wall >= Self::MAX_GAP || wall.abs_diff(elapsed) >= Self::MAX_SKEW,
+                Err(backward) => elapsed.saturating_add(backward.duration()) >= Self::MAX_SKEW,
+            }
+    }
+}
+
+pub fn clock_discontinuity(error: &(dyn Error + 'static)) -> bool {
+    error.is::<ClockDiscontinuity>()
+        || error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .is_some_and(|cause| cause.is::<ClockDiscontinuity>())
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn detects_suspends_and_clock_steps_without_treating_small_corrections_as_expiry() {
+        let mono = Instant::now();
+        let wall = SystemTime::now();
+        let before = (mono, wall);
+        let seconds = Duration::from_secs;
+        for (mono_elapsed, wall_elapsed) in [(1, 1), (2, 1), (1, 3)] {
+            assert!(!SessionClock::discontinuous(
+                before,
+                (mono + seconds(mono_elapsed), wall + seconds(wall_elapsed)),
+            ));
+        }
+        for after in [
+            (mono + seconds(15), wall + seconds(15)),
+            (mono + seconds(1), wall + seconds(15)),
+            (mono + seconds(1), wall + seconds(6)),
+            (mono + seconds(1), wall - seconds(4)),
+        ] {
+            assert!(SessionClock::discontinuous(before, after));
+        }
+        let error = io::Error::new(io::ErrorKind::ConnectionAborted, ClockDiscontinuity);
+        assert_eq!(classify(&error), Failure::Network);
+        assert_eq!(
+            crate::failover::diagnostic_label(&error),
+            "clock_discontinuity"
+        );
+    }
+}
+
 fn tls_alert(alert: rustls::AlertDescription) -> Failure {
     use rustls::AlertDescription::*;
     match alert {
@@ -250,6 +342,9 @@ fn quic_transport(code: quinn::TransportErrorCode) -> Failure {
 
 pub fn classify(error: &(dyn Error + 'static)) -> Failure {
     use io::ErrorKind::*;
+    if clock_discontinuity(error) {
+        return Failure::Network;
+    }
     if error.is::<RemoteClose>() {
         return Failure::RemoteClose;
     }

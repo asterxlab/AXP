@@ -306,11 +306,15 @@ impl Adapter {
         stop: impl Fn() -> Result<bool>,
     ) -> Result<()> {
         let server = !wire.is_client();
+        let clock = (!server).then(axp_lab::transport::SessionClock::default);
         let mut buf = [0; ip::MTU];
         eprintln!("AXP adapter ready");
         loop {
             if stop()? {
                 return Ok(());
+            }
+            if let Some(clock) = &clock {
+                clock.check()?;
             }
             if server && let Some(p) = wire.receive(&mut buf)? {
                 self.write(p.bytes())?;
@@ -323,6 +327,7 @@ impl Adapter {
             })?;
             if !server {
                 if let Some(p) = wire.receive(&mut buf)? {
+                    clock.as_ref().unwrap().check()?;
                     self.write(p.bytes())?;
                 } else if n == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(5));

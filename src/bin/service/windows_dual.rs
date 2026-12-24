@@ -6,7 +6,7 @@ use axp_core::ip::{
 };
 use axp_lab::Result;
 use axp_lab::failover::{Observation, SessionHeartbeat};
-use axp_lab::transport::{DuplexIo, IncompleteShutdown};
+use axp_lab::transport::{DuplexIo, IncompleteShutdown, SessionClock};
 use std::{
     io,
     net::{Ipv6Addr, SocketAddr},
@@ -69,6 +69,7 @@ fn drive(
     let mut frame = [0; duplex::MAX_FRAME_LEN];
     let mut stats = super::shutdown_stats::ShutdownStats::default();
     let mut pending = Vec::new();
+    let clock = stream.is_client().then(SessionClock::default);
     let protocol = if version == duplex::Version::V5 {
         "0.5"
     } else {
@@ -87,6 +88,11 @@ fn drive(
         }
         if shutdown.deadline().is_some_and(|end| Instant::now() >= end) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
+        }
+        if !shutdown.local()
+            && let Some(clock) = &clock
+        {
+            clock.check()?;
         }
         if stream.wants_write() {
             busy |= stream.send_ready()?;
