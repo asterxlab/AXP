@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 21 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 31 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 22 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 30 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11 | 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
-| Đo lường, phục hồi và phát hành | 51 | 13–17, 36–37, 39, 41–50, 52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
+| Đo lường, phục hồi và phát hành | 13, 51 | 14–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
 
@@ -162,10 +162,10 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## P2 · Đánh giá transport trước khi chọn
 
-- [ ] **AXP-13 · Bộ đo so sánh transport** — Dùng TCP/TLS làm mốc. Ghi p50/p95/p99, thông lượng hữu ích, CPU, bộ nhớ và chi phí bắt tay trên cùng phần cứng, cùng dữ liệu, có và không có mất gói. Phụ thuộc AXP-21.
+- [x] **AXP-13 · Bộ đo so sánh transport** — Dùng TCP/TLS làm mốc. Ghi p50/p95/p99, thông lượng hữu ích, CPU, bộ nhớ và chi phí bắt tay trên cùng phần cứng, cùng dữ liệu, có và không có mất gói. Phụ thuộc AXP-21.
   - Windows x64, bản release, một lần đo loopback. Với 200 lượt tuần tự, mỗi lượt 512 byte, RTT p50/p95/p99 của TCP/TLS là 101,4/120,2/152,5 µs và QUIC DATAGRAM là 152,9/212,5/224,8 µs. Tốc độ payload nhận phản hồi lần lượt là 4,90 và 3,17 MB/s. Với 20 lần mở kết nối mới có xác thực, p50/p95/p99 lần lượt là 8,97/11,00/11,16 ms và 10,06/14,32/14,74 ms. [Benchmark loopback](tests/quic.rs)
   - CI Linux chạy 512 probe payload 1.024 byte cho mỗi transport, cùng độ trễ 20 ms ±5 ms ở 0% và 3% mất gói dưới tunnel. Tệp `transport-link-metrics` ghi số gói thực sự bị netem loại, RTT của các probe nhận phản hồi, payload theo thời gian toàn lượt, CPU theo tick và RSS lấy mẫu mỗi đầu. Cùng runner đo riêng 20 lần mở kết nối mới có xác thực cho mỗi transport và mức mất gói, trên loopback cách ly với netem ở cả hai chiều. [Bài thử TUN](.github/tun-load.py) · [Workflow](.github/workflows/compatibility.yml)
-  - [Benchmark loopback](tests/quic.rs) gửi tuần tự 200 gói AXP dài 512 byte. Báo p50/p95/p99 và số byte được phản hồi mỗi giây, đếm mỗi gói một lần. Một lượt debug trên Windows GNU x64 đo p50/p95/p99 lần lượt 144,6/243,6/313,7 µs cho TCP/TLS và 595,9/790,1/941,5 µs cho QUIC DATAGRAM. Còn CPU, bộ nhớ, bắt tay, phép đo release lặp lại và đường truyền có mất gói.
+  - Cả phép đo TUN và mở kết nối đều đạt tại `15195d9` trên [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51526017782/job/159240832494) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51526017782/job/159240832456). Kết quả đo lưu 7 ngày trong artifact [x64](https://github.com/asterxlab/AXP/actions/runs/51526017782/artifacts/17743791818) và [ARM64](https://github.com/asterxlab/AXP/actions/runs/51526017782/artifacts/17742948366). So sánh hai transport trong cùng runner. Tốc độ payload phản ánh nhịp probe, còn RSS là giá trị tại thời điểm lấy mẫu.
 - [ ] **AXP-14 · QUIC Transport** — So sánh stream với QUIC DATAGRAM về thứ tự, mất gói, MTU và độ trễ giữa các luồng. Xác nhận hành vi khi peer không hỗ trợ datagram. Phụ thuộc AXP-11, AXP-12, AXP-13. [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) · [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221)
 - [ ] **AXP-15 · WebSocket Transport** — Đánh giá nhu cầu tương tác với dịch vụ WebSocket được quản lý. Kiểm tra phân mảnh bản tin nhị phân, giới hạn kích thước, đóng kết nối và độ trễ so với TCP/TLS. Phụ thuộc AXP-13. [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
 - [ ] **AXP-16 · gRPC Transport** — Đánh giá streaming hai chiều trên HTTP/2. Kiểm tra hủy luồng, deadline, điều tiết lưu lượng, đầu đọc chậm và tài nguyên sau hủy. Phụ thuộc AXP-12, AXP-13. [gRPC Flow Control](https://grpc.io/docs/guides/flow-control/) · [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113)
