@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 34 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 18 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 35 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 17 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 35 | 34 | Nghiệm thu bảo vệ lưu lượng khi tunnel mất kết nối. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
 | Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 45, 51 | 15–17, 37, 39, 44, 46–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
@@ -45,8 +45,8 @@ P0 là nền tảng cần kiểm chứng trước khi mở rộng. P1 hoàn thi�
 
 ## P0 · Điều kiện để thay đổi giao thức an toàn
 
-- [x] **AXP-01 · SNI và danh tính máy chủ** — Dùng tên DNS hợp lệ của máy chủ trong hồ sơ và chứng chỉ. Kiểm thử tên đúng, sai SAN, chứng chỉ hết hạn, CA lạ và cấu hình cũ. Từ chối xác thực sai trước khi thay đổi mạng. [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
-  - 22/12/2026 · Trên Linux và Windows, client kích hoạt TUN/Wintun sau khi xác thực máy chủ trên chính kết nối TCP hoặc QUIC được dùng. Chế độ auto chờ xác thực TCP khi QUIC hết thời gian. Thiết bị được giữ qua các lần kết nối lại. Hồ sơ mới chưa cài kill switch trong lúc bắt tay đầu tiên, bộ lọc còn lại từ lần chạy trước được giữ nguyên nếu xác thực thất bại. [CI e09ca25](https://github.com/asterxlab/AXP/actions/runs/51019670423) đạt 11/11.
+- [x] **AXP-01 · SNI và danh tính máy chủ** — Dùng tên DNS hợp lệ của máy chủ trong hồ sơ và chứng chỉ. Kiểm thử tên đúng, sai SAN, chứng chỉ hết hạn, CA lạ và cấu hình cũ. Chỉ kích hoạt adapter và cấu hình tuyến sau khi xác thực máy chủ. AXP-34 mô tả bộ chặn lưu lượng tùy chọn trước xác thực. [RFC 6066](https://www.rfc-editor.org/rfc/rfc6066)
+  - 22/12/2026 · Trên Linux và Windows, client kích hoạt TUN/Wintun sau khi xác thực máy chủ trên chính kết nối TCP hoặc QUIC được dùng. Chế độ auto chờ xác thực TCP khi QUIC hết thời gian. Thiết bị được giữ qua các lần kết nối lại. Bản này chỉ cài kill switch sau xác thực. [CI e09ca25](https://github.com/asterxlab/AXP/actions/runs/51019670423) đạt 11/11.
   - 22/12/2026 · [CI 38c11f6](https://github.com/asterxlab/AXP/actions/runs/51028242091) đạt 11/11. Chạy `cargo test --locked --test pki managed_server_identity_matrix` để đối chiếu SNI máy chủ nhận qua TCP/TLS và QUIC khi có tên riêng hoặc thiếu trường `server_name` (mặc định `axp.test`). Hai transport từ chối sai SAN, hết hạn, chưa có hiệu lực và CA lạ. Hồ sơ cũ được thử trên Linux TUN với TCP và QUIC, Windows Wintun với auto chuyển sang TCP.
 - [x] **AXP-02 · Kiểm thử tunnel đầu cuối** — Dùng hai môi trường Linux cô lập có TUN, xác minh dữ liệu hai chiều, đích được phép và bị từ chối, ngắt giữa phiên và dọn tài nguyên. Lưu kết quả riêng với kiểm thử bắt tay trong bộ nhớ.
 - [x] **AXP-03 · Thương lượng phiên bản và khả năng** — Mở rộng `axp-lab compat` bằng mẫu bản tin cố định cho từng phiên bản. Hai đầu phải chọn cùng phiên bản, từ chối phiên không có phiên bản chung và không âm thầm bỏ yêu cầu bắt buộc.
@@ -155,7 +155,10 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## P1 · Phục hồi và đo chất lượng
 
-- [ ] **AXP-34 · Bảo vệ lưu lượng khi mất kết nối (kill switch)** — Cho phép bật riêng theo hồ sơ. Trong môi trường cô lập, xác minh lưu lượng thuộc mạng riêng và DNS nội bộ không chuyển sang đường ngoài khi tunnel lỗi. Kiểm tra cả IPv4 và IPv6, đường quản trị được phép và khôi phục trạng thái ban đầu khi người dùng tắt chế độ này. Phụ thuộc AXP-08, AXP-09, AXP-10, AXP-25.
+- [x] **AXP-34 · Bảo vệ lưu lượng khi mất kết nối (kill switch)** — Cho phép bật riêng theo hồ sơ. Trong môi trường cô lập, xác minh lưu lượng thuộc mạng riêng và DNS nội bộ không chuyển sang đường ngoài khi tunnel lỗi. Kiểm tra cả IPv4 và IPv6, đường quản trị được phép và khôi phục trạng thái ban đầu khi người dùng tắt chế độ này. Phụ thuộc AXP-08, AXP-09, AXP-10, AXP-25.
+  - Hồ sơ bật `kill_switch` cài bộ chặn trước khi gọi máy chủ. Sau xác thực, một giao dịch thay bộ lọc để cho phép lưu lượng thuộc phạm vi bảo vệ qua adapter. Lỗi kết nối giữ bộ chặn. `disconnect` khi kết thúc bình thường hoặc lệnh `release-guard` sau khi client dừng khôi phục đường đi trước đó. [Linux nftables](src/bin/service/tun_guard.rs) · [Windows Filtering Platform](src/bin/service/windows_guard.rs)
+  - Tại `4924d8f`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51620993430/job/159556504709) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51620993430/job/159556504604) xác nhận IPv6 riêng bị chặn khi TCP đang chờ hoặc chứng chỉ QUIC bị từ chối, cùng với các ca IPv4, đường quản trị và khôi phục tuyến. Ubuntu x64 chạy thêm split DNS với `systemd-resolved` thật và xác nhận resolver ngoài không nhận truy vấn cho tới khi gỡ bộ chặn.
+  - [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51620993430/job/159556504585) xác nhận đường dự phòng IPv4 bị chặn khi kết nối bị từ chối và trong thời gian chờ thử lại. Đường này hoạt động lại sau khi gỡ bộ chặn hoặc ngắt bình thường. Ca Wintun hai ngăn xếp xác nhận IPv4 và IPv6 đi qua tunnel sau kết nối lại. Phạm vi Windows là subnet của adapter. Split DNS được nghiệm thu trên Linux.
 - [x] **AXP-35 · Ngủ, đánh thức và thay đổi đồng hồ** — Mô phỏng ngủ dài hơn thời hạn phiên và thay đổi giờ hệ thống theo hai chiều. Không sử dụng lại phiên hết hạn, không nhân đôi tuyến hoặc tác vụ nền. Xác minh trạng thái DNS sau khi thức dậy. Phụ thuộc AXP-24, AXP-30.
   - Client TCP/TLS và QUIC hủy phiên khi khoảng ngừng quan sát từ 15 giây hoặc độ lệch giữa đồng hồ hệ thống và đồng hồ đơn điệu từ 5 giây. Hồ sơ tiếp tục theo chính sách kết nối lại hiện có. Lỗi đồng hồ không bị tính vào điểm chất lượng máy chủ. [Theo dõi đồng hồ phiên](src/transport.rs)
   - [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51607979080/job/159512808016) tạm dừng tiến trình client 16 giây rồi xác nhận một phiên TCP mới, cùng chỉ số TUN, một tuyến tới resolver và DNS nội bộ còn hoạt động. Kiểm thử workspace dùng mốc thời gian giả cho ngủ và thay đổi giờ hai chiều. [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51607979080/job/159512807712) đạt TUN và [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51607979080/job/159512807784) đạt Wintun. Phạm vi này dùng mô phỏng tiến trình và đồng hồ.
