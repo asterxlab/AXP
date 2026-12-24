@@ -135,19 +135,21 @@ jobs:
           test -x "$binary"
           : > target/quic-delivery-metrics.txt
           for loss in 0 3; do
-            sudo unshare --net bash -euc '
-              ip link set lo mtu 1280 up
-              tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
-              printf "QUIC link MTU 1280, delay 20 ms ±5 ms, loss %s%%\n" "$1"
-              if [[ "$1" == 0 ]]; then
-                AXP_QUIC_LOW_MTU=1 "$2" quic_datagram_limit_and_stream_fallback --exact --nocapture
-                "$2" shared_stream_abort_never_delivers_a_partial_packet --exact --nocapture
-              else
-                export AXP_QUIC_ALLOW_LOSS=1
-              fi
-              "$2" compare_quic_packet_delivery --ignored --exact --nocapture
-              tc -s qdisc show dev lo
-            ' bash "$loss" "$binary" | tee -a target/quic-delivery-metrics.txt
+            for controller in cubic newreno bbr; do
+              sudo unshare --net bash -euc '
+                ip link set lo mtu 1280 up
+                tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
+                printf "QUIC link MTU 1280, delay 20 ms ±5 ms, loss %s%%, client controller %s\n" "$1" "$3"
+                if [[ "$1" == 0 && "$3" == cubic ]]; then
+                  AXP_QUIC_LOW_MTU=1 "$2" quic_datagram_limit_and_stream_fallback --exact --nocapture
+                  "$2" shared_stream_abort_never_delivers_a_partial_packet --exact --nocapture
+                elif [[ "$1" != 0 ]]; then
+                  export AXP_QUIC_ALLOW_LOSS=1
+                fi
+                AXP_TEST_QUIC_CONGESTION="$3" "$2" compare_quic_packet_delivery --ignored --exact --nocapture
+                tc -s qdisc show dev lo
+              ' bash "$loss" "$binary" "$controller" | tee -a target/quic-delivery-metrics.txt
+            done
           done
       - name: Retain TCP and QUIC link measurements
         if: runner.os == 'Linux'

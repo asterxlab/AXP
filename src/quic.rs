@@ -59,8 +59,36 @@ impl Drop for Pending {
     }
 }
 
-fn transport() -> Arc<TransportConfig> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CongestionControl {
+    #[default]
+    Cubic,
+    NewReno,
+    Bbr,
+}
+
+impl CongestionControl {
+    pub fn profile(value: Option<&str>, transport: Transport) -> Result<Self> {
+        if value.is_some() && transport == Transport::Tcp {
+            return Err("quic_congestion requires transport=quic or auto".into());
+        }
+        match value {
+            None | Some("cubic") => Ok(Self::Cubic),
+            Some("newreno") => Ok(Self::NewReno),
+            Some("bbr") => Ok(Self::Bbr),
+            _ => Err("quic_congestion must be cubic, newreno or bbr".into()),
+        }
+    }
+}
+
+fn transport(congestion: CongestionControl) -> Arc<TransportConfig> {
+    use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
     let mut t = TransportConfig::default();
+    t.congestion_controller_factory(match congestion {
+        CongestionControl::Cubic => Arc::new(CubicConfig::default()),
+        CongestionControl::NewReno => Arc::new(NewRenoConfig::default()),
+        CongestionControl::Bbr => Arc::new(BbrConfig::default()),
+    });
     t.max_concurrent_bidi_streams(0u32.into())
         .max_concurrent_uni_streams(QUIC_STREAMS.into())
         .stream_receive_window(QUIC_STREAM_WINDOW.into())
@@ -75,7 +103,7 @@ fn transport() -> Arc<TransportConfig> {
 pub fn server_config(mut tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport());
+    config.transport_config(transport(CongestionControl::default()));
     Ok(config)
 }
 
@@ -83,10 +111,18 @@ pub fn server(addr: SocketAddr, tls: Arc<rustls::ServerConfig>) -> Result<Endpoi
     Ok(Endpoint::server(server_config(tls)?, addr)?)
 }
 
-pub fn client(addr: SocketAddr, mut tls: Arc<rustls::ClientConfig>) -> Result<Endpoint> {
+pub fn client(addr: SocketAddr, tls: Arc<rustls::ClientConfig>) -> Result<Endpoint> {
+    client_with_congestion(addr, tls, CongestionControl::default())
+}
+
+pub fn client_with_congestion(
+    addr: SocketAddr,
+    mut tls: Arc<rustls::ClientConfig>,
+    congestion: CongestionControl,
+) -> Result<Endpoint> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(transport());
+    config.transport_config(transport(congestion));
     let mut endpoint = Endpoint::client(addr)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
@@ -350,6 +386,28 @@ impl Managed {
     /// A TCP fallback must activate its device after its own handshake.
     pub fn drive_authenticated(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+        independent: bool,
+        activate: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        self.drive_authenticated_with_congestion(
+            read,
+            write,
+            stop,
+            tcp,
+            observation,
+            independent,
+            activate,
+            CongestionControl::default(),
+        )
+    }
+
+    pub fn drive_authenticated_with_congestion(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
@@ -357,6 +415,7 @@ impl Managed {
         observation: Option<&crate::failover::Observation>,
         independent: bool,
         activate: impl Fn() -> Result<()>,
+        congestion: CongestionControl,
     ) -> Result<()> {
         if independent && tcp.is_some() {
             return Err("independent delivery cannot fall back to TCP".into());
@@ -373,6 +432,7 @@ impl Managed {
                 observation,
                 independent,
                 &activate,
+                congestion,
             ) {
                 Ok(Outcome::Stopped) => break,
                 Ok(Outcome::TryTcp) => {
@@ -419,6 +479,7 @@ impl Managed {
         observation: Option<&crate::failover::Observation>,
         independent: bool,
         activate: impl Fn() -> Result<()>,
+        congestion: CongestionControl,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -429,7 +490,7 @@ impl Managed {
                 } else {
                     "[::]:0"
                 };
-                let endpoint = client(bind.parse()?, self.tls.clone())?;
+                let endpoint = client_with_congestion(bind.parse()?, self.tls.clone(), congestion)?;
                 let mut receive = |buf: &mut [u8; MTU]| {
                     let n = read(buf)?;
                     Ok(if !self.dual && n > 0 && buf[0] >> 4 == 6 {

@@ -78,6 +78,7 @@ struct Profile {
     reconnect: bool,
     independent: bool,
     transport: axp_lab::quic::Transport,
+    congestion: axp_lab::quic::CongestionControl,
     address6: Option<std::net::Ipv6Addr>,
     mtu: Option<usize>,
 }
@@ -108,6 +109,8 @@ impl Profile {
         let requirement = fields.remove("required_delivery");
         let independent = requirement == Some("independent");
         let transport = axp_lab::quic::Transport::profile(fields.remove("transport"), requirement)?;
+        let congestion =
+            axp_lab::quic::CongestionControl::profile(fields.remove("quic_congestion"), transport)?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let quality_history =
@@ -143,6 +146,7 @@ impl Profile {
             reconnect,
             independent,
             transport,
+            congestion,
             address6,
             mtu,
         })
@@ -278,7 +282,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 };
                 let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read(buf);
                 let write = |packet: &[u8]| device.active()?.write(packet);
-                managed.drive_authenticated(
+                managed.drive_authenticated_with_congestion(
                     read,
                     write,
                     || stop.wait(0),
@@ -286,6 +290,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     observation,
                     profile.independent,
                     || activate().map(|_| ()),
+                    profile.congestion,
                 )?;
             } else {
                 session()?;

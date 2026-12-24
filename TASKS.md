@@ -198,6 +198,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Chuỗi mô phỏng năm vòng cho 5 lần đổi ưu tiên theo cách xếp hạng cũ và 0 lần theo ngưỡng mới. Hai ca kế tiếp đổi ưu tiên khi điểm giảm đủ mạnh hoặc máy đang ưu tiên không thiết lập được phiên. Tại `03dc101`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51557815835/job/159345298474) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51557815835/job/159345298430) xác nhận chuyển sang máy dự phòng sau khi dừng máy chính, ghi `setup_recovery_ms` và giữ cùng TUN. Phép đo bắt đầu khi AXP phát hiện gián đoạn và kết thúc khi thiết lập được phiên dự phòng.
 - [ ] **AXP-44 · Di chuyển phiên** — Đo mất gói, trùng gói và kiểm tra quyền sau khi đổi đường mạng.
 - [ ] **AXP-45 · Điều khiển tắc nghẽn** — So sánh các chế độ của thư viện trên cùng điều kiện mạng.
+  - Hồ sơ Linux và Windows có thể đặt `quic_congestion=cubic|newreno|bbr` với transport QUIC hoặc Auto. CUBIC là mặc định. Tùy chọn điều khiển chiều gửi của client QUIC và được áp dụng lại khi kết nối lại. [Cấu hình QUIC](src/quic.rs)
 - [ ] **AXP-46 · Tái sử dụng kết nối** — Xác nhận cách ly danh tính và loại bỏ kết nối đã hết quyền.
 - [ ] **AXP-47 · Phân tích hiệu năng** — Xác định chi phí CPU và bộ nhớ của TCP và QUIC theo AXP-13.
 - [ ] **AXP-48 · Sự cố mạng** — Tái lập mất gói, trễ, đổi thứ tự và mất kết nối bằng cùng cấu hình thử.

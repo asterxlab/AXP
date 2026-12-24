@@ -263,7 +263,14 @@ async fn quic_datagram_limit_and_stream_fallback() -> Result<()> {
 async fn compare_quic_packet_delivery() -> Result<()> {
     const COUNT: usize = 256;
     const BYTES: usize = 800;
-    let (_client, _server, c, s) = timeout(Duration::from_secs(5), pair(false, false)).await??;
+    let configured = std::env::var("AXP_TEST_QUIC_CONGESTION").ok();
+    let congestion =
+        quic::CongestionControl::profile(configured.as_deref(), quic::Transport::Quic)?;
+    let (cc, sc) = tls::configs(false, false)?;
+    let address = "127.0.0.1:0".parse()?;
+    let server = quic::server(address, sc)?;
+    let client = quic::client_with_congestion(address, cc, congestion)?;
+    let (c, s) = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
     let (tx, mut rx) = tokio::sync::mpsc::channel(COUNT * 2);
     let pump = tokio::spawn(quic::pump(
         s,
@@ -331,6 +338,14 @@ async fn compare_quic_packet_delivery() -> Result<()> {
             "missing datagrams on the clean link"
         );
     }
+    let path = c.stats().path;
+    println!(
+        "QUIC congestion={congestion:?} rtt={:?} cwnd={} sent={} lost={}",
+        c.rtt(),
+        path.cwnd,
+        path.sent_packets,
+        path.lost_packets
+    );
     c.close(0u32.into(), b"done");
     assert!(timeout(Duration::from_secs(5), pump).await??.is_err());
     Ok(())
@@ -462,7 +477,7 @@ async fn windows_quic_adapter() -> Result<()> {
     std::fs::write(
         &profile,
         format!(
-            "transport=quic\ninterface=AXPProfileQ\nserver={}\nidentity=client\nserver_name=localhost\naddress=10.241.97.1/30\nkill_switch=on\nreconnect=on\n",
+            "transport=quic\nquic_congestion=bbr\ninterface=AXPProfileQ\nserver={}\nidentity=client\nserver_name=localhost\naddress=10.241.97.1/30\nkill_switch=on\nreconnect=on\n",
             server.local_addr()?
         ),
     )?;

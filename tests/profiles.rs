@@ -193,6 +193,18 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             );
         }
     }
+    for (settings, valid) in [
+        ("transport=quic\nquic_congestion=newreno\n", true),
+        ("transport=auto\nquic_congestion=bbr\n", true),
+        ("transport=quic\nquic_congestion=unknown\n", false),
+        ("transport=tcp\nquic_congestion=cubic\n", false),
+    ] {
+        let result = check("10.0.0.1/30", settings);
+        assert_eq!(result.status.success(), valid, "{settings}: {result:?}");
+        if !valid {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("quic_congestion"));
+        }
+    }
     let dual = if cfg!(target_os = "linux") {
         "address6=fd72::1/128\nroutes6=fd73::/64\n"
     } else {

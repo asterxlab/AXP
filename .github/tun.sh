@@ -441,7 +441,7 @@ echo 'server_selection=adaptive' >>"$work/dual"
 echo 'quality_history=on' >>"$work/dual"
 echo 'backup_servers=10.93.0.2:9383@backup.cert' >>"$work/dual"
 sed -i 's/:9381/:9382/' "$work/dual"
-printf 'transport=quic\nrequired_delivery=independent\nreconnect=on\n' >>"$work/dual"
+printf 'transport=quic\nquic_congestion=newreno\nrequired_delivery=independent\nreconnect=on\n' >>"$work/dual"
 start_quic() {
     ip netns exec "$server" "$bin/axp-tun" quic-server "$work/$1" "10.93.0.2:$2" axp0 >"$work/server.log" 2>&1 &
     qs=$!
