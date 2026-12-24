@@ -1,0 +1,286 @@
+//! Experimental AXP IPv4 packet pipe over mutually authenticated WebSocket.
+use crate::{Result, ip, tls};
+use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
+use std::{
+    ffi::OsString,
+    io::{self, BufRead, Read, Write},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tungstenite::{
+    Error, Message, WebSocket,
+    client::IntoClientRequest,
+    handshake::server::{ErrorResponse, Request, Response},
+    http::{HeaderValue, StatusCode, header::SEC_WEBSOCKET_PROTOCOL},
+    protocol::WebSocketConfig,
+};
+
+const PATH: &str = "/axp";
+const SUBPROTOCOL: &str = "axp-ip.0.1";
+const TIMEOUT: Duration = Duration::from_secs(5);
+const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT\n\
+axp websocket client IDENTITY_DIR IP:PORT [SERVER_NAME]\n\
+Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
+
+fn config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(4096)
+        .write_buffer_size(0)
+        .max_write_buffer_size(4096)
+        .max_message_size(Some(ip::MTU))
+        .max_frame_size(Some(ip::MTU))
+}
+
+struct TimedSocket {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl TimedSocket {
+    fn new(socket: TcpStream) -> io::Result<Self> {
+        socket.set_nodelay(true)?;
+        Ok(Self {
+            socket,
+            deadline: Instant::now() + TIMEOUT,
+        })
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "AXP WebSocket deadline exceeded",
+            ));
+        }
+        Ok(remaining)
+    }
+}
+
+impl Read for TimedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.socket.read(buf)
+    }
+}
+
+impl Write for TimedSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+fn dial(
+    endpoint: SocketAddr,
+    server_name: &str,
+    tls: Arc<ClientConfig>,
+) -> Result<WebSocket<StreamOwned<ClientConnection, TimedSocket>>> {
+    let authority = match server_name.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, endpoint.port()).to_string(),
+        Err(_) => format!("{server_name}:{}", endpoint.port()),
+    };
+    let mut request = format!("wss://{authority}{PATH}").into_client_request()?;
+    request.headers_mut().insert(
+        SEC_WEBSOCKET_PROTOCOL,
+        HeaderValue::from_static(SUBPROTOCOL),
+    );
+    let mut tls = ClientConnection::new(tls, server_name.to_owned().try_into()?)?;
+    tls.set_buffer_limit(Some(crate::transport::TCP_TLS_BUFFER));
+    let socket = TimedSocket::new(TcpStream::connect_timeout(&endpoint, TIMEOUT)?)?;
+    let (wire, _) = tungstenite::client::client_with_config(
+        request,
+        StreamOwned::new(tls, socket),
+        Some(config()),
+    )
+    .map_err(|_| "AXP WebSocket client upgrade failed")?;
+    Ok(wire)
+}
+
+fn accept(
+    socket: TcpStream,
+    tls: Arc<ServerConfig>,
+) -> Result<WebSocket<StreamOwned<ServerConnection, TimedSocket>>> {
+    let mut tls = ServerConnection::new(tls)?;
+    tls.set_buffer_limit(Some(crate::transport::TCP_TLS_BUFFER));
+    let wire = StreamOwned::new(tls, TimedSocket::new(socket)?);
+    let upgrade = |request: &Request, mut response: Response| {
+        if request.uri().path_and_query().map(|path| path.as_str()) != Some(PATH)
+            || request
+                .headers()
+                .get(SEC_WEBSOCKET_PROTOCOL)
+                .map(HeaderValue::as_bytes)
+                != Some(SUBPROTOCOL.as_bytes())
+        {
+            let mut rejected = ErrorResponse::new(None);
+            *rejected.status_mut() = StatusCode::BAD_REQUEST;
+            return Err(rejected);
+        }
+        response.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static(SUBPROTOCOL),
+        );
+        Ok(response)
+    };
+    tungstenite::accept_hdr_with_config(wire, upgrade, Some(config()))
+        .map_err(|_| "AXP WebSocket server upgrade failed".into())
+}
+
+fn bridge<C>(
+    mut wire: WebSocket<StreamOwned<C, TimedSocket>>,
+    mut sending: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()>
+where
+    StreamOwned<C, TimedSocket>: Read + Write,
+{
+    loop {
+        wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+        if sending {
+            if input.fill_buf()?.is_empty() {
+                wire.get_mut().sock.deadline = Instant::now() + ip::session::Shutdown::BUDGET;
+                wire.close(None)?;
+                loop {
+                    match wire.read() {
+                        Ok(Message::Close(_)) | Err(Error::ConnectionClosed) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                        Ok(Message::Binary(_) | Message::Text(_)) => {
+                            return Err("data after AXP WebSocket close".into());
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            let data = ip::receive(input)?;
+            wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+            wire.send(Message::Binary(data.into()))?;
+            sending = false;
+            continue;
+        }
+        loop {
+            match wire.read()? {
+                Message::Binary(data) => {
+                    ip::send(output, &data)?;
+                    sending = true;
+                    break;
+                }
+                Message::Close(_) => {
+                    return match wire.flush() {
+                        Ok(()) | Err(Error::ConnectionClosed) => Ok(()),
+                        Err(error) => Err(error.into()),
+                    };
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return Err("AXP WebSocket expects a binary IP packet".into()),
+            }
+        }
+    }
+}
+
+pub fn command(args: Vec<OsString>) -> Result<()> {
+    if args == ["--help"] {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let [role, identity, address, options @ ..] = args.as_slice() else {
+        return Err(HELP.into());
+    };
+    let identity = Path::new(identity);
+    let endpoint = address.to_str().ok_or("invalid IP:PORT")?.parse()?;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    match (role.to_str(), options) {
+        (Some("server"), []) => {
+            let tls = tls::server(identity)?;
+            let listener = TcpListener::bind(endpoint)?;
+            eprintln!("READY {}", listener.local_addr()?);
+            let wire = accept(listener.accept()?.0, tls)?;
+            bridge(wire, false, &mut input, &mut output)
+        }
+        (Some("client"), [] | [_]) => {
+            let name = match options.first() {
+                Some(name) => name.to_str().ok_or("invalid server name")?,
+                None => "axp.test",
+            };
+            let (tls, _) = tls::tunnel_client(identity, None, name)?;
+            let wire = dial(endpoint, name, tls)?;
+            bridge(wire, true, &mut input, &mut output)
+        }
+        _ => Err(HELP.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tungstenite::protocol::frame::{
+        Frame,
+        coding::{Data, OpCode},
+    };
+
+    #[test]
+    fn reassembles_binary_packets_and_rejects_oversized_messages() -> Result<()> {
+        for size in [ip::MTU, ip::MTU + 1] {
+            let (client_tls, server_tls) = tls::configs(false, false)?;
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            let server = std::thread::spawn(move || -> Result<_> {
+                let wire = accept(listener.accept()?.0, server_tls)?;
+                let mut output = Vec::new();
+                let result = bridge(wire, false, &mut &[0, 0][..], &mut output);
+                Ok((result, output))
+            });
+            let mut client = dial(address, "axp.test", client_tls)?;
+            let mut packet = vec![0; size];
+            packet[0] = 0x45;
+            packet[2..4].copy_from_slice(&(size as u16).to_be_bytes());
+            for (part, opcode, fin) in [
+                (&packet[..20], Data::Binary, false),
+                (&packet[20..], Data::Continue, true),
+            ] {
+                client.send(Message::Frame(Frame::message(
+                    part.to_vec(),
+                    OpCode::Data(opcode),
+                    fin,
+                )))?;
+            }
+            if size == ip::MTU {
+                assert_eq!(client.read()?, Message::Binary(Vec::new().into()));
+                client.close(None)?;
+                assert!(matches!(client.read()?, Message::Close(_)));
+            }
+            let (result, output) = server.join().unwrap()?;
+            if size == ip::MTU {
+                result?;
+                assert_eq!(ip::receive(&mut output.as_slice())?, packet);
+            } else {
+                assert!(matches!(
+                    result.unwrap_err().downcast_ref::<Error>(),
+                    Some(Error::Capacity(_))
+                ));
+                assert!(output.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_untrusted_clients_before_websocket_upgrade() -> Result<()> {
+        let (client_tls, server_tls) = tls::configs(true, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            assert!(accept(listener.accept()?.0, server_tls).is_err());
+            Ok(())
+        });
+        assert!(dial(address, "axp.test", client_tls).is_err());
+        server.join().unwrap()
+    }
+}

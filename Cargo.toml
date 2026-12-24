@@ -16,3 +16,4 @@ time = "0.3"
 
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net", "sync"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

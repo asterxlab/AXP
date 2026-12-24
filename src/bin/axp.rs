@@ -11,6 +11,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   client     Configure or run an AXP client
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
+  websocket  Run the experimental mutually authenticated WebSocket packet pipe
   connect PROFILE     Start a Linux or Windows tunnel in the foreground
   check-profile PROFILE  Validate tunnel settings and identity offline
   disconnect PROFILE  Stop the managed tunnel
@@ -99,6 +100,11 @@ fn run() -> io::Result<i32> {
                 .map_err(|e| io::Error::other(e.to_string()));
         }
         Some("cert") => return certificate(args.collect()),
+        Some("websocket") => {
+            return axp_lab::websocket::command(args.collect())
+                .map(|()| 0)
+                .map_err(|error| io::Error::other(error.to_string()));
+        }
         Some("client") => "axp-client",
         Some("server") => "axp-server",
         Some("lab") => "axp-lab",
