@@ -217,6 +217,124 @@ fn latency_percentiles(samples: &mut [Duration]) -> [Duration; 3] {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn quic_datagram_limit_and_stream_fallback() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let (_client, _server, c, s) = pair(false, false).await?;
+        for ipv6 in [false, true] {
+            let limit = c.max_datagram_size().ok_or("missing DATAGRAM support")?;
+            if std::env::var_os("AXP_QUIC_LOW_MTU").is_some() {
+                assert!(
+                    limit <= 1280 - 20 - 8,
+                    "DATAGRAM limit {limit} exceeds path MTU"
+                );
+            }
+            let data = packet(limit.min(ip::MTU), ipv6);
+            assert_eq!(
+                quic::send(&c, Payload::parse(&data)?).await?,
+                Delivery::Datagram
+            );
+            assert_eq!(s.read_datagram().await?.as_ref(), data);
+
+            let limit = c.max_datagram_size().ok_or("missing DATAGRAM support")?;
+            if limit < ip::MTU {
+                let data = packet(limit + 1, ipv6);
+                assert_eq!(
+                    quic::send(&c, Payload::parse(&data)?).await?,
+                    Delivery::UniStream
+                );
+                let mut stream = s.accept_uni().await?;
+                assert_eq!(stream.read_to_end(ip::MTU).await?, data);
+                println!(
+                    "QUIC inner IPv{} DATAGRAM limit={limit}, stream payload={}",
+                    if ipv6 { 6 } else { 4 },
+                    data.len()
+                );
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "manual comparison on an isolated link"]
+async fn compare_quic_packet_delivery() -> Result<()> {
+    const COUNT: usize = 256;
+    const BYTES: usize = 800;
+    let (_client, _server, c, s) = timeout(Duration::from_secs(5), pair(false, false)).await??;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(COUNT * 2);
+    let pump = tokio::spawn(quic::pump(
+        s,
+        |_| Ok(0),
+        move |data| {
+            tx.try_send((data.to_vec(), Instant::now()))
+                .map_err(std::io::Error::other)
+        },
+    ));
+    let mut starts = [[None; COUNT]; 2];
+    timeout(Duration::from_secs(12), async {
+        for seq in 0..COUNT {
+            let mut data = packet(BYTES, false);
+            data[20] = seq as u8;
+            // Use the same payload size for both paths, regardless of AXP's automatic choice.
+            starts[0][seq] = Some(Instant::now());
+            c.send_datagram_wait(data.clone().into()).await?;
+            data[21] = 1;
+            starts[1][seq] = Some(Instant::now());
+            let mut stream = c.open_uni().await?;
+            stream.write_all(&data).await?;
+            stream.finish()?;
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+
+    let mut seen = [[false; COUNT]; 2];
+    let mut highest = [0; 2];
+    let mut reordered = [0; 2];
+    let mut samples = [Vec::new(), Vec::new()];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while let Ok(Some((data, arrived))) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        let seq = usize::from(data[20]);
+        let mode = usize::from(data[21]);
+        let mut expected = packet(BYTES, false);
+        expected[20] = data[20];
+        expected[21] = data[21];
+        assert_eq!(data, expected);
+        assert!(!seen[mode][seq], "duplicate {mode}/{seq}");
+        seen[mode][seq] = true;
+        reordered[mode] += usize::from(seq < highest[mode]);
+        highest[mode] = highest[mode].max(seq);
+        samples[mode].push(arrived.duration_since(starts[mode][seq].unwrap()));
+        if samples.iter().map(Vec::len).sum::<usize>() == COUNT * 2 {
+            break;
+        }
+    }
+    for (mode, label) in ["datagram", "stream"].into_iter().enumerate() {
+        let received = samples[mode].len();
+        assert!(received > 0, "no {label} packets arrived");
+        let [p50, p95, p99] = latency_percentiles(&mut samples[mode]);
+        println!(
+            "QUIC {label} payload={BYTES} sent={COUNT} received={received} missing={} reordered={} p50={p50:?} p95={p95:?} p99={p99:?}",
+            COUNT - received,
+            reordered[mode]
+        );
+    }
+    assert_eq!(samples[1].len(), COUNT, "missing stream packets");
+    if std::env::var_os("AXP_QUIC_ALLOW_LOSS").is_none() {
+        assert_eq!(
+            samples[0].len(),
+            COUNT,
+            "missing datagrams on the clean link"
+        );
+    }
+    c.close(0u32.into(), b"done");
+    assert!(timeout(Duration::from_secs(5), pump).await??.is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "manual authenticated setup comparison"]
 async fn compare_tcp_quic_setup() -> Result<()> {
     use axp_lab::transport::tcp::{self, Mode};
@@ -937,7 +1055,21 @@ async fn shared_stream_abort_never_delivers_a_partial_packet() -> Result<()> {
                 Some(complete.clone())
             );
             eprintln!(
-                "QUIC delivery while another stream has no FIN: {:?}",
+                "QUIC stream delivery while another stream has no FIN: {:?}",
+                started.elapsed()
+            );
+            let datagram = packet(100, ipv6);
+            let started = Instant::now();
+            assert_eq!(
+                quic::send(&c, Payload::parse(&datagram)?).await?,
+                Delivery::Datagram
+            );
+            assert_eq!(
+                timeout(Duration::from_secs(2), rx.recv()).await?,
+                Some(datagram)
+            );
+            eprintln!(
+                "QUIC DATAGRAM delivery while a stream has no FIN: {:?}",
                 started.elapsed()
             );
             stream.reset(1u32.into())?;

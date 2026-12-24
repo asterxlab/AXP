@@ -125,6 +125,30 @@ jobs:
               tc -s qdisc show dev lo
             ' bash "$loss" "$binary" | tee -a target/transport-setup-metrics.txt
           done
+      - name: Compare QUIC streams and DATAGRAM on a constrained link
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          binary=$(cargo +stable test --release --locked --test quic --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "quic" and .executable != null) | .executable')
+          test -x "$binary"
+          : > target/quic-delivery-metrics.txt
+          for loss in 0 3; do
+            sudo unshare --net bash -euc '
+              ip link set lo mtu 1280 up
+              tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
+              printf "QUIC link MTU 1280, delay 20 ms ±5 ms, loss %s%%\n" "$1"
+              if [[ "$1" == 0 ]]; then
+                AXP_QUIC_LOW_MTU=1 "$2" quic_datagram_limit_and_stream_fallback --exact --nocapture
+                "$2" shared_stream_abort_never_delivers_a_partial_packet --exact --nocapture
+              else
+                export AXP_QUIC_ALLOW_LOSS=1
+              fi
+              "$2" compare_quic_packet_delivery --ignored --exact --nocapture
+              tc -s qdisc show dev lo
+            ' bash "$loss" "$binary" | tee -a target/quic-delivery-metrics.txt
+          done
       - name: Retain TCP and QUIC link measurements
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -133,6 +157,7 @@ jobs:
           path: |
             target/transport-link-metrics.jsonl
             target/transport-setup-metrics.txt
+            target/quic-delivery-metrics.txt
           if-no-files-found: error
           retention-days: 7
       - name: Verify split DNS through a Linux tunnel
