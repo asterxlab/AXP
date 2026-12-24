@@ -317,6 +317,8 @@ address6=fd94::1/128
 routes6=fd94::2/128,fd96::/64
 kill_switch=on
 EOF
+sed '/^kill_switch=/a mtu=1280' "$work/dual" >"$work/dual-mtu"
+ip netns exec "$client" "$bin/axp" check-profile "$work/dual-mtu"
 for change in '/^server_name=/a required_delivery=independent' 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
     sed "$change" "$work/dual" >"$work/bad6"
     if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
@@ -336,7 +338,7 @@ test "$(ip -n "$client" -6 route show)" = "$routes6_before"
 ip netns exec "$client" "$bin/axp" release-guard "$work/bad6"
 ip -n "$client" -6 route del blackhole fd96::/64
 for action in crash disconnect; do
-    ip netns exec "$client" "$bin/axp" connect "$work/dual" &
+    ip netns exec "$client" "$bin/axp" connect "$work/dual-mtu" &
     managed=$!
     pids+=("$managed")
     for i in {1..60}; do
@@ -345,6 +347,7 @@ for action in crash disconnect; do
     done
     ip -n "$client" -6 route get fd96::1 | grep 'dev axp6'
     ip -n "$client" -6 route get fd94::2 | grep 'dev axp6'
+    ip -n "$client" -o link show axp6 | grep -F 'mtu 1280 '
     ip netns exec "$client" ping -6 -c 2 -w 6 fd94::2
     ip netns exec "$server" ping -6 -c 1 -W 2 fd94::1
     if [[ "$action" == crash ]]; then
@@ -354,7 +357,7 @@ for action in crash disconnect; do
         if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
         ip netns exec "$client" ping -6 -c 1 -W 2 fd95::2
     else
-        ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
+        ip netns exec "$client" "$bin/axp" disconnect "$work/dual-mtu"
         wait "$managed"
         ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
         ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2

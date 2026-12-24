@@ -78,6 +78,7 @@ struct Profile {
     independent: bool,
     transport: axp_lab::quic::Transport,
     address6: Option<std::net::Ipv6Addr>,
+    mtu: Option<usize>,
 }
 impl Profile {
     fn parse(path: &Path, text: &str) -> Result<Self> {
@@ -106,6 +107,7 @@ impl Profile {
         let requirement = fields.remove("required_delivery");
         let independent = requirement == Some("independent");
         let transport = axp_lab::quic::Transport::profile(fields.remove("transport"), requirement)?;
+        let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let server_ca = fields.remove("server_ca").map(str::to_owned);
         let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
@@ -138,6 +140,7 @@ impl Profile {
             independent,
             transport,
             address6,
+            mtu,
         })
     }
 }
@@ -207,6 +210,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 profile.endpoint,
                 guard.as_ref(),
                 profile.address6,
+                profile.mtu.unwrap_or(axp_core::ip::MTU),
             )
         })
     };
@@ -220,6 +224,8 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 use axp_lab::transport::tcp::{self, Mode};
                 let mode = if profile.address6.is_some() {
                     Mode::Dual
+                } else if profile.mtu.is_some() {
+                    Mode::Ipv4Settings
                 } else {
                     Mode::Legacy
                 };
@@ -230,18 +236,15 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     mode,
                     || stop.wait(0),
                 )?;
-                let adapter = activate()?;
                 if let Some(sample) = observation {
                     sample.connected();
                 }
-                if profile.address6.is_some() {
-                    super::dual::pump(
-                        adapter,
-                        tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
-                        || stop.wait(0),
-                    )
+                if profile.address6.is_some() || profile.mtu.is_some() {
+                    let stream =
+                        tcp::Session::new(conn, socket, profile.mtu.unwrap_or(axp_core::ip::MTU))?;
+                    super::dual::pump(activate()?, stream, || stop.wait(0))
                 } else {
-                    adapter.pump(tcp::LegacySession::new(conn, socket)?, || stop.wait(0))
+                    activate()?.pump(tcp::LegacySession::new(conn, socket)?, || stop.wait(0))
                 }
             };
             use axp_lab::quic::{Managed, Transport};

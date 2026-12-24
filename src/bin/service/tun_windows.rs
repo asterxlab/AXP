@@ -22,10 +22,17 @@ const HELP: &str = "axp connect|check-profile|disconnect PROFILE\naxp tun client
 fn connect(
     server: bool,
     dual: bool,
+    adapter: bool,
     dir: &Path,
     endpoint: SocketAddr,
 ) -> Result<(Connection, TcpStream)> {
-    let mode = if dual { Mode::Dual } else { Mode::Legacy };
+    let mode = if dual {
+        Mode::Dual
+    } else if server && adapter {
+        Mode::Ipv4SettingsOrLegacy
+    } else {
+        Mode::Legacy
+    };
     if server {
         let config = mode.server(tls::server(dir)?);
         let listener = TcpListener::bind(endpoint)?;
@@ -93,8 +100,9 @@ pub fn run() -> Result<()> {
         };
         let device = axp_lab::transport::SessionDevice::default();
         let activate = || {
-            device
-                .activate(|| wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6))
+            device.activate(|| {
+                wintun::Adapter::open(name, cidr, endpoint, guard.as_ref(), address6, ip::MTU)
+            })
         };
         if role.starts_with("quic-") {
             return axp_lab::quic::run_with_device(
@@ -109,9 +117,9 @@ pub fn run() -> Result<()> {
         if server {
             activate()?;
         }
-        let (conn, socket) = connect(server, address6.is_some(), dir.as_ref(), endpoint)?;
+        let (conn, socket) = connect(server, address6.is_some(), true, dir.as_ref(), endpoint)?;
         let adapter = activate()?;
-        if address6.is_some() {
+        if conn.alpn_protocol().is_some_and(tcp::is_duplex) {
             return dual::pump(
                 adapter,
                 tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
@@ -128,6 +136,6 @@ pub fn run() -> Result<()> {
         "pipe-client" => false,
         _ => return Err(HELP.into()),
     };
-    let (conn, socket) = connect(server, false, dir.as_ref(), endpoint.parse()?)?;
+    let (conn, socket) = connect(server, false, false, dir.as_ref(), endpoint.parse()?)?;
     bridge(tcp::LegacySession::new(conn, socket)?)
 }

@@ -364,6 +364,18 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         _ => return Err("address6 and routes6 must be configured together".into()),
     };
     let dual = ipv6.is_some();
+    let mtu = transport.profile_mtu(fields.remove("mtu"), dual)?;
+    if mtu.is_none() && transport != Transport::Quic {
+        super::linux::environment_mtu(dual)?;
+    }
+    use axp_lab::transport::tcp::Mode;
+    let tcp_mode = if dual {
+        Mode::Dual
+    } else if mtu.is_some() {
+        Mode::Ipv4Settings
+    } else {
+        Mode::Ipv4
+    };
     let dns = fields
         .remove("dns")
         .map(str::parse::<Ipv4Addr>)
@@ -469,7 +481,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 let interface = interface.as_str();
                 let cidr = cidr.as_str();
                 let networks: Vec<_> = routes.split(',').map(str::trim).collect();
-                let device = super::linux::configured(interface, cidr)?;
+                let device = super::linux::configured_with_mtu(
+                    interface,
+                    cidr,
+                    mtu.unwrap_or(axp_core::ip::MTU),
+                )?;
                 if protect {
                     worker_guard.install(
                         interface,
@@ -514,7 +530,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                         target.config.0.clone(),
                         target.address,
                         target.config.1.clone(),
-                        dual,
+                        tcp_mode,
+                        mtu,
                         observation,
                     )
                 };

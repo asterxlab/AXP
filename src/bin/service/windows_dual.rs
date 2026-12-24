@@ -32,8 +32,9 @@ pub(super) fn pump(
     mut stream: impl DuplexIo,
     stop: impl Fn() -> Result<bool>,
 ) -> Result<()> {
-    if stream.version() != duplex::Version::V5 {
-        return Err("dual stack requires AXP-IP 0.5".into());
+    let version = stream.version();
+    if !version.has_settings() {
+        return Err("managed MTU requires AXP-IP 0.4 or 0.5".into());
     }
     let settings = stream.settings();
     let mut hb = if settings.heartbeat {
@@ -50,7 +51,12 @@ pub(super) fn pump(
     let mut frame = [0; duplex::MAX_FRAME_LEN];
     let mut shutdown = session::Shutdown::default();
     let mut stats = super::shutdown_stats::ShutdownStats::default();
-    eprintln!("AXP adapter ready (AXP-IP/0.5)");
+    let protocol = if version == duplex::Version::V5 {
+        "0.5"
+    } else {
+        "0.4"
+    };
+    eprintln!("AXP adapter ready (AXP-IP/{protocol})");
     loop {
         let mut busy = false;
         if shutdown.deadline().is_none()
@@ -73,7 +79,7 @@ pub(super) fn pump(
             if stream.wants_write() {
                 break;
             }
-            let event = match decoder.read_v5(&mut stream) {
+            let event = match version.read(&mut decoder, &mut stream) {
                 Ok(e) => e,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -127,7 +133,9 @@ pub(super) fn pump(
                 let payload = &packet[..n];
                 if let Ok(p) = ip::Packet::parse(payload) {
                     stream.queue(duplex::encode_into(p, &mut frame))?;
-                } else if let Ok(p) = ip::PacketV6::parse(payload) {
+                } else if version == duplex::Version::V5
+                    && let Ok(p) = ip::PacketV6::parse(payload)
+                {
                     stream.queue(duplex::encode_v6_into(p, &mut frame))?;
                 }
                 busy = true;

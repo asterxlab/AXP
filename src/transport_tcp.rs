@@ -16,6 +16,8 @@ use std::{
 pub enum Mode {
     Legacy,
     Ipv4,
+    Ipv4Settings,
+    Ipv4SettingsOrLegacy,
     Dual,
     Mixed,
 }
@@ -24,6 +26,8 @@ impl Mode {
         match self {
             Self::Legacy => vec![ip::ALPN.to_vec()],
             Self::Ipv4 => ip::protocols(),
+            Self::Ipv4Settings => vec![ip::session::ALPN.to_vec()],
+            Self::Ipv4SettingsOrLegacy => vec![ip::session::ALPN.to_vec(), ip::ALPN.to_vec()],
             Self::Dual => vec![ip::duplex::DUAL_ALPN.to_vec()],
             Self::Mixed => {
                 let mut list = ip::protocols();

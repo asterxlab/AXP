@@ -311,13 +311,14 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         ctx.load_cert_chain(root / "cert.pem", root / "key.pem")
         return ctx
 
-    def dual_echo(ctx, listener, replies, interrupt=False, crossed=False):
+    def dual_echo(ctx, listener, replies, interrupt=False, crossed=False, mtu=1400):
         with listener.accept()[0] as sock, ctx.wrap_socket(sock, server_side=True) as tls:
             assert tls.selected_alpn_protocol() == "axp-ip/0.5"
             tls.settimeout(15)
             with tls.makefile("rb") as reader:
-                assert reader.read(7) == bytes.fromhex("00050605780001")
-                tls.sendall(bytes.fromhex("00050705780001"))
+                settings = struct.pack("!HH", mtu, 1)
+                assert reader.read(7) == bytes.fromhex("000506") + settings
+                tls.sendall(bytes.fromhex("000507") + settings)
                 tls.sendall(bytes.fromhex("0009010000000000000001"))
                 while True:
                     prefix = reader.read(2)
@@ -367,14 +368,14 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
 
             def reconnect_server():
                 with listener:
-                    dual_echo(ctx, listener, replies, interrupt=True)
-                    dual_echo(ctx, listener, replies)
+                    dual_echo(ctx, listener, replies, interrupt=True, mtu=1280)
+                    dual_echo(ctx, listener, replies, mtu=1280)
 
             worker = threading.Thread(target=reconnect_server, daemon=True)
             worker.start()
             configure(f"127.0.0.1:{listener.getsockname()[1]}", "AXPDual")
             with profile.open("a", encoding="utf-8") as f:
-                f.write("address6=fd71:93::1/64\nreconnect=on\n")
+                f.write("address6=fd71:93::1/64\nreconnect=on\nmtu=1280\n")
             managed = subprocess.Popen(connect, stderr=subprocess.PIPE)
             stack.callback(stop, managed)
             sessions = 0
@@ -393,6 +394,10 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             else:
                 raise RuntimeError("dual-stack automatic reconnection failed")
             assert retried
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "$interfaces = @(Get-NetIPInterface -InterfaceAlias AXPDual); "
+                            "if ($interfaces.Count -ne 2 -or $interfaces.NlMtu -ne 1280) { exit 1 }"],
+                           check=True, timeout=10)
             time.sleep(4)
             ping(1, replies, True)
             subprocess.run(["ping.exe", "-6", "-n", "1", "-w", "4000", "-S", "fd71:93::1", "fd71:93::2"], check=True, timeout=7)

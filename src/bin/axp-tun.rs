@@ -89,11 +89,15 @@ mod linux {
     }
 
     pub(super) fn configured(interface: &str, cidr: &str) -> Result<File> {
+        configured_with_mtu(interface, cidr, ip::MTU)
+    }
+
+    pub(super) fn configured_with_mtu(interface: &str, cidr: &str, mtu: usize) -> Result<File> {
         let (address, mask) = validate_adapter(interface, cidr)?;
         let address = std::net::Ipv4Addr::from(address);
         let prefix = mask.count_ones();
         let cidr = format!("{address}/{prefix}");
-        let mtu = ip::MTU.to_string();
+        let mtu = mtu.to_string();
         // The last descriptor closing deletes this new interface until persistence is enabled.
         let device = attach(interface, true)?;
         for args in [
@@ -230,15 +234,21 @@ mod linux {
         cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
-        dual: bool,
+        mode: Mode,
+        mtu: Option<usize>,
         observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
-        let mode = if dual { Mode::Dual } else { Mode::Ipv4 };
         let (conn, socket) = tcp::dial_until(cfg, address, server_name, mode, || {
             Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed))
         })?;
         if let Some(sample) = observation {
             sample.connected();
+        }
+        if let Some(mtu) = mtu {
+            let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
+            eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
+            let stream = tcp::Session::new(conn, socket, mtu)?;
+            return run_duplex(&mut activate()?, stream);
         }
         session(&mut activate()?, conn, socket)
     }
@@ -261,7 +271,8 @@ mod linux {
                 cfg.clone(),
                 address,
                 server_name.clone(),
-                dual,
+                if dual { Mode::Dual } else { Mode::Ipv4 },
+                None,
                 None,
             ) {
                 if axp_lab::transport::classify(error.as_ref())
@@ -285,28 +296,38 @@ mod linux {
             .and_then(ip::duplex::Version::from_alpn)
             .is_some_and(ip::duplex::Version::has_settings)
         {
-            match std::env::var("AXP_MTU") {
-                Ok(value) => value.parse()?,
-                Err(std::env::VarError::NotPresent) => ip::MTU,
-                Err(e) => return Err(e.into()),
-            }
+            environment_mtu(conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN))?.unwrap_or(ip::MTU)
         } else {
             ip::MTU
         };
         tcp::Session::new(conn, socket, mtu)
     }
 
+    pub(super) fn environment_mtu(dual: bool) -> Result<Option<usize>> {
+        let mtu = match std::env::var("AXP_MTU") {
+            Ok(value) => value.parse().map_err(|_| "invalid AXP_MTU")?,
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        axp_lab::transport::validate_mtu(mtu, dual)?;
+        Ok(Some(mtu))
+    }
+
+    fn run_duplex(tunnel: &mut File, stream: tcp::Session) -> Result<()> {
+        super::duplex::run(
+            tunnel,
+            stream,
+            |tun, p| deliver(tun, p.bytes()),
+            |_| true,
+            None,
+        )
+    }
+
     fn session(tunnel: &mut File, conn: Connection, socket: TcpStream) -> Result<()> {
         let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
         eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
         if tcp::is_duplex(protocol) {
-            return super::duplex::run(
-                tunnel,
-                duplex_session(conn, socket)?,
-                |tun, p| deliver(tun, p.bytes()),
-                |_| true,
-                None,
-            );
+            return run_duplex(tunnel, duplex_session(conn, socket)?);
         }
         let mut exchange = tcp::LegacySession::new(conn, socket)?;
         let mut buffer = [0u8; ip::MTU + 1];

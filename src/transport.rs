@@ -92,6 +92,19 @@ pub enum Transport {
     Auto,
 }
 impl Transport {
+    /// Managed profiles require an MTU-capable TCP protocol for an explicit MTU.
+    pub fn profile_mtu(self, value: Option<&str>, ipv6: bool) -> Result<Option<usize>> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if self != Self::Tcp {
+            return Err("mtu requires transport=tcp".into());
+        }
+        let mtu = value.parse().map_err(|_| "invalid profile mtu")?;
+        validate_mtu(mtu, ipv6)?;
+        Ok(Some(mtu))
+    }
+
     pub fn parse(value: Option<&str>) -> Result<Self> {
         match value {
             None | Some("tcp") => Ok(Self::Tcp),
@@ -100,6 +113,16 @@ impl Transport {
             _ => Err("transport must be tcp, quic or auto".into()),
         }
     }
+}
+
+pub fn validate_mtu(mtu: usize, ipv6: bool) -> Result<()> {
+    use axp_core::ip::session::{IPV6_MIN_MTU, Settings};
+
+    Settings::local(mtu).map_err(|_| "MTU must be 576..1400")?;
+    if ipv6 && mtu < IPV6_MIN_MTU {
+        return Err("IPv6 requires MTU of at least 1280".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

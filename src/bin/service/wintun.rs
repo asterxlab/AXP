@@ -90,8 +90,16 @@ impl Adapter {
         endpoint: std::net::SocketAddr,
         guard: Option<&super::guard::Guard>,
         address6: Option<std::net::Ipv6Addr>,
+        mtu: usize,
     ) -> Result<Self> {
-        Self::open_with_configuration(name, cidr, endpoint, guard, address6, Self::configure)
+        Self::open_with_configuration(
+            name,
+            cidr,
+            endpoint,
+            guard,
+            address6,
+            |index, local, mask, address6| Self::configure(index, local, mask, address6, mtu),
+        )
     }
 
     fn open_with_configuration(
@@ -120,6 +128,7 @@ impl Adapter {
         local: std::net::Ipv4Addr,
         mask: u32,
         address6: Option<std::net::Ipv6Addr>,
+        mtu: usize,
     ) -> Result<()> {
         let system = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
         let netsh = std::path::PathBuf::from(system).join("System32/netsh.exe");
@@ -128,7 +137,7 @@ impl Adapter {
                 "set".to_string(),
                 "subinterface".into(),
                 index.to_string(),
-                format!("mtu={}", ip::MTU),
+                format!("mtu={mtu}"),
                 "store=active".into(),
             ],
             vec![
@@ -156,7 +165,7 @@ impl Adapter {
                     "set".to_string(),
                     "subinterface".into(),
                     index.to_string(),
-                    format!("mtu={}", ip::MTU),
+                    format!("mtu={mtu}"),
                     "store=active".into(),
                 ],
                 vec![

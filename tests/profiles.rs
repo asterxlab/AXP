@@ -193,6 +193,40 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             );
         }
     }
+    let dual = if cfg!(target_os = "linux") {
+        "address6=fd72::1/128\nroutes6=fd73::/64\n"
+    } else {
+        "address6=fd72::1/64\n"
+    };
+    for (settings, error) in [
+        ("mtu=576\n".into(), None),
+        (format!("{dual}mtu=1280\n"), None),
+        (format!("{dual}mtu=1279\n"), Some("IPv6 requires MTU")),
+        ("mtu=1401\n".into(), Some("MTU must be 576..1400")),
+        ("mtu=575\n".into(), Some("MTU must be 576..1400")),
+        ("mtu=bad\n".into(), Some("invalid profile mtu")),
+        (
+            "transport=quic\nmtu=1300\n".into(),
+            Some("mtu requires transport=tcp"),
+        ),
+        (
+            "transport=auto\nmtu=1300\n".into(),
+            Some("mtu requires transport=tcp"),
+        ),
+    ] {
+        let result = check("10.0.0.1/30", &settings);
+        assert_eq!(
+            result.status.success(),
+            error.is_none(),
+            "{settings}: {result:?}"
+        );
+        if let Some(error) = error {
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(error),
+                "{result:?}"
+            );
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         let routed_backup = check("10.0.0.1/30", "backup_servers=198.51.100.8:9380\n");

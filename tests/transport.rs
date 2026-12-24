@@ -430,6 +430,18 @@ fn negotiated_mtu_matches_on_both_tls_endpoints() -> Result<()> {
         assert_eq!(selected, peer.join().unwrap()?);
         assert_eq!(selected.mtu, mtu);
     }
+    let (cc, sc) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let peer = thread::spawn(move || -> Result<_> {
+        let (mut conn, mut socket) =
+            tcp::accept(Mode::Ipv4SettingsOrLegacy.server(sc), listener.accept()?.0)?;
+        tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)
+    });
+    let (mut conn, mut socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4Settings)?;
+    let selected = tcp::negotiate_session(&mut conn, &mut socket, 1300)?;
+    assert_eq!(selected, peer.join().unwrap()?);
+    assert_eq!(selected.mtu, 1300);
     Ok(())
 }
 
