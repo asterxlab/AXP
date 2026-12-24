@@ -1,6 +1,7 @@
 //! Drive both stream directions without blocking the other on an idle TUN or socket.
 use axp_core::ip::{self, Packet};
 use axp_lab::Result;
+use axp_lab::failover::{Observation, SessionHeartbeat};
 use axp_lab::transport::{DuplexIo, IncompleteShutdown};
 use std::fs::File;
 use std::io::{self, Read};
@@ -27,9 +28,18 @@ pub fn run(
     deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
+    observation: Option<&Observation>,
 ) -> Result<()> {
     let mut shutdown = session::Shutdown::default();
-    let result = drive(tun, stream, deliver, outgoing, policy6, &mut shutdown);
+    let result = drive(
+        tun,
+        stream,
+        deliver,
+        outgoing,
+        policy6,
+        observation,
+        &mut shutdown,
+    );
     if shutdown.local() {
         return result.map_err(|error| IncompleteShutdown(error).into());
     }
@@ -42,9 +52,10 @@ fn drive(
     mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
+    observation: Option<&Observation>,
     shutdown: &mut session::Shutdown,
 ) -> Result<()> {
-    use ip::heartbeat::{Frame, Heartbeat};
+    use ip::heartbeat::Frame;
     use std::time::{Duration, Instant};
     let interval = |key, default| -> Result<Duration> {
         let n = match std::env::var(key) {
@@ -60,10 +71,11 @@ fn drive(
     let settings = stream.settings();
     let mut stats = crate::shutdown_stats::ShutdownStats::default();
     let mut heartbeat = if settings.heartbeat {
-        Some(Heartbeat::new(
+        Some(SessionHeartbeat::new(
             Instant::now(),
             interval("AXP_IDLE_MS", 15000)?,
             interval("AXP_PONG_TIMEOUT_MS", 5000)?,
+            observation,
         )?)
     } else {
         None
@@ -358,6 +370,7 @@ mod tests {
                 Err(err)
             },
             |_| true,
+            None,
             None,
         );
         let elapsed = stop_at.map(|started| started.elapsed());

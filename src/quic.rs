@@ -444,6 +444,11 @@ impl Managed {
                     }
                     write(data)
                 };
+                let measured = std::cell::OnceCell::new();
+                let report = |connection: &Connection, sample: &crate::failover::Observation| {
+                    let path = connection.stats().path;
+                    sample.path(connection.rtt(), path.lost_packets, path.sent_packets);
+                };
                 let session = async {
                     let connecting = endpoint.connect(self.endpoint, &self.name)?;
                     let deadline = Duration::from_secs(if automatic { 3 } else { 8 });
@@ -461,17 +466,14 @@ impl Managed {
                     activate()?;
                     if let Some(sample) = observation {
                         sample.connected();
-                        let report = || {
-                            let path = conn.stats().path;
-                            sample.path(conn.rtt(), path.lost_packets, path.sent_packets);
-                        };
+                        let connection = measured.get_or_init(|| conn.clone());
                         let transfer =
                             pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None);
                         tokio::pin!(transfer);
                         loop {
                             tokio::select! {
-                                result = &mut transfer => {report();result?;break;}
-                                _ = tokio::time::sleep(Duration::from_secs(15)) => report(),
+                                result = &mut transfer => {report(connection, sample);result?;break;}
+                                _ = tokio::time::sleep(Duration::from_secs(15)) => report(connection, sample),
                             }
                         }
                     } else {
@@ -489,6 +491,9 @@ impl Managed {
                     biased;
                     stopped=shutdown=>{
                         stopped?;
+                        if let (Some(connection), Some(sample)) = (measured.get(), observation) {
+                            report(connection, sample);
+                        }
                         endpoint.close(0u32.into(),b"disconnect");
                         let _=timeout(Duration::from_millis(500),endpoint.wait_idle()).await;
                         Ok(Outcome::Stopped)

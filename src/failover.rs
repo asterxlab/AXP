@@ -1,6 +1,8 @@
 //! Ordered and adaptive server selection for managed tunnel profiles.
 use crate::{Result, tls};
+use axp_core::ip::heartbeat::{Control, Frame, Heartbeat};
 use std::{
+    io,
     net::SocketAddr,
     path::Path,
     sync::Arc,
@@ -203,12 +205,32 @@ impl PathRtt {
     }
 }
 
+#[derive(Default)]
+struct PacketWindow {
+    previous: std::cell::Cell<(u64, u64)>,
+}
+
+impl PacketWindow {
+    fn record(&self, lost: u64, sent: u64) -> Option<(u64, u64)> {
+        let (previous_lost, previous_sent) = self.previous.replace((lost, sent));
+        Some((
+            lost.checked_sub(previous_lost)?,
+            sent.checked_sub(previous_sent)?,
+        ))
+    }
+}
+
+fn loss_basis_points(lost: u64, sent: u64) -> Option<u64> {
+    (sent != 0 && lost <= sent).then(|| (u128::from(lost) * 10_000 / u128::from(sent)) as u64)
+}
+
 /// Observations are scoped to one dial, including any automatic TCP fallback.
 pub struct Observation {
     started: Instant,
     index: usize,
     cost: std::cell::Cell<Option<u64>>,
     path_rtt: PathRtt,
+    path_packets: PacketWindow,
 }
 
 impl Observation {
@@ -218,6 +240,7 @@ impl Observation {
             index: index + 1,
             cost: std::cell::Cell::new(None),
             path_rtt: PathRtt::default(),
+            path_packets: PacketWindow::default(),
         }
     }
     pub fn connected(&self) {
@@ -227,7 +250,7 @@ impl Observation {
     }
     /// Scores the path using Quinn's RTT estimate and cumulative QUIC packet counters.
     pub(crate) fn path(&self, rtt: Duration, lost: u64, sent: u64) {
-        let loss = (u128::from(lost) * 10000 / u128::from(sent.max(1))).min(10000) as u64;
+        let loss = (u128::from(lost) * 10_000 / u128::from(sent.max(1))).min(10_000) as u64;
         let ms = rtt.as_millis() as u64;
         self.cost.set(Some(ms.min(30000) + loss / 2));
         let variation = match self.path_rtt.record(Instant::now(), rtt) {
@@ -238,9 +261,109 @@ impl Observation {
             ),
             None => "rtt_delta_us=na sample_interval_us=na".into(),
         };
+        let window = self.path_packets.record(lost, sent);
+        let window_loss = window.and_then(|(lost, sent)| loss_basis_points(lost, sent));
         eprintln!(
-            "AXP health server={} rtt_ms={ms} lost={lost} sent={sent} {variation}",
-            self.index
+            "AXP health server={} rtt_ms={ms} lost={lost} sent={sent} {variation} source=quic_path rtt_us={} window_lost={} window_sent={} window_loss_bp={}",
+            self.index,
+            rtt.as_micros(),
+            optional_number(window.map(|(lost, _)| lost)),
+            optional_number(window.map(|(_, sent)| sent)),
+            optional_number(window_loss),
+        );
+    }
+}
+
+fn optional_number(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "na".into(), |value| value.to_string())
+}
+
+#[derive(Default)]
+struct HeartbeatSamples {
+    pending: Option<Instant>,
+    acknowledged: u64,
+    missing: u64,
+    rtt: PathRtt,
+}
+
+impl HeartbeatSamples {
+    fn complete(&mut self, now: Instant, acknowledged: bool) -> Option<Duration> {
+        let sent = self.pending.take()?;
+        if acknowledged {
+            self.acknowledged += 1;
+            Some(now.duration_since(sent))
+        } else {
+            self.missing += 1;
+            None
+        }
+    }
+}
+
+/// Measures the time from producing an application PING to accepting its PONG.
+/// The heartbeat state machine validates the nonce and deadline before sampling.
+pub struct SessionHeartbeat<'a> {
+    wire: Heartbeat,
+    observation: Option<&'a Observation>,
+    samples: HeartbeatSamples,
+}
+
+impl<'a> SessionHeartbeat<'a> {
+    pub fn new(
+        now: Instant,
+        idle: Duration,
+        timeout: Duration,
+        observation: Option<&'a Observation>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            wire: Heartbeat::new(now, idle, timeout)?,
+            observation,
+            samples: HeartbeatSamples::default(),
+        })
+    }
+
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.wire.remaining(now)
+    }
+
+    pub fn tick(&mut self, now: Instant) -> io::Result<Option<Control>> {
+        let result = self.wire.tick(now);
+        match &result {
+            Ok(Some(_)) => self.samples.pending = Some(now),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => self.report(now, false),
+            _ => {}
+        }
+        result
+    }
+
+    pub fn received(&mut self, now: Instant, frame: &Frame<'_>) -> io::Result<Option<Control>> {
+        let result = self.wire.received(now, frame);
+        match &result {
+            Ok(_) if matches!(frame, Frame::Pong(_)) => self.report(now, true),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => self.report(now, false),
+            _ => {}
+        }
+        result
+    }
+
+    fn report(&mut self, now: Instant, acknowledged: bool) {
+        if self.samples.pending.is_none() {
+            return;
+        }
+        let rtt = self.samples.complete(now, acknowledged);
+        let Some(observation) = self.observation else {
+            return;
+        };
+        let variation = rtt.and_then(|rtt| self.samples.rtt.record(now, rtt));
+        let completed = self.samples.acknowledged + self.samples.missing;
+        eprintln!(
+            "AXP health server={} source=tcp_heartbeat rtt_us={} rtt_delta_us={} sample_interval_us={} pong_acked={} pong_missing={} missing_pong_bp={}",
+            observation.index,
+            optional_number(rtt.map(|rtt| rtt.as_micros())),
+            optional_number(variation.map(|(_, delta)| delta.as_micros())),
+            optional_number(variation.map(|(interval, _)| interval.as_micros())),
+            self.samples.acknowledged,
+            self.samples.missing,
+            optional_number(loss_basis_points(self.samples.missing, completed)),
         );
     }
 }
@@ -353,7 +476,6 @@ pub fn run_selected<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io;
     #[test]
     fn retry_diagnostics_use_only_fixed_failure_labels() {
         for (kind, label) in [
@@ -397,6 +519,53 @@ mod tests {
             next.path_rtt.record(start + us(16_000_125), us(625)),
             Some((us(125), us(125)))
         );
+    }
+
+    #[test]
+    fn quic_packet_windows_keep_counts_when_the_ratio_is_undefined() {
+        let window = PacketWindow::default();
+        assert_eq!(window.record(2, 8), Some((2, 8)));
+        assert_eq!(window.record(3, 8), Some((1, 0)));
+        assert_eq!(window.record(6, 10), Some((3, 2)));
+        assert_eq!(window.record(0, 0), None);
+        assert_eq!(window.record(1, 10), Some((1, 10)));
+        assert_eq!(loss_basis_points(1, 10), Some(1000));
+        assert_eq!(loss_basis_points(0, 10), Some(0));
+        assert_eq!(loss_basis_points(1, 0), None);
+        assert_eq!(loss_basis_points(3, 2), None);
+    }
+
+    #[test]
+    fn tcp_heartbeat_counts_only_matching_or_expired_probes() -> Result<()> {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let observation = Observation::new(0);
+        let mut heartbeat = SessionHeartbeat::new(start, ms(10), ms(20), Some(&observation))?;
+        assert!(heartbeat.tick(start + ms(9))?.is_none());
+        assert!(heartbeat.tick(start + ms(10))?.is_some());
+        assert!(
+            heartbeat
+                .received(start + ms(11), &Frame::Pong(99))
+                .is_err()
+        );
+        assert_eq!(heartbeat.samples.acknowledged, 0);
+        heartbeat.received(start + ms(14), &Frame::Pong(1))?;
+        assert_eq!(heartbeat.samples.acknowledged, 1);
+        assert_eq!(heartbeat.samples.pending, None);
+        assert_eq!(
+            heartbeat.samples.rtt.previous.get(),
+            Some((start + ms(14), ms(4)))
+        );
+        assert!(heartbeat.tick(start + ms(24))?.is_some());
+        for _ in 0..2 {
+            assert!(matches!(
+                heartbeat.tick(start + ms(44)),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut
+            ));
+        }
+        assert_eq!(heartbeat.samples.missing, 1);
+        assert_eq!(loss_basis_points(1, 2), Some(5000));
+        Ok(())
     }
 
     #[test]

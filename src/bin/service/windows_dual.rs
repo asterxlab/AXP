@@ -1,10 +1,11 @@
 use super::wintun::{Adapter, ERROR_BUFFER_OVERFLOW};
 use axp_core::ip::{
     self, duplex,
-    heartbeat::{Frame, Heartbeat},
+    heartbeat::Frame,
     session::{self, Event, Fault},
 };
 use axp_lab::Result;
+use axp_lab::failover::{Observation, SessionHeartbeat};
 use axp_lab::transport::{DuplexIo, IncompleteShutdown};
 use std::{
     io,
@@ -31,9 +32,10 @@ pub(super) fn pump(
     adapter: &Adapter,
     stream: impl DuplexIo,
     stop: impl Fn() -> Result<bool>,
+    observation: Option<&Observation>,
 ) -> Result<()> {
     let mut shutdown = session::Shutdown::default();
-    let result = drive(adapter, stream, stop, &mut shutdown);
+    let result = drive(adapter, stream, stop, observation, &mut shutdown);
     if shutdown.local() {
         return result.map_err(|error| IncompleteShutdown(error).into());
     }
@@ -44,6 +46,7 @@ fn drive(
     adapter: &Adapter,
     mut stream: impl DuplexIo,
     stop: impl Fn() -> Result<bool>,
+    observation: Option<&Observation>,
     shutdown: &mut session::Shutdown,
 ) -> Result<()> {
     let version = stream.version();
@@ -52,10 +55,11 @@ fn drive(
     }
     let settings = stream.settings();
     let mut hb = if settings.heartbeat {
-        Some(Heartbeat::new(
+        Some(SessionHeartbeat::new(
             Instant::now(),
             Duration::from_secs(15),
             Duration::from_secs(10),
+            observation,
         )?)
     } else {
         None

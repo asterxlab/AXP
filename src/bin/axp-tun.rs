@@ -211,7 +211,7 @@ mod linux {
                 loop {
                     let (socket, _) = listener.accept()?;
                     if let Err(error) = tcp::accept(cfg.clone(), socket)
-                        .and_then(|(conn, socket)| session(&mut tunnel, conn, socket))
+                        .and_then(|(conn, socket)| session(&mut tunnel, conn, socket, None))
                     {
                         let reason = axp_lab::failover::diagnostic_label(error.as_ref());
                         eprintln!("AXP-IP server session ended: {reason}");
@@ -248,9 +248,9 @@ mod linux {
             let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
             eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
             let stream = tcp::Session::new(conn, socket, mtu)?;
-            return run_duplex(&mut activate()?, stream);
+            return run_duplex(&mut activate()?, stream, observation);
         }
-        session(&mut activate()?, conn, socket)
+        session(&mut activate()?, conn, socket, observation)
     }
 
     pub(super) fn client(
@@ -313,21 +313,31 @@ mod linux {
         Ok(Some(mtu))
     }
 
-    fn run_duplex(tunnel: &mut File, stream: tcp::Session) -> Result<()> {
+    fn run_duplex(
+        tunnel: &mut File,
+        stream: tcp::Session,
+        observation: Option<&axp_lab::failover::Observation>,
+    ) -> Result<()> {
         super::duplex::run(
             tunnel,
             stream,
             |tun, p| deliver(tun, p.bytes()),
             |_| true,
             None,
+            observation,
         )
     }
 
-    fn session(tunnel: &mut File, conn: Connection, socket: TcpStream) -> Result<()> {
+    fn session(
+        tunnel: &mut File,
+        conn: Connection,
+        socket: TcpStream,
+        observation: Option<&axp_lab::failover::Observation>,
+    ) -> Result<()> {
         let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
         eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
         if tcp::is_duplex(protocol) {
-            return run_duplex(tunnel, duplex_session(conn, socket)?);
+            return run_duplex(tunnel, duplex_session(conn, socket)?, observation);
         }
         let mut exchange = tcp::LegacySession::new(conn, socket)?;
         let mut buffer = [0u8; ip::MTU + 1];

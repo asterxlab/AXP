@@ -244,7 +244,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 if profile.address6.is_some() || profile.mtu.is_some() {
                     let stream =
                         tcp::Session::new(conn, socket, profile.mtu.unwrap_or(axp_core::ip::MTU))?;
-                    super::dual::pump(activate()?, stream, || stop.wait(0))
+                    super::dual::pump(activate()?, stream, || stop.wait(0), observation)
                 } else {
                     activate()?.pump(tcp::LegacySession::new(conn, socket)?, || stop.wait(0))
                 }

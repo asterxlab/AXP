@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess as sp
 import sys
+import tempfile
 import time
 
 AXP, PROFILE, PID, TRANSPORT = sys.argv[1:]
@@ -98,7 +99,7 @@ def probe(stall, count, client):
 
 
 def cycle(index, delay=0, variation=0, loss=0):
-    with sp.Popen([AXP, "connect", PROFILE]) as client:
+    with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
         try:
             for _ in range(100):
                 assert client.poll() is None, "client exited during setup"
@@ -121,6 +122,20 @@ def cycle(index, delay=0, variation=0, loss=0):
         finally:
             if client.poll() is None:
                 client.kill()
+                client.wait()
+            log.seek(0)
+            client_log = log.read()
+            print(client_log, end="", flush=True)
+    if TRANSPORT == "quic":
+        reports = [line for line in client_log.splitlines() if "source=quic_path" in line]
+        assert reports, "missing QUIC path sample after disconnect"
+        fields = dict(part.split("=", 1) for part in reports[-1].split() if "=" in part)
+        path = {name: None if fields[name] == "na" else int(fields[name])
+                for name in ("rtt_us", "lost", "sent", "window_lost", "window_sent", "window_loss_bp")}
+        assert path["sent"] > 0
+        if path["window_loss_bp"] is not None:
+            assert path["window_loss_bp"] == path["window_lost"] * 10000 // path["window_sent"]
+        metrics["quic_path"] = path
     assert not Path("/sys/class/net/load1").exists(), "adapter still present"
     time.sleep(0.35)
     closed = resources(SERVER)

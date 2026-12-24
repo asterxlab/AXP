@@ -410,7 +410,8 @@ ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 # TCP-only endpoint. Auto mode activates the TUN after authenticated fallback.
 cp "$work/dual" "$work/auto"
 echo transport=auto >>"$work/auto"
-ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
+echo server_selection=adaptive >>"$work/auto"
+AXP_IDLE_MS=250 ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
 managed=$!
 pids+=("$managed")
 for i in {1..70}; do
@@ -422,6 +423,8 @@ if ip netns exec "$client" "$bin/axp" release-guard "$work/auto"; then exit 1; f
 for i in {1..70}; do grep -q 'trying TCP' "$work/client.log" && break; sleep .1; done
 grep 'trying TCP' "$work/client.log"
 ip netns exec "$client" ping -6 -c 2 -w 6 fd94::2
+for i in {1..60}; do grep -q 'source=tcp_heartbeat' "$work/client.log" && break; sleep .1; done
+grep -E 'source=tcp_heartbeat rtt_us=[0-9]+ .*pong_acked=[1-9][0-9]* pong_missing=0 missing_pong_bp=0' "$work/client.log"
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" "$bin/axp" disconnect "$work/auto"
 wait "$managed"
@@ -587,6 +590,7 @@ server=10.93.0.2:9392
 routes=10.98.0.2/32
 reconnect=off
 transport=$transport
+server_selection=adaptive
 EOF
     if ! ip netns exec "$client" python3 .github/tun-load.py "$bin/axp" "$work/load-profile" "$load_pid" "$transport"; then
         cat "$work/load.log"

@@ -124,6 +124,7 @@ pub fn run() -> Result<()> {
                 adapter,
                 tcp::Session::new(conn, socket, axp_core::ip::MTU)?,
                 || Ok(false),
+                None,
             );
         }
         return adapter.pump(tcp::LegacySession::new(conn, socket)?, || Ok(false));

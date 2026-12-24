@@ -121,6 +121,7 @@ fn exchange(
             deliver,
             |p| p.destination() == peer.address,
             peer.ipv6.as_ref(),
+            None,
         );
     }
     let mut exchange = tcp::LegacySession::new(conn, socket)?;
