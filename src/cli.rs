@@ -18,7 +18,7 @@ pub fn quiet_network_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-pub fn tunnel_error(error: &(dyn std::error::Error + 'static)) -> String {
+pub fn network_error(error: &(dyn std::error::Error + 'static)) -> String {
     if let Some(closing) = error.downcast_ref::<crate::transport::IncompleteShutdown>() {
         return closing.to_string();
     }
@@ -48,16 +48,6 @@ pub fn tunnel_error(error: &(dyn std::error::Error + 'static)) -> String {
         };
     }
     error.to_string()
-}
-
-pub fn tunnel_exit(result: Result<()>) -> ExitCode {
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Error: {}", tunnel_error(error.as_ref()));
-            ExitCode::FAILURE
-        }
-    }
 }
 
 pub fn config_command(role: Role, args: &[String]) -> Result<()> {
@@ -129,7 +119,7 @@ pub fn exit(result: Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if !err.is::<Reported>() {
-                eprintln!("Error: {err:?}");
+                eprintln!("Error: {}", network_error(err.as_ref()));
             }
             ExitCode::FAILURE
         }

@@ -441,7 +441,7 @@ fn update(
             }
             Err(error) => eprintln!(
                 "AXP-IP reload rejected: {}",
-                axp_lab::cli::tunnel_error(error.as_ref())
+                axp_lab::cli::network_error(error.as_ref())
             ),
         }
     }
@@ -453,7 +453,7 @@ fn update(
         Ok(false) => {}
         Err(e) => eprintln!(
             "AXP-IP scheduled server renewal deferred: {}",
-            axp_lab::cli::tunnel_error(e.as_ref())
+            axp_lab::cli::network_error(e.as_ref())
         ),
     }
     Ok(())
@@ -487,7 +487,7 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
             Err(e) if expired => return Err(e),
             Err(e) => eprintln!(
                 "AXP-IP scheduled server renewal deferred: {}",
-                axp_lab::cli::tunnel_error(e.as_ref())
+                axp_lab::cli::network_error(e.as_ref())
             ),
             Ok(false) => {}
         }

@@ -222,7 +222,7 @@ fn exchange_using(
         );
     } else {
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains("InvalidCertificate"),
+            String::from_utf8_lossy(&result.stderr).contains("authentication failed"),
             "{result:?}"
         );
     }

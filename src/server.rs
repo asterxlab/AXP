@@ -51,7 +51,10 @@ impl Totals {
                         Some(error_code(error.as_ref())),
                     );
                 } else {
-                    eprintln!("ERROR role=server session={id} error={error}");
+                    eprintln!(
+                        "ERROR role=server session={id} error={}",
+                        crate::cli::network_error(error.as_ref())
+                    );
                 }
             }
         }

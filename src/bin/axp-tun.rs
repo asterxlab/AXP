@@ -16,7 +16,7 @@ mod shutdown_stats;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    axp_lab::cli::tunnel_exit(linux::run())
+    axp_lab::cli::exit(linux::run())
 }
 
 #[cfg(windows)]
@@ -25,7 +25,7 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    axp_lab::cli::tunnel_exit(windows::run())
+    axp_lab::cli::exit(windows::run())
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

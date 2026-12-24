@@ -1283,7 +1283,7 @@ async fn remote_close_does_not_advance_to_a_backup() -> Result<()> {
         );
         let error = result.unwrap_err();
         assert_eq!(classify(error.as_ref()), expected);
-        let diagnostic = axp_lab::cli::tunnel_error(error.as_ref());
+        let diagnostic = axp_lab::cli::network_error(error.as_ref());
         assert!(!diagnostic.contains("PRIVATE-MARKER-AXP-QUIC-REASON"));
         assert!(diagnostic.contains(axp_lab::failover::diagnostic_label(error.as_ref())));
     }
