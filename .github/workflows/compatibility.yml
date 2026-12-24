@@ -125,7 +125,15 @@ jobs:
           if ((Get-FileHash target/wintun.zip).Hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw "Unexpected Wintun archive" }
           Expand-Archive target/wintun.zip target/driver
           Copy-Item target/driver/wintun/bin/amd64/wintun.dll target/release/
-          python .github/windows-ip.py --wintun
+          $log = Join-Path $env:RUNNER_TEMP 'axp-wintun.log'
+          python -u .github/windows-ip.py --wintun 2>&1 | Tee-Object -FilePath $log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+              $details = (Get-Content -LiteralPath $log -Tail 35) -join "`n"
+              $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error file=.github/windows-ip.py::$details"
+              exit $testExit
+          }
       - name: Exercise three Windows servers on loopback
         if: runner.os == 'Windows'
         timeout-minutes: 3
