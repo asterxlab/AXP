@@ -171,7 +171,8 @@ clean_tunnel
 phase=guard-before-authentication
 ip -4 route add 192.168.74.0/24 via 10.93.0.2
 ping -4 -c 1 -W 1 192.168.74.1
-timeout 8 resolvectl query --type=A before-connect.public.test | grep -F '198.51.100.53'
+timeout 8 resolvectl query --type=A host.public.test | grep -F '198.51.100.53'
+public_queries=$(grep -Fc '"query": "host.public.test"' "$work/public.log")
 sed -e 's/:9380/:9382/' -e 's/,192.168.74.2\/32//' "$work/profile" >"$work/unreachable"
 echo reconnect=off >>"$work/unreachable"
 status=0
@@ -180,11 +181,12 @@ test "$status" -eq 1
 clean_tunnel
 if ping -4 -c 1 -W 1 192.168.74.1; then exit 1; fi
 ping -4 -c 1 -W 1 10.93.0.2
-if timeout 5 resolvectl query --type=A guarded.public.test; then exit 1; fi
-if grep -F 'guarded.public.test' "$work/public.log"; then exit 1; fi
+if timeout 5 resolvectl query --type=A host.public.test; then exit 1; fi
+test "$(grep -Fc '"query": "host.public.test"' "$work/public.log")" -eq "$public_queries"
 "$bin/axp" release-guard "$work/unreachable"
 ping -4 -c 1 -W 1 192.168.74.1
-timeout 8 resolvectl query --type=A after-release.public.test | grep -F '198.51.100.53'
+timeout 8 resolvectl query --type=A host.public.test | grep -F '198.51.100.53'
+test "$(grep -Fc '"query": "host.public.test"' "$work/public.log")" -gt "$public_queries"
 ip -4 route del 192.168.74.0/24 via 10.93.0.2
 
 phase=managed-tunnel
