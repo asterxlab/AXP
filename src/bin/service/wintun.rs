@@ -348,7 +348,7 @@ mod tests {
             Some(&guard),
             None,
             |index, local, mask, address6| {
-                Adapter::configure(index, local, mask, address6)?;
+                Adapter::configure(index, local, mask, address6, ip::MTU)?;
                 Err("injected failure after IPv4 configuration".into())
             },
         );
