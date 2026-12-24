@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run as root on Linux after cargo build --release. Requires systemd-resolved and D-Bus.
-set -euo pipefail
+set -Eeuo pipefail
 work=$(mktemp -d)
 client=axpdc-${work##*.}
 server=axpds-${work##*.}
@@ -25,6 +25,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+report_failure() {
+    printf 'DNS fixture phase %s, line %s, exit %s: %s\n' "$phase" "$2" "$1" "$3" >&2
+}
+trap 'report_failure "$?" "$LINENO" "$BASH_COMMAND"' ERR
+
 wait_ready() {
     local attempts=60
     until "$@"; do
@@ -32,8 +37,9 @@ wait_ready() {
         sleep .1
     done
 }
-export -f wait_ready
+export -f report_failure wait_ready
 
+phase=network-namespaces
 for ns in "$client" "$server"; do
     ip netns add "$ns"
     spaces+=("$ns")
@@ -48,6 +54,7 @@ ip -n "$server" link set other up
 ip -n "$server" addr add 192.168.74.1/32 dev lo
 ip -n "$server" addr add 192.168.74.2/32 dev lo
 
+phase=tunnel-server
 "$bin/axp-client" init-peer "$work/client"
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
@@ -57,6 +64,7 @@ ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0
 pids+=("$!")
 wait_ready grep -q '^READY' "$work/server.log"
 
+phase=dns-fixtures
 ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.1 --port 53 --zone private.test >"$work/private.log" 2>&1 &
 pids+=("$!")
 ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.2 --port 53 --zone public.test --ipv4 198.51.100.53 >"$work/public.log" 2>&1 &
@@ -64,6 +72,7 @@ pids+=("$!")
 wait_ready grep -q '"listen"' "$work/private.log"
 wait_ready grep -q '"listen"' "$work/public.log"
 
+phase=client-profile
 cat >"$work/profile" <<'PROFILE'
 interface=axpdns0
 identity=client
@@ -89,8 +98,9 @@ MulticastDNS=no
 Cache=no
 RESOLVED
 
+phase=client-namespace
 ip netns exec "$client" unshare --mount --propagation private bash -s -- "$work" "$bin" "$scripts" <<'CLIENT'
-set -euo pipefail
+set -Eeuo pipefail
 work=$1 bin=$2 scripts=$3
 pids=()
 cleanup() {
@@ -100,19 +110,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'report_failure "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
+phase=private-runtime
 mount -t tmpfs -o mode=0755 tmpfs /run
 mount --bind "$work/systemd" /etc/systemd
 mkdir /run/dbus
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
 unset NOTIFY_SOCKET LISTEN_PID LISTEN_FDS LISTEN_FDNAMES
-dbus-daemon --system --nofork --nopidfile >"$work/dbus.log" 2>&1 &
+phase=private-bus
+dbus-daemon --system --nofork --nopidfile --nosyslog --print-address >"$work/dbus.log" 2>&1 &
 pids+=("$!")
 wait_ready test -S /run/dbus/system_bus_socket
-/usr/lib/systemd/systemd-resolved >"$work/resolved.log" 2>&1 &
+phase=private-resolver
+SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug /usr/lib/systemd/systemd-resolved >"$work/resolved.log" 2>&1 &
 pids+=("$!")
-wait_ready resolvectl status >/dev/null 2>"$work/resolver-start.log"
+wait_ready resolvectl status >"$work/resolver-start.log" 2>&1
 
+phase=managed-tunnel
 "$bin/axp" connect "$work/profile" >"$work/client.log" 2>&1 &
 managed=$!
 pids+=("$managed")
@@ -124,6 +139,7 @@ resolvectl domain axpdns0 | grep -F '~private.test'
 ip -4 route get 192.168.74.1 | grep -F 'dev axpdns0'
 ip -4 route get 192.168.74.2 | grep -F 'dev axpdns0'
 
+phase=stub-queries
 python3 -B - "$scripts" "$work" <<'PY'
 from ipaddress import ip_address
 import json
@@ -179,6 +195,7 @@ assert ("host.public.test", 1) in public, public
 assert not any(name == "private.test" or name.endswith(".private.test") for name, _ in public), public
 PY
 
+phase=disconnect
 "$bin/axp" disconnect "$work/profile"
 wait "$managed"
 if ip link show axpdns0 2>/dev/null; then exit 1; fi

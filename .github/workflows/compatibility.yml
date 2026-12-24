@@ -95,7 +95,19 @@ jobs:
       - name: Verify split DNS through a Linux tunnel
         if: matrix.runner == 'ubuntu-24.04'
         timeout-minutes: 2
-        run: sudo bash .github/tun-dns.sh
+        run: |
+          log="$RUNNER_TEMP/axp-tun-dns.log"
+          if sudo bash .github/tun-dns.sh > "$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            details=$(tail -c 5000 "$log")
+            details=${details//'%'/'%25'}
+            details=${details//$'\r'/'%0D'}
+            details=${details//$'\n'/'%0A'}
+            printf '::error file=.github/tun-dns.sh::%s\n' "$details"
+            exit 1
+          fi
       - name: Verify concurrent authenticated tunnel clients
         if: runner.os == 'Linux'
         timeout-minutes: 3
