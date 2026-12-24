@@ -78,6 +78,13 @@ jobs:
           retention-days: 7
       - name: Report loopback TCP and QUIC round trips
         run: cargo +stable test --release --locked --test quic compare_tcp_quic -- --ignored --exact --nocapture
+      - name: Report loopback TCP and WebSocket round trips
+        shell: bash
+        run: |
+          cargo +stable test --release --locked --lib websocket::tests::compare_tcp_websocket -- --ignored --exact --nocapture |
+            tee "$RUNNER_TEMP/websocket-round-trips.txt"
+          grep -E '^(TCP\+TLS|WSS) loopback ' "$RUNNER_TEMP/websocket-round-trips.txt" |
+            tee -a "$GITHUB_STEP_SUMMARY"
       - name: Report loopback TCP and QUIC authenticated setup
         if: runner.os == 'Windows'
         run: cargo +stable test --release --locked --test quic compare_tcp_quic_setup -- --ignored --exact --nocapture

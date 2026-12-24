@@ -17,12 +17,39 @@ use tungstenite::{
     protocol::WebSocketConfig,
 };
 
-const PATH: &str = "/axp";
+const DEFAULT_PATH: &str = "/axp";
+const HTTP_ALPN: &[u8] = b"http/1.1";
 const SUBPROTOCOL: &str = "axp-ip.0.1";
 const TIMEOUT: Duration = Duration::from_secs(5);
-const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT\n\
-axp websocket client IDENTITY_DIR IP:PORT [SERVER_NAME]\n\
+const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
+axp websocket client IDENTITY_DIR IP:PORT [SERVER_NAME] [--path=/PATH]\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
+
+fn path_option(options: &[OsString]) -> Result<(&str, &[OsString])> {
+    let Some((last, rest)) = options.split_last() else {
+        return Ok((DEFAULT_PATH, options));
+    };
+    let Some(path) = last
+        .to_str()
+        .and_then(|option| option.strip_prefix("--path="))
+    else {
+        return Ok((DEFAULT_PATH, options));
+    };
+    let valid_segment = |segment: &str| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+    };
+    if path != "/"
+        && !path
+            .strip_prefix('/')
+            .is_some_and(|segments| segments.split('/').all(valid_segment))
+    {
+        return Err("invalid WebSocket path".into());
+    }
+    Ok((path, rest))
+}
 
 fn config() -> WebSocketConfig {
     WebSocketConfig::default()
@@ -80,17 +107,19 @@ impl Write for TimedSocket {
 fn dial(
     endpoint: SocketAddr,
     server_name: &str,
-    tls: Arc<ClientConfig>,
+    path: &str,
+    mut tls: Arc<ClientConfig>,
 ) -> Result<WebSocket<StreamOwned<ClientConnection, TimedSocket>>> {
     let authority = match server_name.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, endpoint.port()).to_string(),
         Err(_) => format!("{server_name}:{}", endpoint.port()),
     };
-    let mut request = format!("wss://{authority}{PATH}").into_client_request()?;
+    let mut request = format!("wss://{authority}{path}").into_client_request()?;
     request.headers_mut().insert(
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static(SUBPROTOCOL),
     );
+    Arc::make_mut(&mut tls).alpn_protocols = vec![HTTP_ALPN.to_vec()];
     let mut tls = ClientConnection::new(tls, server_name.to_owned().try_into()?)?;
     tls.set_buffer_limit(Some(crate::transport::TCP_TLS_BUFFER));
     let socket = TimedSocket::new(TcpStream::connect_timeout(&endpoint, TIMEOUT)?)?;
@@ -105,13 +134,15 @@ fn dial(
 
 fn accept(
     socket: TcpStream,
-    tls: Arc<ServerConfig>,
+    path: &str,
+    mut tls: Arc<ServerConfig>,
 ) -> Result<WebSocket<StreamOwned<ServerConnection, TimedSocket>>> {
+    Arc::make_mut(&mut tls).alpn_protocols = vec![HTTP_ALPN.to_vec()];
     let mut tls = ServerConnection::new(tls)?;
     tls.set_buffer_limit(Some(crate::transport::TCP_TLS_BUFFER));
     let wire = StreamOwned::new(tls, TimedSocket::new(socket)?);
     let upgrade = |request: &Request, mut response: Response| {
-        if request.uri().path_and_query().map(|path| path.as_str()) != Some(PATH)
+        if request.uri().path_and_query().map(|target| target.as_str()) != Some(path)
             || request
                 .headers()
                 .get(SEC_WEBSOCKET_PROTOCOL)
@@ -194,6 +225,7 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     };
     let identity = Path::new(identity);
     let endpoint = address.to_str().ok_or("invalid IP:PORT")?.parse()?;
+    let (path, options) = path_option(options)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     match (role.to_str(), options) {
@@ -201,16 +233,18 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
             let tls = tls::server(identity)?;
             let listener = TcpListener::bind(endpoint)?;
             eprintln!("READY {}", listener.local_addr()?);
-            let wire = accept(listener.accept()?.0, tls)?;
+            let wire = accept(listener.accept()?.0, path, tls)?;
             bridge(wire, false, &mut input, &mut output)
         }
         (Some("client"), [] | [_]) => {
             let name = match options.first() {
-                Some(name) => name.to_str().ok_or("invalid server name")?,
+                Some(name) => {
+                    tls::profile_server_name(Some(name.to_str().ok_or("invalid server name")?))?
+                }
                 None => "axp.test",
             };
             let (tls, _) = tls::tunnel_client(identity, None, name)?;
-            let wire = dial(endpoint, name, tls)?;
+            let wire = dial(endpoint, name, path, tls)?;
             bridge(wire, true, &mut input, &mut output)
         }
         _ => Err(HELP.into()),
@@ -232,12 +266,13 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0")?;
             let address = listener.local_addr()?;
             let server = std::thread::spawn(move || -> Result<_> {
-                let wire = accept(listener.accept()?.0, server_tls)?;
+                let wire = accept(listener.accept()?.0, "/gateway/axp", server_tls)?;
                 let mut output = Vec::new();
                 let result = bridge(wire, false, &mut &[0, 0][..], &mut output);
                 Ok((result, output))
             });
-            let mut client = dial(address, "axp.test", client_tls)?;
+            let mut client = dial(address, "axp.test", "/gateway/axp", client_tls)?;
+            assert_eq!(client.get_ref().conn.alpn_protocol(), Some(HTTP_ALPN));
             let mut packet = vec![0; size];
             packet[0] = 0x45;
             packet[2..4].copy_from_slice(&(size as u16).to_be_bytes());
@@ -277,10 +312,127 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let server = std::thread::spawn(move || -> Result<()> {
-            assert!(accept(listener.accept()?.0, server_tls).is_err());
+            assert!(accept(listener.accept()?.0, DEFAULT_PATH, server_tls).is_err());
             Ok(())
         });
-        assert!(dial(address, "axp.test", client_tls).is_err());
+        assert!(dial(address, "axp.test", DEFAULT_PATH, client_tls).is_err());
         server.join().unwrap()
+    }
+
+    #[test]
+    fn requires_the_configured_upgrade_path() -> Result<()> {
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            assert!(accept(listener.accept()?.0, "/gateway/axp", server_tls).is_err());
+            Ok(())
+        });
+        assert!(dial(address, "axp.test", DEFAULT_PATH, client_tls).is_err());
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn parses_only_unambiguous_proxy_paths() -> Result<()> {
+        for invalid in [
+            "",
+            "axp",
+            "//axp",
+            "/axp/../vpn",
+            "/axp?token=x",
+            "/axp%2fvpn",
+            "/axp\r\n",
+        ] {
+            assert!(path_option(&[format!("--path={invalid}").into()]).is_err());
+        }
+        let options = ["axp.test".into(), "--path=/gateway/v1.0".into()];
+        let (path, remaining) = path_option(&options)?;
+        assert_eq!(path, "/gateway/v1.0");
+        assert_eq!(remaining, &options[..1]);
+        assert_eq!(path_option(&[])?.0, DEFAULT_PATH);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "release-mode loopback measurement"]
+    fn compare_tcp_websocket() -> Result<()> {
+        const SAMPLES: usize = 200;
+        const WARMUP: usize = 20;
+        const BYTES: usize = 512;
+        fn measure(mut round_trip: impl FnMut() -> Result<()>) -> Result<Vec<u128>> {
+            let mut samples = Vec::with_capacity(SAMPLES);
+            for i in 0..SAMPLES + WARMUP {
+                let started = Instant::now();
+                round_trip()?;
+                if i >= WARMUP {
+                    samples.push(started.elapsed().as_micros());
+                }
+            }
+            Ok(samples)
+        }
+
+        let mut packet = [0; BYTES];
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(BYTES as u16).to_be_bytes());
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+
+        for (label, websocket) in [("TCP+TLS", false), ("WSS", true)] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            let server_tls = server_tls.clone();
+            let worker = std::thread::spawn(move || -> Result<()> {
+                let socket = listener.accept()?.0;
+                if websocket {
+                    let mut wire = accept(socket, DEFAULT_PATH, server_tls)?;
+                    for _ in 0..SAMPLES + WARMUP {
+                        wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+                        let packet = wire.read()?;
+                        assert!(matches!(packet, Message::Binary(_)));
+                        wire.send(packet)?;
+                    }
+                } else {
+                    tls::configure(&socket)?;
+                    let conn = ServerConnection::new(server_tls)?;
+                    let mut wire = StreamOwned::new(conn, socket);
+                    for _ in 0..SAMPLES + WARMUP {
+                        let packet = ip::receive(&mut wire)?;
+                        ip::send(&mut wire, &packet)?;
+                    }
+                }
+                Ok(())
+            });
+            let mut samples = if websocket {
+                let mut wire = dial(address, "axp.test", DEFAULT_PATH, client_tls.clone())?;
+                measure(|| {
+                    wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+                    wire.send(Message::Binary(packet.to_vec().into()))?;
+                    let Message::Binary(reply) = wire.read()? else {
+                        return Err("expected a binary echo".into());
+                    };
+                    assert_eq!(reply.as_ref(), packet.as_slice());
+                    Ok(())
+                })?
+            } else {
+                let socket = TcpStream::connect_timeout(&address, TIMEOUT)?;
+                tls::configure(&socket)?;
+                let conn = ClientConnection::new(client_tls.clone(), "axp.test".try_into()?)?;
+                let mut wire = StreamOwned::new(conn, socket);
+                measure(|| {
+                    ip::send(&mut wire, &packet)?;
+                    assert_eq!(ip::receive(&mut wire)?.as_slice(), packet.as_slice());
+                    Ok(())
+                })?
+            };
+            worker.join().unwrap()?;
+            samples.sort_unstable();
+            let percentile = |p| samples[(SAMPLES * p).div_ceil(100) - 1];
+            println!(
+                "{label} loopback bytes={BYTES} n={SAMPLES} p50_us={} p95_us={} p99_us={}",
+                percentile(50),
+                percentile(95),
+                percentile(99)
+            );
+        }
+        Ok(())
     }
 }
