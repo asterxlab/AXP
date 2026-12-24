@@ -115,7 +115,7 @@ impl Adapter {
         let local = std::net::Ipv4Addr::from(address);
         let (dev, index, luid) = Self::create_session(name, 0x400000)?;
         if let Some(guard) = guard {
-            guard.update(Some((luid, address6)))?;
+            guard.install(Some(luid), address6)?;
             eprintln!(
                 "AXP guard installed. Use axp tun release-guard with the profile's IPv4 subnet after exit if needed."
             );

@@ -71,6 +71,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     profile = root / "windows.conf"
     connect = [BIN / "axp.exe", "connect", profile]
     disconnect = [BIN / "axp.exe", "disconnect", profile]
+    release = [BIN / "axp.exe", "tun", "release-guard", "10.241.93.1/30"]
 
     def configure(endpoint, name="AXPManaged"):
         profile.write_text(
@@ -102,8 +103,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         rejected = subprocess.run(connect, capture_output=True, timeout=10)
         assert rejected.returncode and message.encode() in rejected.stderr, rejected.stderr
 
-    # A matching DNS name alone is insufficient. Use a different trusted leaf
-    # and verify rejection before Wintun is loaded or a persistent guard installed.
+    # A matching DNS name alone is insufficient. Check the rejection without
+    # configuring Wintun or changing routes.
     other = root / "untrusted"
     subprocess.run([BIN / "axp-server.exe", "init-peer", other], check=True)
     for file in (root / "client").glob("client.*"):
@@ -112,9 +113,14 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     configure(server.stderr.readline().decode().split()[1])
     profile.write_text(profile.read_text(encoding="utf-8-sig").replace(
         "identity=client", "identity=untrusted"), encoding="utf-8")
-    rejected = subprocess.run(connect, capture_output=True, timeout=15)
-    assert rejected.returncode and b"certificate" in rejected.stderr.lower(), rejected.stderr
-    assert b"guard installed" not in rejected.stderr, rejected.stderr
+    routes = ["route.exe", "print", "-4", "10.241.93.*"]
+    before = subprocess.check_output(routes, timeout=5)
+    try:
+        rejected = subprocess.run(connect, capture_output=True, timeout=15)
+        assert rejected.returncode and b"certificate" in rejected.stderr.lower(), rejected.stderr
+        assert subprocess.check_output(routes, timeout=5) == before
+    finally:
+        subprocess.run(release, check=True, timeout=5)
 
     configure("127.0.0.1:9380")
     certificate_marker = "AXP-PRIVATE-DEVICE-IDENTITY.der"
@@ -252,7 +258,6 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             assert (result.returncode == 0) == allowed
             assert (len(requests) > before) == allowed
 
-        release = [BIN / "axp.exe", "tun", "release-guard", "10.241.93.1/30"]
         fallback, backup = tunnel("AXPBackup", 5, 29)
         ping(5, backup, True)
 
@@ -309,6 +314,13 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         with socket.socket() as unavailable:
             unavailable.bind(("127.0.0.1", 0))
             configure(f"127.0.0.1:{unavailable.getsockname()[1]}", "AXPRetry")
+            try:
+                failed = subprocess.run(connect, capture_output=True, timeout=10)
+                assert failed.returncode and b"transport interrupted" in failed.stderr, failed.stderr
+                ping(5, backup, False)
+            finally:
+                subprocess.run(release, check=True, timeout=5)
+            ping(5, backup, True)
             with profile.open("a", encoding="utf-8") as f:
                 f.write("reconnect=on\n")
             retrying = subprocess.Popen(connect, stderr=subprocess.PIPE)
@@ -320,6 +332,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             else:
                 raise RuntimeError("client failed to retry an unavailable endpoint")
             assert subprocess.run(release, timeout=5).returncode != 0
+            ping(5, backup, False)
             subprocess.run(disconnect, check=True, timeout=15)
             assert retrying.wait(timeout=5) == 0
             ping(5, backup, True)

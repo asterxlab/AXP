@@ -4,6 +4,7 @@ use axp_lab::Result;
 use std::{
     ffi::c_void,
     io,
+    net::Ipv6Addr,
     ptr::{null, null_mut},
 };
 type Handle = *mut c_void;
@@ -135,10 +136,15 @@ impl Guard {
         Ok(guard)
     }
 
-    pub(super) fn update(
-        &self,
-        interface: Option<(u64, Option<std::net::Ipv6Addr>)>,
-    ) -> Result<()> {
+    pub(super) fn install(&self, luid: Option<u64>, address6: Option<Ipv6Addr>) -> Result<()> {
+        self.replace(Some((luid, address6)))
+    }
+
+    pub(super) fn release(&self) -> Result<()> {
+        self.replace(None)
+    }
+
+    fn replace(&self, policy: Option<(Option<u64>, Option<Ipv6Addr>)>) -> Result<()> {
         let mut raw = null_mut();
         // A normal engine session leaves committed filters installed after exit.
         check(unsafe { FwpmEngineOpen0(null(), 10, null_mut(), null_mut(), &mut raw) })?;
@@ -151,7 +157,7 @@ impl Guard {
             if status != 0x80320003 {
                 check(status)?;
             } // FWP_E_FILTER_NOT_FOUND
-            if let Some((luid, address6)) = interface {
+            if let Some((luid, address6)) = policy {
                 let mut network6 = [0u8; 17];
                 if v6 {
                     let Some(address) = address6 else {
@@ -168,6 +174,7 @@ impl Guard {
                 .encode_utf16()
                 .chain([0])
                 .collect();
+                let interface = luid.unwrap_or_default();
                 let conditions = [
                     Condition {
                         key: REMOTE,
@@ -186,7 +193,7 @@ impl Guard {
                         op: 10,
                         value: Value {
                             kind: 4,
-                            data: (&luid as *const u64).cast(),
+                            data: (&interface as *const u64).cast(),
                         },
                     },
                 ];
@@ -200,7 +207,8 @@ impl Guard {
                     OUTBOUND
                 };
                 filter.sublayer = UNIVERSAL;
-                filter.count = 2;
+                // Before the adapter exists, the destination alone matches.
+                filter.count = if luid.is_some() { 2 } else { 1 };
                 filter.conditions = conditions.as_ptr();
                 filter.action = 0x1001; // FWP_ACTION_BLOCK
                 check(unsafe { FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut()) })?;

@@ -81,7 +81,7 @@ pub fn run() -> Result<()> {
     if let [command, cidr] = args.as_slice()
         && command == "release-guard"
     {
-        return guard::Guard::acquire(cidr)?.update(None);
+        return guard::Guard::acquire(cidr)?.release();
     }
     if let [role, dir, endpoint, name, cidr, options @ ..] = args.as_slice() {
         let endpoint = endpoint.parse()?;

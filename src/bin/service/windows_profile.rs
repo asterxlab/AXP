@@ -225,12 +225,15 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let history = profile
         .quality_history
         .then(|| failover::QualityHistory::new(&path, &text));
-    let failed = Event::open(id, "failed", true)?;
-    let stop = Event::open(id, "stop", true)?;
     let guard = profile
         .protect
         .then(|| Guard::acquire(&profile.address))
         .transpose()?;
+    if let Some(guard) = &guard {
+        guard.install(None, profile.address6)?;
+    }
+    let failed = Event::open(id, "failed", true)?;
+    let stop = Event::open(id, "stop", true)?;
     let device = axp_lab::transport::SessionDevice::default();
     let activate = || {
         device.activate(|| {
@@ -298,11 +301,10 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             Ok(())
         },
     );
-    let installed = device.is_active();
     drop(device);
     let result = result.and_then(|()| {
-        if installed && let Some(guard) = guard {
-            guard.update(None)?;
+        if let Some(guard) = guard {
+            guard.release()?;
         }
         Ok(())
     });

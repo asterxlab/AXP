@@ -153,7 +153,7 @@ server_name=axp.test
 kill_switch=on
 ```
 
-Run `axp connect office.conf` elevated in the foreground. To stop, run `axp disconnect office.conf` in a second elevated terminal in the same Windows session. Keep the file at the same path. A normal disconnect closes the adapter and removes the session guard before acknowledging. Ctrl+C, unexpected termination or a failed session after guard installation leaves the filter in place. Reconnect with the same protected subnet or use `axp tun release-guard 10.241.93.1/30` after exit.
+Run `axp connect office.conf` elevated in the foreground. With `kill_switch=on`, the client blocks traffic to the configured tunnel subnets before contacting the server. After authentication it allows those destinations on the Wintun adapter. To stop, run `axp disconnect office.conf` in a second elevated terminal in the same Windows session. Keep the file at the same path. A normal disconnect closes the adapter and removes the session guard before acknowledging. Ctrl+C, unexpected termination or a failed connection after guard installation leaves the filter in place. Reconnect with the same protected subnet or use `axp tun release-guard 10.241.93.1/30` after exit.
 
 The optional server_name defaults to axp.test and kill_switch defaults to off. Add `address6=fd71:93::1/64` for AXP-IP/0.5 with both connected subnets. Use a unique ULA (fd00::/8) or global (2000::/3) host address and a dual-stack peer. Windows requires a /64 here. Explicit routes, routes6 and dns fields are unsupported. Set `reconnect=on` to retry transient connection failures, unexpected transport EOF and heartbeat timeouts. It defaults to off. Both IPv4 and dual-stack profiles keep their Wintun adapter and any guard while reconnecting to the same endpoint. Each attempt establishes a new TLS session. Packets in flight may be lost.
 
@@ -506,7 +506,7 @@ A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Manage
 
 ### Linux split-tunnel kill switch
 
-Set `kill_switch=on` in a managed profile to require locally generated IP traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the destinations in `routes` and `routes6`. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
+Set `kill_switch=on` in a managed profile to require locally generated IP traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard blocks destinations in `routes` and `routes6` before the client contacts the server. After authentication it allows traffic to those destinations on the TUN. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
 
 - `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. This option conflicts with dual-stack profiles.
 - `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Split DNS profiles with `dns_domain` share this guard in the same network namespace. When more than one split profile is guarded, each TUN can carry DNS only to its configured resolver, so a separate global resolver is blocked. A crashed profile still counts until it reconnects or its guard is released. This guard does not cover DNS over HTTPS or other ports. The AXP server must use a different port.
@@ -517,7 +517,7 @@ On hosts using systemd-resolved in the same network namespace, add `dns=192.168.
 
 Add `dns_tls_name=resolver.example.org` to require DNS over TLS on this link with the specified certificate name. Without it, the system TLS policy applies. A failed configuration aborts startup and leaves the guard active. Configuration success does not verify the upstream TLS handshake.
 
-Use `axp disconnect PROFILE` for normal shutdown. After a crash, Ctrl+C or a setup error after guard installation, the guard stays active until reconnect or `axp release-guard PROFILE`. Use the same profile file and network namespace. The guard is keyed by the file's device and inode, so release it before deleting or replacing the profile. Rules are runtime-only and must be re-established after reboot.
+Use `axp disconnect PROFILE` for normal shutdown. After a crash, Ctrl+C or a connection failure after guard installation, the guard stays active. Reconnect to allow traffic on the new TUN, or use `axp release-guard PROFILE` to restore normal routing. Use the same profile file and network namespace. The guard is keyed by the file's device and inode, so release it before deleting or replacing the profile. Rules are runtime-only and must be re-established after reboot.
 
 ### Optional offline CA for managed tunnels
 
