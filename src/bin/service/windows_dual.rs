@@ -1,11 +1,11 @@
-use super::wintun::Adapter;
+use super::wintun::{Adapter, ERROR_BUFFER_OVERFLOW};
 use axp_core::ip::{
     self, duplex,
     heartbeat::{Frame, Heartbeat},
     session::{self, Event, Fault},
 };
 use axp_lab::Result;
-use axp_lab::transport::DuplexIo;
+use axp_lab::transport::{DuplexIo, IncompleteShutdown};
 use std::{
     io,
     net::{Ipv6Addr, SocketAddr},
@@ -29,8 +29,22 @@ pub(super) fn address(text: &str, endpoint: SocketAddr) -> Result<Ipv6Addr> {
 
 pub(super) fn pump(
     adapter: &Adapter,
+    stream: impl DuplexIo,
+    stop: impl Fn() -> Result<bool>,
+) -> Result<()> {
+    let mut shutdown = session::Shutdown::default();
+    let result = drive(adapter, stream, stop, &mut shutdown);
+    if shutdown.local() {
+        return result.map_err(|error| IncompleteShutdown(error).into());
+    }
+    result
+}
+
+fn drive(
+    adapter: &Adapter,
     mut stream: impl DuplexIo,
     stop: impl Fn() -> Result<bool>,
+    shutdown: &mut session::Shutdown,
 ) -> Result<()> {
     let version = stream.version();
     if !version.has_settings() {
@@ -49,8 +63,8 @@ pub(super) fn pump(
     let mut decoder = duplex::Decoder::default();
     let mut packet = [0; ip::MTU];
     let mut frame = [0; duplex::MAX_FRAME_LEN];
-    let mut shutdown = session::Shutdown::default();
     let mut stats = super::shutdown_stats::ShutdownStats::default();
+    let mut pending = Vec::new();
     let protocol = if version == duplex::Version::V5 {
         "0.5"
     } else {
@@ -63,6 +77,8 @@ pub(super) fn pump(
             && stop()?
             && let Some(frame) = shutdown.request(Instant::now())
         {
+            stats.record_pending(pending.len());
+            pending.clear();
             stream.queue(&frame)?;
         }
         if shutdown.deadline().is_some_and(|end| Instant::now() >= end) {
@@ -74,9 +90,19 @@ pub(super) fn pump(
         if stream.wants_read() {
             busy |= stream.receive_ready()?;
         }
+        if !pending.is_empty() {
+            match adapter.write(&pending) {
+                Ok(()) => {
+                    pending.clear();
+                    busy = true;
+                }
+                Err(e) if e.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         // Bound each pass so neither a busy socket nor Wintun starves shutdown.
         for _ in 0..32 {
-            if stream.wants_write() {
+            if stream.wants_write() || !pending.is_empty() {
                 break;
             }
             let event = match version.read(&mut decoder, &mut stream) {
@@ -89,7 +115,7 @@ pub(super) fn pump(
             };
             busy = true;
             match event {
-                Event::Close => return stream.acknowledge_close(&mut shutdown),
+                Event::Close => return stream.acknowledge_close(shutdown),
                 Event::Closed if shutdown.local() => return Ok(()),
                 Event::Closed => return stream.reject(Fault::Unexpected, shutdown.deadline()),
                 Event::Error(_) => {
@@ -118,7 +144,13 @@ pub(super) fn pump(
                     if data.len() > settings.mtu {
                         return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                     }
-                    adapter.write(data)?;
+                    match adapter.write(data) {
+                        Ok(()) => {}
+                        Err(e) if e.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW) => {
+                            pending.extend_from_slice(data)
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
                 }
             }
         }

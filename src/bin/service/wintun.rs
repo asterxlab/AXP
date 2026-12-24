@@ -7,6 +7,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::process::Command;
 use std::ptr::null_mut;
 
+pub(super) const ERROR_BUFFER_OVERFLOW: i32 = 111;
+
 type Handle = *mut c_void;
 type Close = unsafe extern "system" fn(Handle);
 type Receive = unsafe extern "system" fn(Handle, *mut u32) -> *mut u8;
@@ -366,7 +368,6 @@ mod tests {
     #[ignore = "requires elevated Windows and verified Wintun DLL"]
     fn full_send_ring_recovers_without_reopening() -> Result<()> {
         const CAPACITY: u32 = 0x20000;
-        const ERROR_BUFFER_OVERFLOW: i32 = 111;
         let (adapter, _, _) = Adapter::create_session("AXPRingTest", CAPACITY)?;
         let mut packet = [0u8; ip::MTU];
         packet[0] = 0x45;

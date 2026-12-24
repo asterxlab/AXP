@@ -2,7 +2,7 @@
 mod guard;
 use axp_lab::{Result, failover};
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
@@ -319,7 +319,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         control.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut reply = [0];
         if control.read(&mut reply)? != 0 {
-            return Err("unexpected control reply".into());
+            return Err("disconnect incomplete; check the guard before restoring routes".into());
         }
         return Ok(());
     }
@@ -466,6 +466,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
     let control = UnixListener::bind_addr(&address)?;
+    control.set_nonblocking(true)?;
     let name = name.to_owned();
     let interface = interface.to_owned();
     let cidr = cidr.to_owned();
@@ -518,7 +519,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 Ok(device)
             })
         };
-        let result = failover::run_selected(
+        failover::run_selected(
             &targets,
             selection,
             reconnect,
@@ -538,7 +539,6 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 if transport == Transport::Tcp {
                     return tcp();
                 }
-                use std::io::Write;
                 let managed = axp_lab::quic::Managed {
                     endpoint: target.address,
                     tls: target.config.0.clone(),
@@ -563,31 +563,50 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     || activate().map(|_| ()),
                 )
             },
-        );
-        if let Err(e) = result {
-            eprintln!("axp connect: {e}");
-            std::process::exit(1);
-        }
+        )
     });
-    for request in control.incoming() {
-        let request = request?;
+    loop {
+        let request = match control.accept() {
+            Ok((request, _)) => request,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if worker.is_finished() {
+                    return worker
+                        .join()
+                        .unwrap_or_else(|_| Err("AXP connection worker panicked".into()));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
         if owner(&request)? {
             super::duplex::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
             let deadline = std::time::Instant::now() + Duration::from_millis(2500);
             while !worker.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            if installed.load(std::sync::atomic::Ordering::Acquire) {
-                guard.release()?;
+            let result = if worker.is_finished() {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err("AXP connection worker panicked".into()))
+            } else {
+                Err("AXP connection worker exceeded the shutdown deadline".into())
+            };
+            let result = result.and_then(|()| {
+                if installed.load(std::sync::atomic::Ordering::Acquire) {
+                    guard.release()?;
+                }
+                Ok(())
+            });
+            if result.is_err() {
+                let _ = (&request).write_all(b"incomplete");
             }
-            std::process::exit(0);
+            return result;
         } else {
-            use std::io::Write;
             let _ = (&request).write_all(b"denied");
         }
     }
-    drop(worker);
-    Ok(())
 }
 
 pub(super) fn owner(socket: &UnixStream) -> Result<bool> {

@@ -305,6 +305,9 @@ pub fn run_selected<T>(
             let Err(error) = session(target, observation.as_ref()) else {
                 return Ok(());
             };
+            if error.is::<crate::transport::IncompleteShutdown>() {
+                return Err(error);
+            }
             if stop()? {
                 return Ok(());
             }
@@ -483,5 +486,22 @@ mod tests {
             .is_err()
         );
         assert_eq!(tried, [1]);
+
+        let stopped = std::cell::Cell::new(false);
+        let error = run(
+            &[1, 2],
+            true,
+            || Ok(stopped.get()),
+            |peer| {
+                assert_eq!(*peer, 1);
+                stopped.set(true);
+                Err(crate::transport::IncompleteShutdown(
+                    io::Error::from(io::ErrorKind::TimedOut).into(),
+                )
+                .into())
+            },
+        )
+        .unwrap_err();
+        assert!(error.is::<crate::transport::IncompleteShutdown>());
     }
 }

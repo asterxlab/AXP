@@ -1,7 +1,7 @@
 //! Drive both stream directions without blocking the other on an idle TUN or socket.
 use axp_core::ip::{self, Packet};
 use axp_lab::Result;
-use axp_lab::transport::DuplexIo;
+use axp_lab::transport::{DuplexIo, IncompleteShutdown};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -23,10 +23,26 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 
 pub fn run(
     tun: &mut File,
+    stream: impl DuplexIo + AsRawFd,
+    deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
+    outgoing: impl Fn(Packet<'_>) -> bool,
+    policy6: Option<&crate::profile::Ipv6Profile>,
+) -> Result<()> {
+    let mut shutdown = session::Shutdown::default();
+    let result = drive(tun, stream, deliver, outgoing, policy6, &mut shutdown);
+    if shutdown.local() {
+        return result.map_err(|error| IncompleteShutdown(error).into());
+    }
+    result
+}
+
+fn drive(
+    tun: &mut File,
     mut stream: impl DuplexIo + AsRawFd,
     mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
+    shutdown: &mut session::Shutdown,
 ) -> Result<()> {
     use ip::heartbeat::{Frame, Heartbeat};
     use std::time::{Duration, Instant};
@@ -42,7 +58,6 @@ pub fn run(
     let dual = version == ip::duplex::Version::V5;
     let v4 = version.has_settings();
     let settings = stream.settings();
-    let mut shutdown = session::Shutdown::default();
     let mut stats = crate::shutdown_stats::ShutdownStats::default();
     let mut heartbeat = if settings.heartbeat {
         Some(Heartbeat::new(
@@ -59,7 +74,10 @@ pub fn run(
     let mut decoder = ip::duplex::Decoder::default();
     let mut frame = [0; ip::duplex::MAX_FRAME_LEN];
     let mut packet = [0u8; ip::MTU + 1];
-    loop {
+    'session: loop {
+        if !v4 && STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if v4
             && STOP.load(Ordering::Relaxed)
             && let Some(close) = shutdown.request(Instant::now())
@@ -69,9 +87,18 @@ pub fn run(
             stream.queue(&close)?;
         }
         while !delivery.pending() && deferred_v6.is_empty() {
+            if shutdown.deadline().is_none() && STOP.load(Ordering::Relaxed) {
+                continue 'session;
+            }
+            if shutdown
+                .deadline()
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
+            }
             let event = version.read(&mut decoder, &mut stream);
             match event {
-                Ok(Event::Close) => return stream.acknowledge_close(&mut shutdown),
+                Ok(Event::Close) => return stream.acknowledge_close(shutdown),
                 Ok(Event::Closed) if shutdown.local() => {
                     return stream.finish(&[], shutdown.deadline());
                 }
@@ -140,7 +167,10 @@ pub fn run(
             if Instant::now() >= deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "AXP-IP close timeout").into());
             }
-            100
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 100) as i32
         } else if let Some(hb) = &mut heartbeat {
             let now = Instant::now();
             if let Some(ping) = hb.tick(now)? {
@@ -150,7 +180,7 @@ pub fn run(
         } else {
             -1
         };
-        let timeout = if v4 && stream.is_client() && (timeout < 0 || timeout > 100) {
+        let timeout = if stream.is_client() && (timeout < 0 || timeout > 100) {
             100
         } else {
             timeout
@@ -339,8 +369,9 @@ mod tests {
             result?;
         } else {
             let error = result.unwrap_err();
+            let error = error.downcast_ref::<IncompleteShutdown>().unwrap();
             assert_eq!(
-                error.downcast_ref::<io::Error>().unwrap().kind(),
+                error.0.downcast_ref::<io::Error>().unwrap().kind(),
                 io::ErrorKind::TimedOut,
             );
             assert!(elapsed.unwrap() >= session::Shutdown::BUDGET);

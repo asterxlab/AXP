@@ -11,6 +11,11 @@ pub(crate) struct ShutdownStats {
 }
 
 impl ShutdownStats {
+    pub(crate) fn record_pending(&mut self, bytes: usize) {
+        self.pending_packets += u64::from(bytes != 0);
+        self.pending_bytes += bytes;
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn discard_pending(
         &mut self,
@@ -18,9 +23,8 @@ impl ShutdownStats {
         ipv6: &mut Vec<u8>,
     ) {
         debug_assert!(!ipv4.pending() || ipv6.is_empty());
-        let ipv4_bytes = ipv4.discard_pending();
-        self.pending_packets += u64::from(ipv4_bytes != 0) + u64::from(!ipv6.is_empty());
-        self.pending_bytes += ipv4_bytes + ipv6.len();
+        self.record_pending(ipv4.discard_pending());
+        self.record_pending(ipv6.len());
         ipv6.clear();
     }
 

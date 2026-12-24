@@ -192,6 +192,22 @@ impl std::fmt::Display for RemoteClose {
 }
 impl Error for RemoteClose {}
 
+/// An initiated graceful close failed before the exchange could finish.
+#[derive(Debug)]
+pub struct IncompleteShutdown(pub Box<dyn Error + Send + Sync>);
+
+impl std::fmt::Display for IncompleteShutdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AXP-IP shutdown incomplete: {}", self.0)
+    }
+}
+
+impl Error for IncompleteShutdown {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 fn tls_alert(alert: rustls::AlertDescription) -> Failure {
     use rustls::AlertDescription::*;
     match alert {

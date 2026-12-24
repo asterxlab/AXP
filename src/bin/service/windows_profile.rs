@@ -153,8 +153,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     if command == "disconnect" {
         let stop = Event::open(id, "stop", false)?;
         let done = Event::open(id, "done", false)?;
+        let failed = Event::open(id, "failed", false)?;
         stop.signal()?;
-        if !done.wait(15000)? {
+        if !done.wait(15000)? || failed.wait(0)? {
             return Err(
                 "disconnect not acknowledged, check the guard before restoring routes".into(),
             );
@@ -196,6 +197,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
     let done = Event::open(id, "done", true)?;
+    let failed = Event::open(id, "failed", true)?;
     let stop = Event::open(id, "stop", true)?;
     let guard = profile
         .protect
@@ -214,7 +216,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             )
         })
     };
-    failover::run_selected(
+    let result = failover::run_selected(
         &targets,
         profile.selection,
         profile.reconnect,
@@ -272,13 +274,20 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             }
             Ok(())
         },
-    )?;
+    );
     let installed = device.is_active();
     drop(device);
-    if installed && let Some(guard) = guard {
-        guard.update(None)?;
+    let result = result.and_then(|()| {
+        if installed && let Some(guard) = guard {
+            guard.update(None)?;
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        failed.signal()?;
     }
-    done.signal()
+    done.signal()?;
+    result
 }
 
 #[cfg(test)]

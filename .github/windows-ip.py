@@ -311,7 +311,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         ctx.load_cert_chain(root / "cert.pem", root / "key.pem")
         return ctx
 
-    def dual_echo(ctx, listener, replies, interrupt=False, crossed=False, mtu=1400):
+    def dual_echo(ctx, listener, replies, interrupt=False, crossed=False, mtu=1400, withhold_close=False):
         with listener.accept()[0] as sock, ctx.wrap_socket(sock, server_side=True) as tls:
             assert tls.selected_alpn_protocol() == "axp-ip/0.5"
             tls.settimeout(15)
@@ -325,6 +325,10 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                     assert len(prefix) == 2
                     p = bytearray(reader.read(int.from_bytes(prefix, "big")))
                     if p == bytes([3]):
+                        if withhold_close:
+                            assert reader.read(1) == b""
+                            replies.append("close-timeout")
+                            return
                         if crossed:
                             # Simulate a peer that sent CLOSE before seeing ours.
                             tls.sendall(bytes([0, 1, 3]) * 2)
@@ -430,6 +434,31 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             worker.join(5)
             assert not worker.is_alive() and replies.count("closed") == 1, replies
             print("Windows simultaneous and duplicate CLOSE passed")
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            replies = []
+            worker = threading.Thread(target=dual_echo, args=(ctx, listener, replies),
+                                      kwargs={"withhold_close": True}, daemon=True)
+            worker.start()
+            configure(f"127.0.0.1:{listener.getsockname()[1]}", "AXPCloseTimeout")
+            with profile.open("a", encoding="utf-8") as f:
+                f.write("address6=fd71:93::1/64\n")
+            managed = subprocess.Popen(connect, stderr=subprocess.PIPE)
+            stack.callback(stop, managed)
+            for line in managed.stderr:
+                if b"adapter ready" in line:
+                    break
+            else:
+                raise RuntimeError("close timeout setup failed")
+            result = subprocess.run(disconnect, capture_output=True, timeout=8)
+            assert result.returncode != 0 and b"disconnect not acknowledged" in result.stderr, result
+            assert managed.wait(timeout=5) != 0
+            assert b"AXP-IP shutdown incomplete" in managed.stderr.read()
+            worker.join(5)
+            assert not worker.is_alive() and "close-timeout" in replies, replies
+            subprocess.run(release, check=True, timeout=10)
 
     if "--wintun" in sys.argv:
         subprocess.run(["cargo", "+stable", "test", "--locked", "--release", "--test", "quic",

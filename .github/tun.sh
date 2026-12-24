@@ -337,7 +337,7 @@ test "$(ip -n "$client" -4 route show)" = "$routes4_before"
 test "$(ip -n "$client" -6 route show)" = "$routes6_before"
 ip netns exec "$client" "$bin/axp" release-guard "$work/bad6"
 ip -n "$client" -6 route del blackhole fd96::/64
-for action in crash disconnect; do
+for action in crash disconnect timeout; do
     ip netns exec "$client" "$bin/axp" connect "$work/dual-mtu" &
     managed=$!
     pids+=("$managed")
@@ -356,10 +356,22 @@ for action in crash disconnect; do
         ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
         if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
         ip netns exec "$client" ping -6 -c 1 -W 2 fd95::2
-    else
+    elif [[ "$action" == disconnect ]]; then
         ip netns exec "$client" "$bin/axp" disconnect "$work/dual-mtu"
         wait "$managed"
         ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
+        ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+    else
+        kill -STOP "$dual_server"
+        status=0
+        ip netns exec "$client" timeout 5 "$bin/axp" disconnect "$work/dual-mtu" >"$work/close-timeout.log" 2>&1 || status=$?
+        kill -CONT "$dual_server"
+        test "$status" = 1
+        grep -F 'disconnect incomplete' "$work/close-timeout.log"
+        if wait "$managed"; then exit 1; fi
+        if ip -n "$client" link show axp6; then exit 1; fi
+        if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+        ip netns exec "$client" "$bin/axp" release-guard "$work/dual-mtu"
         ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
     fi
 done
