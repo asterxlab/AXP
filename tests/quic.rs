@@ -25,6 +25,14 @@ async fn pair(
     let addr = "127.0.0.1:0".parse()?;
     let server = quic::server(addr, sc)?;
     let client = quic::client(addr, cc)?;
+    let (c, s) = connect_quic(&client, &server).await?;
+    Ok((client, server, c, s))
+}
+
+async fn connect_quic(
+    client: &quinn::Endpoint,
+    server: &quinn::Endpoint,
+) -> Result<(quinn::Connection, quinn::Connection)> {
     let dial = client.connect(server.local_addr()?, "axp.test")?;
     let accept = async { server.accept().await.unwrap().await };
     let (c, s) = tokio::try_join!(dial, accept)?;
@@ -36,7 +44,7 @@ async fn pair(
             .map_err(|_| "unexpected QUIC handshake provider")?;
         assert_eq!(negotiated.protocol.as_deref(), Some(ip::quic::ALPN));
     }
-    Ok((client, server, c, s))
+    Ok((c, s))
 }
 
 fn packet(n: usize, v6: bool) -> Vec<u8> {
@@ -203,6 +211,54 @@ async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
     .await?
 }
 
+fn latency_percentiles(samples: &mut [Duration]) -> [Duration; 3] {
+    samples.sort_unstable();
+    [50, 95, 99].map(|rank| samples[(samples.len() * rank).div_ceil(100) - 1])
+}
+
+async fn report_handshake_comparison() -> Result<()> {
+    use axp_lab::transport::tcp::{self, Mode};
+
+    const SAMPLES: usize = 20;
+    let mut tcp_times = Vec::with_capacity(SAMPLES);
+    let mut quic_times = Vec::with_capacity(SAMPLES);
+    for trial in 0..=SAMPLES {
+        // Fresh configurations avoid resumption. Exclude identity generation and binding.
+        let (cc, sc) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let sc = Mode::Ipv4.server(sc);
+        let worker = std::thread::spawn(move || -> Result<Instant> {
+            let _peer = tcp::accept(sc, listener.accept()?.0)?;
+            Ok(Instant::now())
+        });
+        let started = Instant::now();
+        let _connection = tcp::dial(cc, address, "axp.test".try_into()?, Mode::Ipv4)?;
+        let client_ready = Instant::now();
+        let server_ready = worker.join().unwrap()?;
+        let tcp_elapsed = client_ready.max(server_ready).duration_since(started);
+
+        let (cc, sc) = tls::configs(false, false)?;
+        let address = "127.0.0.1:0".parse()?;
+        let server = quic::server(address, sc)?;
+        let client = quic::client(address, cc)?;
+        let started = Instant::now();
+        let _peers = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
+        let quic_elapsed = started.elapsed();
+        if trial != 0 {
+            tcp_times.push(tcp_elapsed);
+            quic_times.push(quic_elapsed);
+        }
+    }
+    for (label, samples) in [("TCP+TLS", &mut tcp_times), ("QUIC", &mut quic_times)] {
+        let [p50, p95, p99] = latency_percentiles(samples);
+        println!(
+            "{label} authenticated loopback setup n={SAMPLES} p50={p50:?} p95={p95:?} p99={p99:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "manual loopback latency comparison"]
 async fn compare_tcp_quic() -> Result<()> {
@@ -259,16 +315,12 @@ async fn compare_tcp_quic() -> Result<()> {
         let acknowledged_payload_bytes = times.len() * PAYLOAD_BYTES;
         let acknowledged_payload_bytes_per_second =
             acknowledged_payload_bytes as f64 / exchange_time.as_secs_f64();
-        times.sort_unstable();
-        let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
+        let [p50, p95, p99] = latency_percentiles(&mut times);
         println!(
-            "{label} loopback {PAYLOAD_BYTES} bytes n={N} p50={:?} p95={:?} p99={:?} exchange_time={exchange_time:?} acknowledged_payload_bytes_per_second={acknowledged_payload_bytes_per_second:.0}",
-            percentile(50),
-            percentile(95),
-            percentile(99),
+            "{label} loopback {PAYLOAD_BYTES} bytes n={N} p50={p50:?} p95={p95:?} p99={p99:?} exchange_time={exchange_time:?} acknowledged_payload_bytes_per_second={acknowledged_payload_bytes_per_second:.0}",
         );
     }
-    Ok(())
+    report_handshake_comparison().await
 }
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]

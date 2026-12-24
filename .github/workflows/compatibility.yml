@@ -94,6 +94,7 @@ jobs:
           log="$RUNNER_TEMP/axp-tun.log"
           if sudo bash .github/tun.sh > "$log" 2>&1; then
             cat "$log"
+            grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" > target/transport-link-metrics.jsonl
           else
             cat "$log"
             details=$(tail -c 5000 "$log")
@@ -103,6 +104,14 @@ jobs:
             printf '::error file=.github/tun.sh::%s\n' "$details"
             exit 1
           fi
+      - name: Retain TCP and QUIC link measurements
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: transport-link-metrics-${{ matrix.runner }}
+          path: target/transport-link-metrics.jsonl
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify split DNS through a Linux tunnel
         if: matrix.runner == 'ubuntu-24.04'
         timeout-minutes: 2

@@ -1,7 +1,6 @@
 """Measure repeated AXP-IP sessions on the private Linux CI link."""
 from contextlib import contextmanager
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -14,6 +13,8 @@ AXP, PROFILE, PID, TRANSPORT = sys.argv[1:]
 SERVER = int(PID)
 DEST = "10.98.0.2"
 COUNT = 64
+PAYLOAD_BYTES = 1024
+CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 GROWTH_KIB = 8192
 os.environ["LC_ALL"] = "C"
 
@@ -23,6 +24,12 @@ def resources(pid):
     fields = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines())
     return dict(rss_kib=int(fields["VmRSS"].split()[0]), threads=int(fields["Threads"]),
                 fds=len(list((proc / "fd").iterdir())))
+
+
+def cpu_ticks(pid):
+    # The command name may contain spaces or parentheses. Fields after it start at state.
+    fields = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])
 
 
 @contextmanager
@@ -50,7 +57,9 @@ def dropped_packets():
 
 
 def probe(stall, count, client):
-    args = ["ping", "-n", "-i", "0.01", "-s", "1024", "-W", "1", "-c", str(count), DEST]
+    args = ["ping", "-n", "-i", "0.01", "-s", str(PAYLOAD_BYTES), "-W", "1", "-c", str(count), DEST]
+    before = {"client": cpu_ticks(client.pid), "server": cpu_ticks(SERVER)}
+    started = time.perf_counter()
     with sp.Popen(args, stdout=sp.PIPE, text=True) as ping:
         try:
             if stall:
@@ -67,6 +76,9 @@ def probe(stall, count, client):
         finally:
             if ping.poll() is None:
                 ping.kill()
+    elapsed = time.perf_counter() - started
+    for name, pid in (("client", client.pid), ("server", SERVER)):
+        endpoints[name]["cpu_ms"] = round((cpu_ticks(pid) - before[name]) * 1000 / CPU_TICKS_PER_SECOND, 3)
     samples = {}
     for seq, ms in re.findall(r"icmp_seq=(\d+).*?time[=<]([0-9.]+) ms", output):
         seq = int(seq)
@@ -77,9 +89,12 @@ def probe(stall, count, client):
     values = sorted(samples.values())
     # Mean absolute RTT change for adjacent probe numbers, excluding gaps.
     changes = [abs(ms - samples[n - 1]) for n, ms in samples.items() if n - 1 in samples]
-    return dict(sent=count, lost=count - len(values), p95_ms=values[math.ceil(len(values) * 0.95) - 1],
-                max_ms=values[-1], mean_rtt_delta_ms=round(sum(changes) / len(changes), 3)
-                if changes else None, **endpoints)
+    percentiles = {f"p{rank}_ms": values[(len(values) * rank + 99) // 100 - 1] for rank in (50, 95, 99)}
+    return dict(sent=count, lost=count - len(values), max_ms=values[-1],
+                probe_elapsed_ms=round(elapsed * 1000, 3),
+                acknowledged_payload_bytes_per_second=round(len(values) * PAYLOAD_BYTES / elapsed),
+                mean_rtt_delta_ms=round(sum(changes) / len(changes), 3)
+                if changes else None, **percentiles, **endpoints)
 
 
 def cycle(index, delay=0, variation=0, loss=0):
@@ -95,7 +110,7 @@ def cycle(index, delay=0, variation=0, loss=0):
                 raise TimeoutError("missing load1 route")
             sp.run(["ping", "-n", "-q", "-c", "1", "-w", "4", DEST], check=True, timeout=6)
             with impaired_link(delay, variation, loss):
-                metrics = probe(index == 2, 512 if loss else COUNT, client)
+                metrics = probe(index == 2, 512 if variation else COUNT, client)
                 drops = dropped_packets() if delay else 0
             if delay:
                 # The same authenticated session must recover after impairment.
@@ -122,11 +137,11 @@ def cycle(index, delay=0, variation=0, loss=0):
 
 
 baseline = cycle(0)
-for index in range(1, 8):
+for index in range(1, 9):
     if index == 6:
         current = cycle(index, delay=20)
-    elif index == 7:
-        current = cycle(index, delay=20, variation=5, loss=3)
+    elif index in (7, 8):
+        current = cycle(index, delay=20, variation=5, loss=3 if index == 8 else 0)
     else:
         current = cycle(index)
     assert current["rss_kib"] - baseline["rss_kib"] <= GROWTH_KIB, "post-session RSS growth exceeds CI budget"
