@@ -285,6 +285,18 @@ for change in '/^server_name=/a required_delivery=independent' 's|fd96::/64|fd96
     grep -E 'required_delivery|routes6|block_ipv6 conflicts' "$work/error6"
     if ip -n "$client" link show axp6; then exit 1; fi
 done
+# Fail after the IPv6 address and first route have been assigned to the TUN.
+ip -n "$client" -6 route add blackhole fd96::/64
+routes4_before=$(ip -n "$client" -4 route show)
+routes6_before=$(ip -n "$client" -6 route show)
+cp "$work/dual" "$work/bad6"
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
+grep -F 'could not configure profile IPv6 address or route' "$work/error6"
+if ip -n "$client" link show axp6 2>/dev/null; then exit 1; fi
+test "$(ip -n "$client" -4 route show)" = "$routes4_before"
+test "$(ip -n "$client" -6 route show)" = "$routes6_before"
+ip netns exec "$client" "$bin/axp" release-guard "$work/bad6"
+ip -n "$client" -6 route del blackhole fd96::/64
 for action in crash disconnect; do
     ip netns exec "$client" "$bin/axp" connect "$work/dual" &
     managed=$!
