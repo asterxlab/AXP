@@ -63,6 +63,15 @@ struct Peer {
     access: Mutex<Access>,
 }
 
+struct PeerDefinition {
+    cert: Vec<u8>,
+    address: Ipv4Addr,
+    interface: String,
+    cidr: Option<String>,
+    ipv6: Option<Ipv6Profile>,
+    server6: Option<Ipv6Profile>,
+}
+
 fn exchange(
     socket: TcpStream,
     config: Arc<rustls::ServerConfig>,
@@ -157,7 +166,8 @@ fn load_generation(
     text: String,
     startup: bool,
 ) -> Result<Generation> {
-    let mut peers = HashMap::new();
+    let mut definitions = Vec::new();
+    let mut certificates = HashSet::new();
     let mut addresses6 = HashSet::new();
     let mut addresses = HashSet::new();
     let mut policies = HashMap::new();
@@ -173,7 +183,7 @@ fn load_generation(
     {
         let parts: Vec<_> = line.split_whitespace().collect();
         if let ["authority", file, name, pin] = parts.as_slice() {
-            if authority.is_some() || !peers.is_empty() {
+            if authority.is_some() || !definitions.is_empty() {
                 return Err("authority must appear once before peers".into());
             }
             rustls::pki_types::DnsName::try_from(*name)?;
@@ -223,6 +233,11 @@ fn load_generation(
             [value] | [value, _] => Some(value.to_string()),
             _ => return Err("too many peer fields".into()),
         };
+        if let Some(cidr) = &cidr {
+            super::linux::validate_adapter(interface, cidr)?;
+        } else {
+            super::linux::validate_tun_name(interface)?;
+        }
         let ip: Ipv4Addr = ip.parse()?;
         let server6 = if let (Some(profile), Some(_)) = (&ipv6, &cidr) {
             let base = std::net::Ipv6Addr::from(u128::from(profile.address) & (u128::MAX << 64));
@@ -238,8 +253,7 @@ fn load_generation(
         } else {
             None
         };
-        let policy = Destinations::parse(extra.get(1).copied())?;
-        policies.insert(ip, policy.clone());
+        policies.insert(ip, Destinations::parse(extra.get(1).copied())?);
         let cert = tls::read_der(
             manifest.parent().ok_or("missing peer manifest parent")?,
             cert,
@@ -249,49 +263,28 @@ fn load_generation(
         }
         if !addresses.insert(ip)
             || !interfaces.insert(interface.to_string())
-            || peers.contains_key(&cert)
+            || !certificates.insert(cert.clone())
         {
             return Err("duplicate client address, interface or certificate".into());
         }
-        let peer = if let Some(peer) = previous.get(&cert).filter(|p| {
-            p.ipv6 == ipv6 && p.address == ip && p.interface == *interface && p.cidr == cidr
-        }) {
-            peer.clone()
-        } else {
-            let tunnel = match previous.values().find(|p| p.interface == *interface) {
-                Some(p)
-                    if p.cidr == cidr
-                        && (cidr.is_none()
-                            || p.ipv6.as_ref().map(|v| v.address)
-                                == ipv6.as_ref().map(|v| v.address)) =>
-                {
-                    p.tunnel.clone()
-                }
-                Some(_) => {
-                    return Err("revoke the old interface before changing its address".into());
-                }
-                None if cidr.is_some() => {
-                    let tun = super::linux::configured(interface, cidr.as_deref().unwrap())?;
-                    if let Some(server) = server6 {
-                        server.configure(interface)?;
-                    }
-                    Arc::new(Mutex::new(tun))
-                }
-                None => Arc::new(Mutex::new(super::linux::attach(interface, false)?)),
-            };
-            Arc::new(Peer {
-                ipv6,
-                address: ip,
-                policy: std::sync::RwLock::new(policy),
-                cidr,
-                interface: interface.to_string(),
-                tunnel,
-                access: Mutex::default(),
-            })
-        };
-        peers.insert(cert, peer);
+        let interface = interface.to_string();
+        if let Some(old) = previous.values().find(|peer| peer.interface == interface)
+            && (old.cidr != cidr
+                || (cidr.is_some()
+                    && old.ipv6.as_ref().map(|v| v.address) != ipv6.as_ref().map(|v| v.address)))
+        {
+            return Err("revoke the old interface before changing its address".into());
+        }
+        definitions.push(PeerDefinition {
+            cert,
+            address: ip,
+            interface,
+            cidr,
+            ipv6,
+            server6,
+        });
     }
-    let (config, server_cert) = if peers.is_empty() {
+    let (config, server_cert) = if definitions.is_empty() {
         (None, None)
     } else {
         let mode = if addresses6.is_empty() {
@@ -302,7 +295,7 @@ fn load_generation(
         let selected = identity.map_or_else(|| dir.to_owned(), |(slot, _, _)| dir.join(slot));
         let (config, leaf) = match &authority {
             Some(ca) => tls::peer_server_identity(&selected, std::iter::once(ca.clone()))?,
-            None => tls::peer_server_identity(&selected, peers.keys().cloned())?,
+            None => tls::peer_server_identity(&selected, certificates.into_iter())?,
         };
         if let Some((_, name, pin)) = identity {
             if !crate::enrollment::digest(&leaf)?.eq_ignore_ascii_case(pin) {
@@ -336,6 +329,51 @@ fn load_generation(
         .clone()
         .map(axp_lab::quic::server_config)
         .transpose()?;
+    // Parse and authenticate the entire candidate before provisioning any interface.
+    let mut peers = Registry::new();
+    for PeerDefinition {
+        cert,
+        address,
+        interface,
+        cidr,
+        ipv6,
+        server6,
+    } in definitions
+    {
+        let peer = if let Some(peer) = previous.get(&cert).filter(|peer| {
+            peer.ipv6 == ipv6
+                && peer.address == address
+                && peer.interface == interface
+                && peer.cidr == cidr
+        }) {
+            peer.clone()
+        } else {
+            let tunnel =
+                if let Some(peer) = previous.values().find(|peer| peer.interface == interface) {
+                    peer.tunnel.clone()
+                } else {
+                    let tun = if let Some(cidr) = &cidr {
+                        super::linux::configured(&interface, cidr)?
+                    } else {
+                        super::linux::attach(&interface, false)?
+                    };
+                    if let Some(server) = server6 {
+                        server.configure(&interface)?;
+                    }
+                    Arc::new(Mutex::new(tun))
+                };
+            Arc::new(Peer {
+                ipv6,
+                address,
+                policy: std::sync::RwLock::new(policies[&address].clone()),
+                cidr,
+                interface,
+                tunnel,
+                access: Mutex::default(),
+            })
+        };
+        peers.insert(cert, peer);
+    }
     Ok(Generation {
         authority,
         renewal,
@@ -362,9 +400,24 @@ fn apply(current: &mut Generation, next: Generation) {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
     }
-    for peer in next.peers.values() {
-        *peer.policy.write().unwrap() = next.policies[&peer.address].clone();
+    // A packet sees the prior policy or waits until the complete batch is installed.
+    let mut policies = Vec::new();
+    for (cert, peer) in next.peers.iter() {
+        if current
+            .peers
+            .get(cert)
+            .is_some_and(|old| Arc::ptr_eq(old, peer))
+        {
+            let updated = &next.policies[&peer.address];
+            if current.policies[&peer.address].as_config() != updated.as_config() {
+                policies.push((peer.policy.write().unwrap(), updated));
+            }
+        }
     }
+    for (policy, updated) in &mut policies {
+        **policy = (*updated).clone();
+    }
+    drop(policies);
     *current = next;
 }
 

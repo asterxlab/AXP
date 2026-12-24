@@ -380,6 +380,17 @@ ip netns exec "${spaces[2]}" ping -c 1 -W 2 192.168.72.1
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 192.168.71.1
 ip -n "${spaces[1]}" route add 192.168.72.0/24 dev axp0
 if ip netns exec "${spaces[1]}" ping -c 1 -W 1 192.168.72.1; then exit 1; fi
+cp "$work/peers" "$work/before-batch"
+if admin allow-batch 10.99.1.1 10.99.1.2/32 10.99.2.1 invalid; then exit 1; fi
+if admin allow-batch 10.99.1.1 10.99.1.2/32 10.99.1.1 10.99.1.2/32; then exit 1; fi
+cmp "$work/peers" "$work/before-batch"
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 192.168.71.1
+admin allow-batch 10.99.1.1 10.99.1.2/32,192.168.71.1/32 10.99.2.1 10.99.2.2/32,192.168.72.0/25
+admin list >"$work/after-batch"
+grep '10.99.1.1 .*online destinations=10.99.1.2/32,192.168.71.1/32' "$work/after-batch"
+grep '10.99.2.1 .*online destinations=10.99.2.2/32,192.168.72.0/25' "$work/after-batch"
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 192.168.71.1
+ip netns exec "${spaces[2]}" ping -c 1 -W 2 192.168.72.1
 rm "$work/body2"
 fetch 2 32k &
 download=$!

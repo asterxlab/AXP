@@ -52,7 +52,7 @@ mod linux {
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     }
 
-    fn validate_tun_name(name: &str) -> io::Result<()> {
+    pub(super) fn validate_tun_name(name: &str) -> io::Result<()> {
         if name.is_empty()
             || name.len() >= 16
             || !name

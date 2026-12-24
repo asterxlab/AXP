@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::enrollment;
-const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer schedule-server MANIFEST SLOT DNS_NAME SHA256 DAYS\naxp peer cancel-renewal MANIFEST\naxp peer rotate-server MANIFEST SLOT DNS_NAME SHA256\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
+const HELP: &str = "axp peer export MANIFEST CLIENT_IP ENDPOINT [LEGACY_ROUTES] NEW_BUNDLE\naxp peer list MANIFEST\naxp peer expiry MANIFEST [DAYS]\naxp peer add MANIFEST CLIENT_IP TUN CERT SERVER_CIDR [DESTINATIONS]\naxp peer add-dual MANIFEST CLIENT_IP TUN CERT SERVER_CIDR DESTINATIONS POOL6 [EXTRA_ROUTES6]\naxp peer allow MANIFEST CLIENT_IP DESTINATIONS\naxp peer allow-batch MANIFEST CLIENT_IP DESTINATIONS [CLIENT_IP DESTINATIONS ...]\naxp peer schedule-server MANIFEST SLOT DNS_NAME SHA256 DAYS\naxp peer cancel-renewal MANIFEST\naxp peer rotate-server MANIFEST SLOT DNS_NAME SHA256\naxp peer rotate MANIFEST CLIENT_IP NEW_CERT SHA256\naxp peer revoke MANIFEST CLIENT_IP";
 
 fn address(path: &Path) -> Result<SocketAddr> {
     let mut digest = DefaultHasher::new();
@@ -282,6 +282,52 @@ pub(super) fn renew(dir: &Path, path: &Path, current: &mut Generation) -> Result
     Ok(true)
 }
 
+fn replace_destinations(disk: &str, current: &Generation, fields: &[&str]) -> Result<String> {
+    use std::{collections::HashMap, net::Ipv4Addr};
+
+    let (pairs, remainder) = fields.as_chunks::<2>();
+    if pairs.is_empty() || !remainder.is_empty() {
+        return Err("provide a destination list for each client IP".into());
+    }
+    let mut updates = HashMap::new();
+    for [ip, routes] in pairs {
+        let ip: Ipv4Addr = ip.parse()?;
+        if !current.policies.contains_key(&ip) {
+            return Err("unknown client IP".into());
+        }
+        if updates.insert(ip, *routes).is_some() {
+            return Err("duplicate client IP in destination update".into());
+        }
+    }
+    let mut next = String::with_capacity(disk.len());
+    for line in disk.lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let address = parts
+            .first()
+            .and_then(|address| address.parse::<Ipv4Addr>().ok());
+        if let Some(routes) = address.and_then(|address| updates.get(&address)) {
+            use std::fmt::Write;
+            write!(
+                next,
+                "{} {} {} {} {routes}",
+                parts[0],
+                parts[1],
+                parts[2],
+                parts.get(3).unwrap_or(&"-")
+            )?;
+            if let [.., address6, routes6] = parts.as_slice()
+                && parts.len() == 7
+            {
+                write!(next, " {address6} {routes6}")?;
+            }
+        } else {
+            next.push_str(line);
+        }
+        next.push('\n');
+    }
+    Ok(next)
+}
+
 fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> Result<String> {
     let fields: Vec<_> = request.split_whitespace().collect();
     if let ["expiry", args @ ..] = fields.as_slice() {
@@ -466,32 +512,10 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                 disk.trim_end()
             )
         }
-        ["allow", ip, routes] => {
-            let ip: std::net::Ipv4Addr = ip.parse()?;
-            if !current.policies.contains_key(&ip) {
-                return Err("unknown client IP".into());
-            }
-            disk.lines()
-                .map(|line| {
-                    let parts: Vec<_> = line.split_whitespace().collect();
-                    if parts.first().and_then(|s| s.parse().ok()) == Some(ip) {
-                        format!(
-                            "{} {} {} {} {routes}{}\n",
-                            parts[0],
-                            parts[1],
-                            parts[2],
-                            parts.get(3).unwrap_or(&"-"),
-                            if parts.len() == 7 {
-                                format!(" {} {}", parts[5], parts[6])
-                            } else {
-                                String::new()
-                            }
-                        )
-                    } else {
-                        format!("{line}\n")
-                    }
-                })
-                .collect()
+        [verb, fields @ ..]
+            if *verb == "allow-batch" || (*verb == "allow" && fields.len() == 2) =>
+        {
+            replace_destinations(&disk, current, fields)?
         }
         ["revoke", ip] => {
             let ip: std::net::Ipv4Addr = ip.parse()?;
@@ -506,6 +530,9 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         _ => return Err(HELP.into()),
     };
     let next = load(dir, path, &current.peers, text)?;
+    if fs::read_to_string(path)? != disk {
+        return Err("manifest changed while preparing the update".into());
+    }
     persist(path, &next.text)?;
     apply(current, next);
     Ok("applied\n".into())
