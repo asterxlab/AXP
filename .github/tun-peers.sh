@@ -29,13 +29,65 @@ for i in 1 2 3; do
     ip -n "$ns" link set eth0 up
     ip -n "$server" link set "port$i" up
     ip -n "$ns" route add 10.97.0.1/32 via "10.98.$i.2"
-    ip netns exec "$server" "$bin/axp" tun setup "tun$i" "10.99.$i.2/30"
+    ip netns exec "$server" ip tuntap add dev "tun$i" mode tun user 60002
+    ip -n "$server" addr add "10.99.$i.2/30" dev "tun$i"
+    ip -n "$server" link set "tun$i" mtu 1400 up
     ip netns exec "$ns" "$bin/axp" tun setup axp0 "10.99.$i.1/30"
     "$bin/axp-client" init-peer "$work/client$i"
     cp "$work/server/server.cert" "$work/client$i/"
     echo "10.99.$i.1 tun$i client$i/client.cert" >>"$work/peers"
 done
 cp "$work/peers" "$work/all"
+# Provision TUNs as root, then serve two peers with no privilege in the worker.
+chmod 711 "$work"
+attached="$work/attached"
+install -d -m 700 "$attached"
+install -m 755 "$bin/axp" "$bin/axp-tun" "$attached/"
+install -m 600 "$work/server/"* "$attached/"
+for i in 1 2; do
+    install -m 600 "$work/client$i/client.cert" "$attached/peer$i.cert"
+    printf '10.99.%s.1 tun%s peer%s.cert\n' "$i" "$i" "$i" >>"$attached/peers"
+done
+chown -R 60002:60002 "$attached"
+worker() {
+    exec ip netns exec "$server" setpriv --reuid=60002 --regid=60002 --clear-groups \
+        --bounding-set=-all --no-new-privs "$@"
+}
+if ip netns exec "$server" timeout 5 "$attached/axp" tun serve-peers-attached "$attached" 10.97.0.1:9385 "$attached/peers" >"$work/attached-error.log" 2>&1; then exit 1; fi
+grep -F 'requires a non-root worker' "$work/attached-error.log"
+for mode in tcp quic; do
+    role=serve-peers-attached
+    client_role=client
+    if [[ "$mode" == quic ]]; then
+        role=serve-peers-quic-attached
+        client_role=quic-client
+    fi
+    (worker "$attached/axp" tun "$role" "$attached" 10.97.0.1:9385 "$attached/peers") >"$work/attached.log" 2>&1 &
+    attached_pid=$!
+    pids+=("$attached_pid")
+    for i in {1..80}; do grep -q '^READY' "$work/attached.log" && break; sleep .05; done
+    grep '^READY' "$work/attached.log" || { cat "$work/attached.log"; exit 1; }
+    grep -Eq '^Uid:[[:space:]]+60002[[:space:]]+60002[[:space:]]' "/proc/$attached_pid/status"
+    grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$attached_pid/status"
+    grep -Eq '^NoNewPrivs:[[:space:]]+1$' "/proc/$attached_pid/status"
+    attached_clients=()
+    for i in 1 2; do
+        ip netns exec "${spaces[$i]}" "$bin/axp-tun" "$client_role" "$work/client$i" 10.97.0.1:9385 axp0 &
+        attached_clients+=($!)
+        pids+=("$!")
+        ip netns exec "${spaces[$i]}" ping -c 1 -w 5 "10.99.$i.2"
+    done
+    before=$(ip -n "$server" -4 route show table all)
+    cp "$attached/peers" "$work/attached-before"
+    if ip netns exec "$server" "$attached/axp" peer add "$attached/peers" 10.88.0.1 forbidden0 peer1.cert 10.88.0.2/30 >"$work/attached-error.log" 2>&1; then exit 1; fi
+    grep -F 'requires externally provisioned TUN' "$work/attached-error.log"
+    cmp "$attached/peers" "$work/attached-before"
+    test "$(ip -n "$server" -4 route show table all)" = "$before"
+    if ip -n "$server" link show forbidden0; then exit 1; fi
+    ip netns exec "${spaces[1]}" ping -c 1 -w 5 10.99.1.2
+    kill "${attached_clients[@]}" "$attached_pid"
+    for pid in "${attached_clients[@]}" "$attached_pid"; do wait "$pid" || true; done
+done
 head -n 2 "$work/all" >"$work/peers"
 start_server() {
     ip netns exec "$server" "$bin/axp" tun serve-peers "$work/server" 10.97.0.1:9380 "$work/peers" >"$work/server.log" 2>&1 &

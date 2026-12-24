@@ -129,7 +129,7 @@ fn rotate(
         }
         text.push('\n');
     }
-    let next = load(dir, path, &current.peers, text)?;
+    let next = load(dir, path, current, text)?;
     // Check the exact DER held by the candidate registry, not a second file read.
     let (leaf, _) = next
         .peers
@@ -215,7 +215,7 @@ fn prepare_server(
         text.push_str(line);
         text.push('\n');
     }
-    let next = load(dir, path, &current.peers, text)?;
+    let next = load(dir, path, current, text)?;
     if next.server_cert == current.server_cert {
         return Err("server certificate already active".into());
     }
@@ -529,7 +529,7 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         }
         _ => return Err(HELP.into()),
     };
-    let next = load(dir, path, &current.peers, text)?;
+    let next = load(dir, path, current, text)?;
     if fs::read_to_string(path)? != disk {
         return Err("manifest changed while preparing the update".into());
     }

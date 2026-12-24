@@ -152,7 +152,7 @@ mod linux {
         }
         if args == ["--help"] {
             println!(
-                "axp-tun serve-peers|serve-peers-quic IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers|serve-peers-quic|serve-peers-attached|serve-peers-quic-attached IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -197,11 +197,15 @@ mod linux {
                     },
                 )
             }
-            "serve-peers" | "serve-peers-quic" => super::peers::serve(
+            "serve-peers"
+            | "serve-peers-quic"
+            | "serve-peers-attached"
+            | "serve-peers-quic-attached" => super::peers::serve(
                 dir.as_ref(),
                 address,
                 interface.as_ref(),
-                role == "serve-peers-quic",
+                role.starts_with("serve-peers-quic"),
+                role.ends_with("-attached"),
             ),
             "server" | "server-dual" => {
                 let mode = if role == "server-dual" {

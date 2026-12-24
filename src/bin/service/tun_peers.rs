@@ -27,6 +27,7 @@ use crate::profile::Ipv6Profile;
 pub use admin::command;
 use ip::Destinations;
 struct Generation {
+    attached_only: bool,
     authority: Option<Vec<u8>>,
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
@@ -156,8 +157,15 @@ fn allocate6(pool: &str, client: Ipv4Addr) -> Result<(std::net::Ipv6Addr, std::n
     Ok((pair.into(), (pair + 1).into()))
 }
 
-fn load(dir: &Path, manifest: &Path, previous: &Registry, text: String) -> Result<Generation> {
-    load_generation(dir, manifest, previous, text, false)
+fn load(dir: &Path, manifest: &Path, current: &Generation, text: String) -> Result<Generation> {
+    load_generation(
+        dir,
+        manifest,
+        &current.peers,
+        text,
+        false,
+        current.attached_only,
+    )
 }
 
 fn load_generation(
@@ -166,6 +174,7 @@ fn load_generation(
     previous: &Registry,
     text: String,
     startup: bool,
+    attached_only: bool,
 ) -> Result<Generation> {
     let mut definitions = Vec::new();
     let mut certificates = HashSet::new();
@@ -234,6 +243,11 @@ fn load_generation(
             [value] | [value, _] => Some(value.to_string()),
             _ => return Err("too many peer fields".into()),
         };
+        if attached_only && cidr.is_some() {
+            return Err(
+                "attached peer service requires externally provisioned TUN interfaces".into(),
+            );
+        }
         if let Some(cidr) = &cidr {
             super::linux::validate_adapter(interface, cidr)?;
         } else {
@@ -376,6 +390,7 @@ fn load_generation(
         peers.insert(cert, peer);
     }
     Ok(Generation {
+        attached_only,
         authority,
         renewal,
         server_cert,
@@ -433,7 +448,7 @@ fn update(
     if RELOAD.swap(false, Ordering::Relaxed) {
         match std::fs::read_to_string(manifest)
             .map_err(Into::into)
-            .and_then(|text| load(dir, manifest, &current.peers, text))
+            .and_then(|text| load(dir, manifest, current, text))
         {
             Ok(next) => {
                 apply(current, next);
@@ -460,7 +475,44 @@ fn update(
     Ok(())
 }
 
-pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Result<()> {
+fn require_unprivileged_worker() -> Result<()> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let non_root = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .is_some_and(|value| {
+            let ids = value.split_whitespace();
+            ids.clone().count() == 4
+                && ids
+                    .into_iter()
+                    .all(|id| matches!(id.parse::<u32>(), Ok(uid) if uid != 0))
+        });
+    let zero_capabilities = ["CapPrm:", "CapEff:"].into_iter().all(|key| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .is_some_and(|value| u64::from_str_radix(value.trim(), 16).ok() == Some(0))
+    });
+    let no_new_privileges = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+        .is_some_and(|value| value.trim() == "1");
+    if !non_root || !zero_capabilities || !no_new_privileges {
+        return Err("attached peer service requires a non-root worker with no capabilities and no-new-privs".into());
+    }
+    Ok(())
+}
+
+pub fn serve(
+    dir: &Path,
+    address: SocketAddr,
+    manifest: &Path,
+    quic: bool,
+    attached_only: bool,
+) -> Result<()> {
+    if attached_only {
+        require_unprivileged_worker()?;
+    }
     let canonical_manifest = manifest.canonicalize()?;
     let manifest = canonical_manifest.as_path();
     let mut current = load_generation(
@@ -469,6 +521,7 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
         &Registry::new(),
         std::fs::read_to_string(manifest)?,
         true,
+        attached_only,
     )?;
     if current.renewal.is_some() {
         let expired = current.server_cert.as_deref().is_some_and(|leaf| {
@@ -544,11 +597,13 @@ mod tests {
         std::fs::write(dir.join("empty"), []).unwrap();
         std::fs::write(dir.join("large"), vec![0; 65537]).unwrap();
         for file in ["empty", "large", "."] {
-            let err = load(
+            let err = load_generation(
                 &dir,
                 &dir.join("peers"),
                 &Registry::default(),
                 format!("192.0.2.1 test0 {file}"),
+                false,
+                false,
             )
             .err()
             .unwrap();
