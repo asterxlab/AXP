@@ -425,7 +425,7 @@ mod tests {
             };
             worker.join().unwrap()?;
             samples.sort_unstable();
-            let percentile = |p| samples[(SAMPLES * p).div_ceil(100) - 1];
+            let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1];
             println!(
                 "{label} loopback bytes={BYTES} n={SAMPLES} p50_us={} p95_us={} p99_us={}",
                 percentile(50),
