@@ -1,6 +1,7 @@
 use super::Result;
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
+    ClientConfig, NamedGroup, ProtocolVersion, RootCertStore, ServerConfig,
+    crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime},
     server::WebPkiClientVerifier,
 };
@@ -31,21 +32,52 @@ pub fn configs(
     wrong_client: bool,
     wrong_server: bool,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+    configs_with_provider(wrong_client, wrong_server, provider())
+}
+
+/// Build a lab peer pair that requires one group provided for TLS 1.3.
+pub fn configs_with_required_kx_group(
+    group: NamedGroup,
+) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+    let mut provider = provider();
+    Arc::make_mut(&mut provider).kx_groups.retain(|candidate| {
+        candidate.name() == group && candidate.usable_for_version(ProtocolVersion::TLSv1_3)
+    });
+    if provider.kx_groups.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("required TLS 1.3 key exchange group {group:?} is unavailable"),
+        )
+        .into());
+    }
+    configs_with_provider(false, false, provider)
+}
+
+fn configs_with_provider(
+    wrong_client: bool,
+    wrong_server: bool,
+    provider: Arc<CryptoProvider>,
+) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
     let (server_cert, server_key) = identity()?;
     let (client_cert, client_key) = identity()?;
 
-    let server = server_config((server_cert.clone(), server_key), client_cert.clone())?;
-    let client = client_config(
+    let server = server_with_roots(
+        (server_cert.clone(), server_key),
+        trust(client_cert.clone())?,
+        provider.clone(),
+    )?;
+    let client = client_with_roots(
         if wrong_client {
             identity()?
         } else {
             (client_cert, client_key)
         },
-        if wrong_server {
+        trust(if wrong_server {
             identity()?.0
         } else {
             server_cert
-        },
+        })?,
+        provider,
     )?;
     Ok((client, server))
 }
@@ -178,7 +210,10 @@ pub fn tunnel_client_transition(
         }
         roots.add(bytes.into())?;
     }
-    Ok((client_with_roots(load(dir, "client")?, roots)?, name))
+    Ok((
+        client_with_roots(load(dir, "client")?, roots, provider())?,
+        name,
+    ))
 }
 
 pub fn tunnel_client_ca(
@@ -189,7 +224,7 @@ pub fn tunnel_client_ca(
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     Ok((
-        client_with_roots(load(dir, "client")?, trust(ca.into())?)?,
+        client_with_roots(load(dir, "client")?, trust(ca.into())?, provider())?,
         name,
     ))
 }
@@ -204,17 +239,17 @@ fn server_config(
     (server_cert, server_key): Identity,
     client_cert: CertificateDer<'static>,
 ) -> Result<Arc<ServerConfig>> {
-    server_with_roots((server_cert, server_key), trust(client_cert)?)
+    server_with_roots((server_cert, server_key), trust(client_cert)?, provider())
 }
 
 fn client_verifier(
     roots: RootCertStore,
-    provider: Arc<rustls::crypto::CryptoProvider>,
+    provider: Arc<CryptoProvider>,
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
     Ok(WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build()?)
 }
 
-pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
@@ -374,14 +409,14 @@ pub fn peer_server_identity(
     }
     let identity = load(dir, "server")?;
     let leaf = identity.0.as_ref().to_vec();
-    Ok((server_with_roots(identity, roots)?, leaf))
+    Ok((server_with_roots(identity, roots, provider())?, leaf))
 }
 
 fn server_with_roots(
     (server_cert, server_key): Identity,
     roots: RootCertStore,
+    provider: Arc<CryptoProvider>,
 ) -> Result<Arc<ServerConfig>> {
-    let provider = provider();
     let verifier = client_verifier(roots, provider.clone())?;
     let server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -394,11 +429,14 @@ fn client_config(
     (cert, key): Identity,
     server_cert: CertificateDer<'static>,
 ) -> Result<Arc<ClientConfig>> {
-    client_with_roots((cert, key), trust(server_cert)?)
+    client_with_roots((cert, key), trust(server_cert)?, provider())
 }
 
-fn client_with_roots((cert, key): Identity, roots: RootCertStore) -> Result<Arc<ClientConfig>> {
-    let provider = provider();
+fn client_with_roots(
+    (cert, key): Identity,
+    roots: RootCertStore,
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<ClientConfig>> {
     let client = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)

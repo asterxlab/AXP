@@ -82,6 +82,24 @@ fn negotiate(client: Vec<Vec<u8>>, server: Vec<Vec<u8>>) -> Result<Vec<u8>> {
         .ok_or_else(|| "missing AXP-IP protocol".into())
 }
 
+fn required_kx_groups() -> Result<()> {
+    let (client, _) = tls::configs(false, false)?;
+    for group in &client.crypto_provider().kx_groups {
+        if group.usable_for_version(ProtocolVersion::TLSv1_3) {
+            let required = group.name();
+            let (client, server) = tls::configs_with_required_kx_group(required)?;
+            let sample = exchange(client, server)?;
+            if sample.group != required {
+                return Err(
+                    format!("required TLS group {required:?}, got {:?}", sample.group).into(),
+                );
+            }
+            println!("TLS 1.3 required group {required:?} negotiated by both peers");
+        }
+    }
+    Ok(())
+}
+
 fn wire_samples() -> Result<()> {
     use axp_lab::Role;
     use ip::{
@@ -216,6 +234,7 @@ pub fn compatibility() -> Result<()> {
     wire_samples()?;
     dual_stack_wire_sample()?;
     delivery_profiles()?;
+    required_kx_groups()?;
     let current = ip::protocols();
     let dual = vec![ip::duplex::DUAL_ALPN.to_vec()];
     let mixed = axp_lab::transport::tcp::Mode::Mixed.protocols();
@@ -332,6 +351,20 @@ mod tests {
     fn full_handshake_counts_wire_bytes() {
         let s = measure(false, false).unwrap();
         assert!(s.bytes > 0);
+    }
+    #[test]
+    fn required_key_exchange_group_must_be_available() {
+        let err = tls::configs_with_required_kx_group(rustls::NamedGroup::Unknown(0xffff))
+            .expect_err("unsupported group must be rejected during configuration");
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::InvalidInput)
+        );
+        assert!(
+            err.to_string()
+                .contains("required TLS 1.3 key exchange group")
+        );
     }
     #[test]
     fn invalid_peers_are_not_samples() {
