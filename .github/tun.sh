@@ -550,6 +550,22 @@ grep -F 'server_name does not match server certificate' "$work/mismatch.log"
 test "$(ip -n "$client" route show)" = "$before"
 rm "$work/mismatch" "$work/mismatch.log"
 "$bin/axp" check-profile "$work/profile" | grep -Fx 'AXP tunnel profile OK'
+# Keep both underlay endpoints reachable when the profile adds TUN routes.
+for endpoint in primary backup; do
+    cp "$work/profile" "$work/route-loop"
+    if [[ "$endpoint" == primary ]]; then
+        sed -i 's|^routes=.*|routes=192.168.74.1/32,10.93.0.0/30|' "$work/route-loop"
+    else
+        echo 'backup_servers=192.168.74.1:9380' >>"$work/route-loop"
+    fi
+    for command in check-profile connect; do
+        if ip netns exec "$client" timeout 5 "$bin/axp" "$command" "$work/route-loop" 2>"$work/route-loop.log"; then exit 1; fi
+        grep -F 'IPv4 tunnel route covers a server endpoint' "$work/route-loop.log"
+        if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
+        test "$(ip -n "$client" route show)" = "$before"
+    done
+done
+rm "$work/route-loop" "$work/route-loop.log"
 sed 's|routes=.*|routes=192.168.74.1/32,192.168.74.1/32|' "$work/profile" >"$work/duplicate"
 if "$bin/axp" check-profile "$work/duplicate" >"$work/duplicate.log" 2>&1; then exit 1; fi
 grep -F 'duplicate IPv4 route' "$work/duplicate.log"

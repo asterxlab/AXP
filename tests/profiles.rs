@@ -154,6 +154,23 @@ fn managed_profile_check_validates_transport_address_and_routes() {
     };
     let valid = check("10.0.0.1/30", "");
     let overlap = check("192.0.2.11/24", "");
+    let safe_backup = check("10.0.0.1/30", "backup_servers=203.0.113.10:9380\n");
+    assert!(safe_backup.status.success(), "{safe_backup:?}");
+    let overlapping_backup = check("10.0.0.1/30", "backup_servers=10.0.0.2:9380\n");
+    assert!(
+        !overlapping_backup.status.success(),
+        "{overlapping_backup:?}"
+    );
+    assert!(String::from_utf8_lossy(&overlapping_backup.stderr).contains("overlap"));
+    #[cfg(windows)]
+    {
+        let ipv6_backup = check(
+            "10.0.0.1/30",
+            "address6=fd72::1/64\nbackup_servers=[fd72::2]:9380\n",
+        );
+        assert!(!ipv6_backup.status.success(), "{ipv6_backup:?}");
+        assert!(String::from_utf8_lossy(&ipv6_backup.stderr).contains("overlap"));
+    }
     for (transport, delivery, accepted) in [
         ("tcp", "ordered", true),
         ("quic", "independent", true),
@@ -178,6 +195,12 @@ fn managed_profile_check_validates_transport_address_and_routes() {
     }
     #[cfg(target_os = "linux")]
     {
+        let routed_backup = check("10.0.0.1/30", "backup_servers=198.51.100.8:9380\n");
+        assert!(!routed_backup.status.success(), "{routed_backup:?}");
+        assert!(
+            String::from_utf8_lossy(&routed_backup.stderr)
+                .contains("IPv4 tunnel route covers a server endpoint")
+        );
         let incomplete_ipv6 = check("10.0.0.1/30", "address6=fd00::1/64\n");
         assert!(!incomplete_ipv6.status.success(), "{incomplete_ipv6:?}");
         assert!(

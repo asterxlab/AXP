@@ -406,7 +406,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     for route in routes.split(',').map(str::trim) {
         let (net, mask) = network(route)?;
         if net & mask != net {
-            return Err("misaligned route or route covers server address".into());
+            return Err("misaligned IPv4 route".into());
         }
         if !seen.insert((net, mask)) {
             return Err("duplicate IPv4 route".into());
@@ -444,7 +444,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 return Err("interface subnet overlaps server address".into());
             }
             if networks.iter().any(|&(base, mask)| peer & mask == base) {
-                return Err("misaligned route or route covers server address".into());
+                return Err("IPv4 tunnel route covers a server endpoint".into());
             }
             Ok(())
         },
