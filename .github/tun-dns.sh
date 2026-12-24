@@ -130,17 +130,34 @@ resolver_ready() {
 }
 wait_ready resolver_ready
 
-phase=managed-tunnel
-"$bin/axp" connect "$work/profile" >"$work/client.log" 2>&1 &
-managed=$!
-pids+=("$managed")
 ready() {
     resolvectl dns axpdns0 | grep -q '192\.168\.74\.1$'
 }
-wait_ready ready
-resolvectl domain axpdns0 | grep -F '~private.test'
-ip -4 route get 192.168.74.1 | grep -F 'dev axpdns0'
-ip -4 route get 192.168.74.2 | grep -F 'dev axpdns0'
+start_tunnel() {
+    "$bin/axp" connect "$work/profile" >>"$work/client.log" 2>&1 &
+    managed=$!
+    pids+=("$managed")
+    wait_ready ready
+    resolvectl domain axpdns0 | grep -F '~private.test'
+    ip -4 route get 192.168.74.1 | grep -F 'dev axpdns0'
+    ip -4 route get 192.168.74.2 | grep -F 'dev axpdns0'
+}
+clean_tunnel() {
+    local domains routes
+    if ip link show axpdns0 2>/dev/null; then return 1; fi
+    routes=$(ip -4 route show exact 192.168.74.1/32) || return 1
+    [[ -z "$routes" ]] || return 1
+    routes=$(ip -4 route show exact 192.168.74.2/32) || return 1
+    [[ -z "$routes" ]] || return 1
+    domains=$(resolvectl domain) || return 1
+    if grep -F '~private.test' <<<"$domains"; then return 1; fi
+    resolvectl domain underlay | grep -F '~independent.test'
+}
+
+phase=managed-tunnel
+resolvectl domain underlay '~independent.test'
+clean_tunnel
+start_tunnel
 
 phase=stub-queries
 python3 -B - "$scripts" "$work" <<'PY'
@@ -198,8 +215,17 @@ assert ("host.public.test", 1) in public, public
 assert not any(name == "private.test" or name.endswith(".private.test") for name, _ in public), public
 PY
 
+phase=crash-cleanup
+kill -KILL "$managed"
+wait "$managed" || test "$?" -eq 137
+wait_ready clean_tunnel
+
+phase=restart
+start_tunnel
+timeout 8 resolvectl query --type=A host.private.test | grep -F '192.0.2.53'
+
 phase=disconnect
 "$bin/axp" disconnect "$work/profile"
 wait "$managed"
-if ip link show axpdns0 2>/dev/null; then exit 1; fi
+wait_ready clean_tunnel
 CLIENT
