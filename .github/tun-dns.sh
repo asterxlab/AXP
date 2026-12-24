@@ -53,6 +53,7 @@ ip -n "$client" link set underlay up
 ip -n "$server" link set other up
 ip -n "$server" addr add 192.168.74.1/32 dev lo
 ip -n "$server" addr add 192.168.74.2/32 dev lo
+ip -n "$server" addr add 192.168.74.3/32 dev lo
 
 phase=tunnel-server
 "$bin/axp-client" init-peer "$work/client"
@@ -63,6 +64,10 @@ ip netns exec "$server" "$bin/axp" tun setup axp0 10.94.0.2/30
 ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
 pids+=("$!")
 wait_ready grep -q '^READY' "$work/server.log"
+ip netns exec "$server" "$bin/axp" tun setup axp2 10.98.0.2/30
+ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9381 axp2 >"$work/server2.log" 2>&1 &
+pids+=("$!")
+wait_ready grep -q '^READY' "$work/server2.log"
 
 phase=dns-fixtures
 ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.1 --port 53 --zone private.test >"$work/private.log" 2>&1 &
@@ -71,6 +76,9 @@ ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74
 pids+=("$!")
 wait_ready grep -q '"listen"' "$work/private.log"
 wait_ready grep -q '"listen"' "$work/public.log"
+ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.3 --port 53 --zone other.test --ipv4 203.0.113.53 >"$work/other.log" 2>&1 &
+pids+=("$!")
+wait_ready grep -q '"listen"' "$work/other.log"
 
 phase=client-profile
 cat >"$work/profile" <<'PROFILE'
@@ -85,6 +93,9 @@ guard_dns=on
 dns=192.168.74.1
 dns_domain=private.test
 PROFILE
+sed -e 's/axpdns0/axpdns1/' -e 's/:9380/:9381/' -e 's/10.94.0.1/10.98.0.1/' \
+    -e 's/^routes=.*/routes=192.168.74.3\/32/' -e 's/^dns=.*/dns=192.168.74.3/' \
+    -e 's/private.test/other.test/' "$work/profile" >"$work/profile2"
 
 mkdir "$work/systemd"
 cat >"$work/systemd/resolved.conf" <<'RESOLVED'
@@ -214,6 +225,33 @@ assert expected <= private, private
 assert ("host.public.test", 1) in public, public
 assert not any(name == "private.test" or name.endswith(".private.test") for name, _ in public), public
 PY
+
+phase=second-profile
+"$bin/axp" connect "$work/profile2" >"$work/client2.log" 2>&1 &
+second=$!
+pids+=("$second")
+second_ready() {
+    resolvectl dns axpdns1 | grep -q '192\.168\.74\.3$'
+}
+wait_ready second_ready
+timeout 8 resolvectl query --type=A host.private.test | grep -F '192.0.2.53'
+timeout 8 resolvectl query --type=A host.other.test | grep -F '203.0.113.53'
+
+phase=second-profile-crash
+kill -KILL "$second"
+wait "$second" || test "$?" -eq 137
+second_clean() {
+    local domains
+    domains=$(resolvectl domain) || return 1
+    if grep -F '~other.test' <<<"$domains"; then return 1; fi
+    ! ip link show axpdns1 2>/dev/null
+}
+wait_ready second_clean
+timeout 8 resolvectl query --type=A host.private.test | grep -F '192.0.2.53'
+if timeout 5 resolvectl query --type=A host.other.test; then exit 1; fi
+if grep -F 'host.other.test' "$work/public.log" "$work/private.log"; then exit 1; fi
+"$bin/axp" release-guard "$work/profile2"
+timeout 8 resolvectl query --type=A host.public.test | grep -F '198.51.100.53'
 
 phase=crash-cleanup
 kill -KILL "$managed"

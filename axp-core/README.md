@@ -507,7 +507,7 @@ A one-byte payload with tag 3 requests closure and tag 4 acknowledges it. Manage
 Set `kill_switch=on` in a managed profile to require locally generated IP traffic to the explicit routes to leave through that session's TUN. Requires nftables and network administration privileges. The default is off. The guard covers only the destinations in `routes` and `routes6`. Forwarded traffic is outside its scope. Two optional profile settings require `kill_switch=on` and default to off.
 
 - `block_ipv6=on` drops all locally generated IPv6 output except loopback, including LAN traffic. This option conflicts with dual-stack profiles.
-- `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Without the optional DNS settings below, this does not change resolver settings or cover DNS over HTTPS or other ports. The AXP server must use a different port.
+- `guard_dns=on` restricts outbound TCP and UDP destination ports 53 and 853 to loopback and this TUN across both address families. Split DNS profiles with `dns_domain` share this guard in the same network namespace. When more than one split profile is guarded, each TUN can carry DNS only to its configured resolver, so a separate global resolver is blocked. A crashed profile still counts until it reconnects or its guard is released. This guard does not cover DNS over HTTPS or other ports. The AXP server must use a different port.
 
 Both options affect every process in the network namespace. Use separate namespaces for simultaneous sessions with independent DNS policies.
 

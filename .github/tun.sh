@@ -669,8 +669,10 @@ def drops(kind):
         if rule.get("chain") != "axp_guard_output":
             continue
         expressions = rule["expr"]
-        if any(expr.get("match", {}).get("left", {}).get("payload", {}).get("protocol") == protocol for expr in expressions):
-            assert {"drop": None} in expressions
+        if {"drop": None} in expressions and any(
+            expr.get("match", {}).get("left", {}).get("payload", {}).get("protocol") == protocol
+            for expr in expressions
+        ):
             return next(expr["counter"]["packets"] for expr in expressions if "counter" in expr)
     raise AssertionError(protocol)
 

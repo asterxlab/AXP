@@ -477,6 +477,10 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                         ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
                         block_ipv6,
                         guard_dns,
+                        resolver
+                            .as_ref()
+                            .filter(|resolver| !resolver.domains.is_empty())
+                            .map(|resolver| resolver.address),
                     )?;
                 }
                 if let Some(profile) = &ipv6 {

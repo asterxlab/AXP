@@ -1,7 +1,103 @@
 //! Per-profile nftables guard for locally generated traffic.
 use axp_lab::Result;
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixListener};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const DNS_TABLE: &str = "axp_split_dns";
+const OUTPUT: &str = "axp_guard_output";
+type DnsProfile = (u32, Ipv4Addr);
+
+fn dns_lock() -> io::Result<UnixListener> {
+    let address = SocketAddr::from_abstract_name("axp.split-dns.guard")?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match UnixListener::bind_addr(&address) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn dns_profiles(tables: &str) -> Result<Option<BTreeMap<String, DnsProfile>>> {
+    if !tables
+        .lines()
+        .any(|line| line.trim() == "table inet axp_split_dns")
+    {
+        return Ok(None);
+    }
+    let output = Command::new("nft")
+        .args(["list", "table", "inet", DNS_TABLE])
+        .output()?;
+    if !output.status.success() {
+        return Err("cannot inspect the split DNS guard".into());
+    }
+    let mut profiles = BTreeMap::new();
+    let mut recognized = false;
+    for line in std::str::from_utf8(&output.stdout)?.lines() {
+        let Some(chain) = line
+            .trim()
+            .strip_prefix("chain ")
+            .and_then(|line| line.strip_suffix(" {"))
+        else {
+            continue;
+        };
+        if chain == OUTPUT {
+            recognized = true;
+            continue;
+        }
+        let fields: Vec<_> = chain.split('_').collect();
+        let ["axp", "guard", device, inode, index, resolver] = fields.as_slice() else {
+            return Err("unrecognized split DNS guard chain".into());
+        };
+        let device = u64::from_str_radix(device, 16)?;
+        let inode = u64::from_str_radix(inode, 16)?;
+        let index = index.parse::<u32>()?;
+        let resolver = Ipv4Addr::from(u32::from_str_radix(resolver, 16)?);
+        if index == 0
+            || profiles
+                .insert(format!("axp_guard_{device:x}_{inode:x}"), (index, resolver))
+                .is_some()
+        {
+            return Err("invalid split DNS guard registration".into());
+        }
+    }
+    if !recognized || profiles.is_empty() {
+        return Err("refusing to change an unrecognized split DNS guard".into());
+    }
+    Ok(Some(profiles))
+}
+
+fn write_dns_table(script: &mut String, profiles: &BTreeMap<String, DnsProfile>) {
+    if profiles.is_empty() {
+        return;
+    }
+    script.push_str(&format!("create table inet {DNS_TABLE}\nadd chain inet {DNS_TABLE} {OUTPUT} {{ type filter hook output priority 10; policy accept; }}\n"));
+    for (profile, &(index, address)) in profiles {
+        // Empty chains persist registration metadata across client exits.
+        script.push_str(&format!(
+            "add chain inet {DNS_TABLE} {profile}_{index}_{:x}\n",
+            u32::from(address)
+        ));
+    }
+    for protocol in ["udp", "tcp"] {
+        for &(index, address) in profiles.values() {
+            let destination = if profiles.len() == 1 {
+                String::new()
+            } else {
+                format!("ip daddr {address} ")
+            };
+            script.push_str(&format!("add rule inet {DNS_TABLE} {OUTPUT} {destination}{protocol} dport {{ 53, 853 }} meta oif {index} accept\n"));
+        }
+        script.push_str(&format!("add rule inet {DNS_TABLE} {OUTPUT} {protocol} dport {{ 53, 853 }} meta oifname != \"lo\" counter drop\n"));
+    }
+}
 
 pub struct Guard {
     table: String,
@@ -14,16 +110,17 @@ impl Guard {
         }
     }
 
-    fn exists(&self, family: &str) -> Result<bool> {
+    fn tables() -> Result<String> {
         let tables = Command::new("nft").args(["list", "tables"]).output()?;
         if !tables.status.success() {
             return Err("cannot inspect nftables".into());
         }
+        Ok(String::from_utf8(tables.stdout)?)
+    }
+
+    fn exists(&self, family: &str, tables: &str) -> Result<bool> {
         let entry = format!("table {family} {}", self.table);
-        if !std::str::from_utf8(&tables.stdout)?
-            .lines()
-            .any(|line| line.trim() == entry)
-        {
+        if !tables.lines().any(|line| line.trim() == entry) {
             return Ok(false);
         }
         let existing = Command::new("nft")
@@ -37,11 +134,31 @@ impl Guard {
         Ok(true)
     }
 
-    fn removal(&self) -> Result<String> {
+    fn update_dns(
+        &self,
+        script: &mut String,
+        tables: &str,
+        profile: Option<DnsProfile>,
+    ) -> Result<()> {
+        let existing = dns_profiles(tables)?;
+        let had_table = existing.is_some();
+        let mut profiles = existing.unwrap_or_default();
+        if profiles.remove(&self.table).is_none() && profile.is_none() {
+            return Ok(());
+        }
+        profiles.extend(profile.map(|profile| (self.table.clone(), profile)));
+        if had_table {
+            script.push_str(&format!("delete table inet {DNS_TABLE}\n"));
+        }
+        write_dns_table(script, &profiles);
+        Ok(())
+    }
+
+    fn removal(&self, tables: &str) -> Result<String> {
         let mut script = String::new();
         // Older profiles may still have an IPv4-only guard after a crash.
         for family in ["ip", "inet"] {
-            if self.exists(family)? {
+            if self.exists(family, tables)? {
                 script.push_str(&format!("delete table {family} {}\n", self.table));
             }
         }
@@ -55,11 +172,19 @@ impl Guard {
         routes6: &[(std::net::Ipv6Addr, u8)],
         block_ipv6: bool,
         guard_dns: bool,
+        split_resolver: Option<Ipv4Addr>,
     ) -> Result<()> {
         let index: u32 = std::fs::read_to_string(format!("/sys/class/net/{interface}/ifindex"))?
             .trim()
             .parse()?;
-        let mut script = self.removal()?;
+        let _lock = dns_lock()?;
+        let tables = Self::tables()?;
+        let mut script = self.removal(&tables)?;
+        self.update_dns(
+            &mut script,
+            &tables,
+            split_resolver.map(|address| (index, address)),
+        )?;
         // nft applies the entire batch atomically. Bind to the actual TUN index.
         script.push_str(&format!("create table inet {0}\nadd chain inet {0} axp_guard_output {{ type filter hook output priority 10; policy accept; }}\n", self.table));
         for route in routes {
@@ -73,7 +198,7 @@ impl Guard {
         if block_ipv6 {
             script.push_str(&format!("add rule inet {} axp_guard_output meta nfproto ipv6 meta oifname != \"lo\" counter drop\n", self.table));
         }
-        if guard_dns {
+        if guard_dns && split_resolver.is_none() {
             for protocol in ["udp", "tcp"] {
                 script.push_str(&format!("add rule inet {} axp_guard_output {protocol} dport {{ 53, 853 }} meta oifname != \"lo\" meta oif != {index} counter drop\n", self.table));
             }
@@ -96,7 +221,10 @@ impl Guard {
     }
 
     pub fn release(&self) -> Result<()> {
-        let script = self.removal()?;
+        let _lock = dns_lock()?;
+        let tables = Self::tables()?;
+        let mut script = self.removal(&tables)?;
+        self.update_dns(&mut script, &tables, None)?;
         if !script.is_empty() {
             Self::apply(&script)?;
         }
