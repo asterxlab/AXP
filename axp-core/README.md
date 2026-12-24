@@ -138,6 +138,8 @@ The `ip::quic` module defines the packet format for ALPN `axp-ip-quic/0.1`. Each
 
 Feed ordered stream chunks to one `StreamPacket` per stream. Call `finish` only on FIN and discard the collector on a reset. The collector caps each packet at the IP MTU. The transport must separately limit concurrent streams and idle time. This module alone does not establish network connections.
 
+The Lab adapter uses QUIC's native unidirectional streams for independent delivery. It caps receive work at 32 streams per direction, with a 2,048-byte transport window per stream, a 65,536-byte connection receive window and one IP packet per collector. An incomplete stream can occupy one slot for up to five seconds while other streams finish independently. On receipt of RESET or expiration of that deadline, the adapter discards only that stream; on timeout it also sends STOP_SENDING. An outbound stream stopped by its peer is discarded. Malformed completed records and connection loss still end the session. TCP/TLS delivers records in order on one byte stream and has no separate multiplexing layer.
+
 ## Windows managed client
 
 With the Wintun setup below, save a trusted UTF-8 profile such as `office.conf`. Replace the example server address with the real endpoint. The identity directory is relative to the profile and contains the client identity and trusted server certificate.

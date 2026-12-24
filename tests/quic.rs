@@ -626,9 +626,14 @@ async fn unfinished_streams_exhaust_credit_then_resume_without_partial_delivery(
         );
         assert!(rx.try_recv().is_err());
         // Quinn batches MAX_STREAMS until more than 1/8 of the window is freed.
-        for _ in 0..=QUIC_STREAMS / 8 {
-            streams.pop().unwrap().finish()?;
-            assert_eq!(rx.recv().await.unwrap(), data);
+        for index in 0..=QUIC_STREAMS / 8 {
+            let mut stream = streams.pop().unwrap();
+            if index % 2 == 0 {
+                stream.reset(1u32.into())?;
+            } else {
+                stream.finish()?;
+                assert_eq!(rx.recv().await.unwrap(), data);
+            }
         }
         let mut replacement = timeout(Duration::from_secs(2), c.open_uni()).await??;
         let next = packet(96, true);
@@ -851,14 +856,16 @@ async fn shared_stream_abort_never_delivers_a_partial_packet() -> Result<()> {
             let err = receive_tls_record(version, &data, data.len(), true)?.unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
         }
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(10), async {
             let (_client, _server, c, s) = pair(false, false).await?;
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let pump = tokio::spawn(quic::pump_with_report(
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+            let pump = tokio::spawn(quic::pump(
                 s.clone(),
                 |_| Ok(0),
-                |_| panic!("partial packet delivered"),
-                tx,
+                move |bytes| {
+                    tx.try_send(bytes.to_vec()).unwrap();
+                    Ok(())
+                },
             ));
             let mut stream = c.open_uni().await?;
             stream.write_all(&data[..17]).await?;
@@ -866,21 +873,134 @@ async fn shared_stream_abort_never_delivers_a_partial_packet() -> Result<()> {
             while s.stats().frame_rx.stream == 0 {
                 tokio::task::yield_now().await;
             }
+            let complete = packet(128, ipv6);
+            let started = Instant::now();
+            let mut fast = c.open_uni().await?;
+            fast.write_all(&complete).await?;
+            fast.finish()?;
+            assert_eq!(
+                timeout(Duration::from_secs(2), rx.recv()).await?,
+                Some(complete.clone())
+            );
+            eprintln!(
+                "QUIC delivery while another stream has no FIN: {:?}",
+                started.elapsed()
+            );
             stream.reset(1u32.into())?;
-            let err = pump.await?.unwrap_err();
-            assert!(matches!(
-                err.downcast_ref::<quinn::ReadError>(),
-                Some(quinn::ReadError::Reset(_))
-            ));
-            let pending = rx.await?;
-            assert_eq!(pending.inbound_streams, 1);
-            // RESET may discard the prefix before collection.
-            assert!(pending.inbound_bytes <= 17);
+            while s.stats().frame_rx.reset_stream == 0 {
+                tokio::task::yield_now().await;
+            }
+            let mut next = c.open_uni().await?;
+            next.write_all(&complete).await?;
+            next.finish()?;
+            assert_eq!(rx.recv().await, Some(complete));
+            c.close(0u32.into(), b"done");
+            assert!(pump.await?.is_err());
+            assert!(rx.recv().await.is_none());
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await??;
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stalled_receive_deadline_stops_only_its_stream() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let (_client, _server, c, s) = pair(false, false).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let (report, reported) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(quic::pump_with_report(
+            s,
+            |_| Ok(0),
+            move |bytes| {
+                tx.try_send(bytes.to_vec()).unwrap();
+                Ok(())
+            },
+            report,
+        ));
+        let data = packet(96, true);
+        let mut stalled = c.open_uni().await?;
+        stalled.write_all(&data[..17]).await?;
+        assert_eq!(stalled.stopped().await?, Some(0u32.into()));
+        let mut next = c.open_uni().await?;
+        next.write_all(&data).await?;
+        next.finish()?;
+        assert_eq!(rx.recv().await, Some(data));
+        c.close(0u32.into(), b"done");
+        assert!(pump.await?.is_err());
+        assert_eq!(reported.await?, quic::ShutdownReport::default());
+        assert!(rx.recv().await.is_none());
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn peer_stopping_one_send_does_not_stop_the_connection() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    timeout(Duration::from_secs(10), async {
+        let (cc, sc) = tls::configs(false, false)?;
+        let mut config = quic::server_config(sc)?;
+        let mut limits = quinn::TransportConfig::default();
+        limits
+            .stream_receive_window(24u32.into())
+            .datagram_receive_buffer_size(None);
+        config.transport_config(Arc::new(limits));
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
+        let addr = server.local_addr()?;
+        let client = quic::client("127.0.0.1:0".parse()?, cc)?;
+        let (c, s) = tokio::try_join!(client.connect(addr, "axp.test")?, async {
+            server.accept().await.unwrap().await
+        })?;
+
+        let discarded = packet(ip::MTU, false);
+        let delivered = packet(96, true);
+        let next_allowed = Arc::new(AtomicBool::new(false));
+        let gate = next_allowed.clone();
+        let first = discarded.clone();
+        let next = delivered.clone();
+        let mut sent_first = false;
+        let mut sent_next = false;
+        let pump = tokio::spawn(quic::pump(
+            c,
+            move |bytes| {
+                let data = if !sent_first {
+                    sent_first = true;
+                    &first
+                } else if gate.load(Ordering::Acquire) && !sent_next {
+                    sent_next = true;
+                    &next
+                } else {
+                    return Ok(0);
+                };
+                bytes[..data.len()].copy_from_slice(data);
+                Ok(data.len())
+            },
+            |_| panic!("unexpected inbound packet"),
+        ));
+
+        let mut stopped = s.accept_uni().await?;
+        let mut prefix = [0; 8];
+        stopped.read_exact(&mut prefix).await?;
+        assert_eq!(prefix, discarded[..8]);
+        stopped.stop(1u32.into())?;
+        next_allowed.store(true, Ordering::Release);
+        let mut stream = s.accept_uni().await?;
+        assert_eq!(stream.read_to_end(ip::MTU).await?, delivered);
+        s.close(0u32.into(), b"done");
+        let error = pump.await?.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<quinn::ConnectionError>(),
+            Some(quinn::ConnectionError::ApplicationClosed(_))
+        ));
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await?
 }
 
 #[tokio::test(flavor = "current_thread")]

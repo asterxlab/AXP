@@ -125,13 +125,38 @@ async fn write_stream(mut stream: quinn::SendStream, bytes: &[u8]) -> Result<Del
     Ok(Delivery::UniStream)
 }
 
-async fn collect(mut stream: quinn::RecvStream, pending: Arc<Pending>) -> Result<StreamPacket> {
+async fn collect(
+    mut stream: quinn::RecvStream,
+    pending: Arc<Pending>,
+) -> Result<Option<StreamPacket>> {
     let mut packet = StreamPacket::default();
-    while let Some(chunk) = stream.read_chunk(MTU, true).await? {
-        packet.push(&chunk.bytes)?;
-        pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
+    let mut buffered = 0;
+    let result = timeout(Duration::from_secs(5), async {
+        while let Some(chunk) = stream.read_chunk(MTU, true).await? {
+            packet.push(&chunk.bytes)?;
+            buffered += chunk.bytes.len();
+            pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => return Ok(Some(packet)),
+        Ok(Err(error)) => {
+            if !matches!(
+                error.downcast_ref::<quinn::ReadError>(),
+                Some(quinn::ReadError::Reset(_))
+            ) {
+                return Err(error);
+            }
+        }
+        Err(_) => {
+            let _ = stream.stop(0u32.into());
+        }
     }
-    Ok(packet)
+    pending.inbound_streams.fetch_sub(1, Relaxed);
+    pending.inbound_bytes.fetch_sub(buffered, Relaxed);
+    Ok(None)
 }
 
 pub async fn pump(
@@ -188,8 +213,8 @@ async fn pump_reserved(
     let mut pending = Pending::default();
     pending.report = report;
     let pending = Arc::new(pending);
-    let mut inbound: JoinSet<Result<StreamPacket>> = JoinSet::new();
-    let mut outbound: JoinSet<Result<Delivery>> = JoinSet::new();
+    let mut inbound = JoinSet::new();
+    let mut outbound = JoinSet::new();
     let mut buf = [0; MTU];
     let mut tick = tokio::time::interval(Duration::from_millis(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -204,14 +229,15 @@ async fn pump_reserved(
                 let stream=stream?;
                 pending.inbound_streams.fetch_add(1,Relaxed);
                 let work=pending.clone();
-                inbound.spawn(async move {timeout(Duration::from_secs(5),collect(stream,work)).await?});
+                inbound.spawn(collect(stream,work));
             }
             Some(result)=inbound.join_next(),if !inbound.is_empty()=>{
-                let mut packet=result??;
-                let data=packet.finish()?;
-                write(data.bytes())?;
-                pending.inbound_streams.fetch_sub(1,Relaxed);
-                pending.inbound_bytes.fetch_sub(data.bytes().len(),Relaxed);
+                if let Some(mut packet)=result?? {
+                    let data=packet.finish()?;
+                    write(data.bytes())?;
+                    pending.inbound_streams.fetch_sub(1,Relaxed);
+                    pending.inbound_bytes.fetch_sub(data.bytes().len(),Relaxed);
+                }
             }
             Some(result)=outbound.join_next(),if !outbound.is_empty()=>{result??;}
             _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
@@ -232,15 +258,20 @@ async fn pump_reserved(
                     pending.outbound_bytes.fetch_add(n,Relaxed);
                     let work=pending.clone();
                     outbound.spawn(async move {
-                        let sent=timeout(Duration::from_secs(5),async {
+                        let outcome=timeout(Duration::from_secs(5),async {
                             match stream {
                                 Some(stream)=>write_stream(stream,&owned).await,
                                 None=>send_stream(&connection,&owned).await,
                             }
-                        }).await??;
+                        }).await?;
+                        if let Err(error)=outcome {
+                            if !matches!(error.downcast_ref::<quinn::WriteError>(), Some(quinn::WriteError::Stopped(_))) {
+                                return Err(error);
+                            }
+                        }
                         work.outbound_packets.fetch_sub(1,Relaxed);
                         work.outbound_bytes.fetch_sub(n,Relaxed);
-                        Ok(sent)
+                        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
                     });
                 }
             }
