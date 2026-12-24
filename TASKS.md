@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 27 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 25 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 28 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 24 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24, 26 | 25, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
-| Đo lường, phục hồi và phát hành | 13–14, 51 | 15–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
+| Đo lường, phục hồi và phát hành | 13–14, 36, 51 | 15–17, 37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
 
@@ -156,12 +156,11 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 - [ ] **AXP-34 · Bảo vệ lưu lượng khi mất kết nối (kill switch)** — Cho phép bật riêng theo hồ sơ. Trong môi trường cô lập, xác minh lưu lượng thuộc mạng riêng và DNS nội bộ không chuyển sang đường ngoài khi tunnel lỗi. Kiểm tra cả IPv4 và IPv6, đường quản trị được phép và khôi phục trạng thái ban đầu khi người dùng tắt chế độ này. Phụ thuộc AXP-08, AXP-09, AXP-10, AXP-25.
 - [ ] **AXP-35 · Ngủ, đánh thức và thay đổi đồng hồ** — Mô phỏng ngủ dài hơn thời hạn phiên và thay đổi giờ hệ thống theo hai chiều. Không sử dụng lại phiên hết hạn, không nhân đôi tuyến hoặc tác vụ nền. Xác minh trạng thái DNS sau khi thức dậy. Phụ thuộc AXP-24, AXP-30.
-- [ ] **AXP-36 · Đo chất lượng phiên** — Định nghĩa đơn vị, cửa sổ mẫu và cách tính RTT, biến thiên độ trễ và tỷ lệ phản hồi thiếu. Tách phản hồi thiếu ở tầng ứng dụng khỏi mất gói mạng. Kiểm tra kết quả bằng chuỗi thời gian đã biết, kể cả trường hợp không có mẫu. Phụ thuộc AXP-26, AXP-30.
-  - Hồ sơ `server_selection=adaptive` báo riêng `quic_path` và `tcp_heartbeat`. QUIC ghi RTT của Quinn theo microgiây, chênh lệch RTT liền kề theo thời gian thực và số gói gửi/mất giữa hai lần đọc bộ đếm, khoảng 15 giây và một mẫu khi phiên kết thúc. Tỷ lệ cửa sổ dùng đơn vị 1/10.000 và ghi `na` khi mẫu chưa đủ điều kiện, kể cả khi gói được báo mất muộn thuộc cửa sổ trước. Điểm chọn máy chủ QUIC vẫn dùng số liệu tích lũy.
+- [x] **AXP-36 · Đo chất lượng phiên** — Định nghĩa đơn vị, cửa sổ mẫu và cách tính RTT, biến thiên độ trễ và tỷ lệ phản hồi thiếu. Tách phản hồi thiếu ở tầng ứng dụng khỏi mất gói mạng. Kiểm tra kết quả bằng chuỗi thời gian đã biết, kể cả trường hợp không có mẫu. Phụ thuộc AXP-26, AXP-30.
+  - Hồ sơ `server_selection=adaptive` báo riêng `quic_path` và `tcp_heartbeat`. QUIC ghi RTT của Quinn theo microgiây, chênh lệch RTT liền kề theo thời gian thực và số gói gửi/mất giữa hai lần đọc bộ đếm, khoảng 15 giây và một mẫu khi phiên kết thúc. Tỷ lệ cửa sổ dùng đơn vị 1/10.000 và ghi `na` khi bộ đếm giảm, không có gói gửi hoặc số gói mới được báo mất vượt số gói gửi trong cửa sổ. Điểm chọn máy chủ QUIC vẫn dùng số liệu tích lũy.
   - TCP có heartbeat ghi thời gian từ lúc tạo PING đến PONG hợp lệ, chênh lệch giữa hai RTT có mẫu và tỷ lệ PONG hết hạn trên số probe đã có kết quả. PING còn chờ khi đóng phiên không bị đếm là PONG thiếu. Số ACK ứng dụng của Lab, PONG của TCP và gói mất của QUIC phản ánh ba phép đo riêng. [Đo chất lượng phiên](src/failover.rs)
-  - [Kiểm thử Lab](src/main.rs) phân biệt số ACK ứng dụng thiếu với mẫu RTT. [Kiểm thử lựa chọn server](src/failover.rs) xác nhận cửa sổ biến thiên RTT bắt đầu lại khi mở phiên mới tới cùng máy chủ. Cần đối chiếu với số liệu transport trong kịch bản suy giảm mạng có kiểm soát.
-  - AXP Lab ghi `missing_ack_rate` bằng số probe thiếu ACK chia tổng lượt gửi trong từng lần benchmark, kể cả lượt gửi trước khi kết nối lại. Ca kiểm thử bao gồm không có mẫu, đủ ACK và thiếu 4/21 ACK.
-  - QUIC ghi độ chênh tuyệt đối giữa hai ước lượng RTT liên tiếp và khoảng cách thời gian thực giữa hai mẫu (microgiây). Mẫu đầu của phiên ghi `na`. Kiểm thử dùng mốc thời gian cố định cho RTT tăng, giảm và giữ nguyên. Lab additionally reports mean_ack_delta_us, the mean absolute difference between consecutive ACK timings before percentile sorting. Fewer than two samples produce an empty value.
+  - [Kiểm thử Lab](src/main.rs) kiểm tra `missing_ack_rate` kể cả các lượt gửi trước khi kết nối lại và `mean_ack_delta_us` trên các ACK liền kề trước khi sắp xếp phân vị. Các ca mô phỏng bao phủ không có mẫu, đủ ACK và thiếu 4/21 ACK. [Kiểm thử phiên](src/failover.rs) đối chiếu mốc thời gian, cửa sổ mới, bộ đếm QUIC giảm, PONG sai nonce và PONG hết hạn.
+  - Tại `a6af802`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365555) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365219) xác nhận hồ sơ thực phát số liệu PONG trên TCP và ghi mẫu QUIC khi ngắt trong bài TUN có độ trễ, jitter và mất gói mô phỏng. Kết quả trong `transport-link-metrics.jsonl` giữ riêng số liệu probe ICMP và bộ đếm QUIC. [Dữ liệu x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/artifacts/17755014988) · [Dữ liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51554828178/artifacts/17755048130). [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365064) đạt kiểm thử workspace và Wintun.
 - [ ] **AXP-37 · Kiểm tra rò rỉ tài nguyên dài hạn** — Mở rộng bài soak hiện có với chu kỳ mở, hủy, kết nối lại và thu hồi thiết bị. Ghi bộ nhớ, số luồng và mô tả tệp trước tải, sau khởi động nóng và sau khi nghỉ. Chốt ngưỡng trước khi chạy 24 giờ và lưu chuỗi đo nếu vượt ngưỡng. Phụ thuộc AXP-04, AXP-22, AXP-26.
   - 23/12/2026 · Trên Linux, `target/release/axp-lab soak 60 4 --csv target/soak.csv` kiểm tra RSS, luồng và descriptor. Bài ngắn chưa thay thế thử tải 24 giờ.
 
