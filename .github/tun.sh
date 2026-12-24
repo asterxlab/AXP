@@ -555,6 +555,19 @@ address=10.94.0.1/30
 server=10.93.0.2:9380
 routes=192.168.74.1/32
 EOF
+# A dual-stack profile requires IP/0.5 even when the IPv4 server is reachable.
+cp "$work/profile" "$work/dual-to-ipv4"
+cat >>"$work/dual-to-ipv4" <<'EOF'
+address6=fd94::1/128
+routes6=fd94::2/128
+EOF
+before6=$(ip -n "$client" -6 route show)
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/dual-to-ipv4" 2>"$work/dual-to-ipv4.log"; then exit 1; fi
+grep -Ei 'NoApplicationProtocol|no application protocol' "$work/dual-to-ipv4.log"
+if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
+test "$(ip -n "$client" -4 route show)" = "$before"
+test "$(ip -n "$client" -6 route show)" = "$before6"
+rm "$work/dual-to-ipv4" "$work/dual-to-ipv4.log"
 # A name mismatch must fail before installing an interface or a route.
 sed 's/server_name=localhost/server_name=wrong.invalid/' "$work/profile" >"$work/mismatch"
 if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/mismatch" 2>"$work/mismatch.log"; then exit 1; fi
