@@ -164,11 +164,13 @@ async fn full_datagram_queue_preserves_queued_packets_and_uses_stream() -> Resul
 #[tokio::test(flavor = "current_thread")]
 async fn untrusted_peers_are_rejected() {
     for (c, s) in [(true, false), (false, true)] {
-        assert!(
-            timeout(Duration::from_secs(6), pair(c, s))
-                .await
-                .unwrap()
-                .is_err()
+        let error = timeout(Duration::from_secs(6), pair(c, s))
+            .await
+            .unwrap()
+            .expect_err("untrusted QUIC peer connected");
+        assert_eq!(
+            axp_lab::failover::diagnostic_label(error.as_ref()),
+            "authentication"
         );
     }
 }

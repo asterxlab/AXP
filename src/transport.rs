@@ -227,6 +227,7 @@ fn tls_alert(alert: rustls::AlertDescription) -> Failure {
         | CertificateUnknown
         | UnknownCA
         | AccessDenied
+        | DecryptError
         | CertificateUnobtainable
         | BadCertificateStatusResponse
         | BadCertificateHashValue
