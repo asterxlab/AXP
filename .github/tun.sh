@@ -633,6 +633,16 @@ if ip -n "$client" link show axp1; then exit 1; fi
 check_guarded
 ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
 check_open
+echo dns_domain=internal.example,lab.example >>"$work/profile"
+: >"$DNS_LOG"
+if FAIL_STEP=domain ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+grep -F 'resolvectl domain failed' "$work/invalid.log"
+printf '%s\n' dnsovertls default-route domain | diff -u - <(cut -d' ' -f1 "$DNS_LOG")
+if ip -n "$client" link show axp1; then exit 1; fi
+check_guarded
+ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
+check_open
+sed -i '/^dns_domain=/d' "$work/profile"
 for action in crash disconnect; do
     if [[ "$action" == disconnect ]]; then
         echo dns_domain=internal.example,lab.example >>"$work/profile"

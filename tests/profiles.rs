@@ -167,6 +167,31 @@ fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
         let broadcast = check_dns("198.51.100.255");
         assert!(!broadcast.status.success(), "{broadcast:?}");
         assert!(String::from_utf8_lossy(&broadcast.stderr).contains("unicast address"));
+
+        let dns_settings = "kill_switch=on\nguard_dns=on\ndns=198.51.100.53\n";
+        let split = check(
+            "10.0.0.1/30",
+            &format!("{dns_settings}dns_domain=Internal.Example, lab.example\n"),
+        );
+        assert!(split.status.success(), "{split:?}");
+        for (domains, error) in [
+            ("Internal.Example,internal.example", "duplicate dns_domain"),
+            ("internal.example,", "invalid dns_domain"),
+            ("~.", "invalid dns_domain"),
+        ] {
+            let invalid = check(
+                "10.0.0.1/30",
+                &format!("{dns_settings}dns_domain={domains}\n"),
+            );
+            assert!(!invalid.status.success(), "{invalid:?}");
+            assert!(
+                String::from_utf8_lossy(&invalid.stderr).contains(error),
+                "{invalid:?}"
+            );
+        }
+        let no_resolver = check("10.0.0.1/30", "dns_domain=internal.example\n");
+        assert!(!no_resolver.status.success(), "{no_resolver:?}");
+        assert!(String::from_utf8_lossy(&no_resolver.stderr).contains("dns_domain requires dns"));
     }
     fs::remove_dir_all(dir).unwrap();
 
