@@ -196,14 +196,26 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                 assert failover_seen and setup_seen
             if name == "AXPManaged2":
                 assert fallback_seen
+            address = f"10.241.93.{source}"
+            wait_for_address = f"""
+                $deadline = [DateTime]::UtcNow.AddSeconds(15)
+                do {{
+                    $address = Get-NetIPAddress -InterfaceAlias '{name}' -AddressFamily IPv4 `
+                        -IPAddress '{address}' -ErrorAction SilentlyContinue
+                    if ($address.AddressState -eq 'Preferred') {{ exit 0 }}
+                    Start-Sleep -Milliseconds 200
+                }} while ([DateTime]::UtcNow -lt $deadline)
+                Get-NetIPAddress -InterfaceAlias '{name}' | Format-Table IPAddress, AddressState
+                throw 'Wintun source address {address} did not become preferred'
+            """
+            subprocess.run(["powershell.exe", "-NoProfile", "-Command", wait_for_address],
+                           check=True, timeout=20)
             for _ in range(40):
                 routes = subprocess.check_output(["route.exe", "print", "-4", "10.241.93.*"])
-                if b"10.241.93.0" in routes and f"10.241.93.{source}".encode() in routes:
+                if b"10.241.93.0" in routes and address.encode() in routes:
                     break
                 time.sleep(0.25)
             print(routes.decode(errors="replace"))
-            subprocess.run(["netsh.exe", "interface", "ipv4", "show", "addresses", f"name={name}"])
-            time.sleep(2)
             return client, requests
 
         def ping(source, requests, allowed):
