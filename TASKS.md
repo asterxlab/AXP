@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 31 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 21 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 32 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 20 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24, 26 | 25, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
-| Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 51 | 15–17, 37, 39, 44–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 45, 51 | 15–17, 37, 39, 44, 46–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
 
@@ -197,8 +197,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Chế độ `adaptive` giữ máy chủ ưu tiên giữa các vòng khi hai máy có cùng số lần thiết lập thất bại và mức cải thiện điểm dưới 10% hoặc 10 điểm. Khi số lần thất bại khác nhau, ưu tiên khả năng kết nối. Vòng đang chạy vẫn thử máy dự phòng ngay khi lỗi cho phép chuyển máy. Nhật ký ghi số lần đổi ưu tiên và thời gian từ khi phát hiện gián đoạn đến khi thiết lập được phiên tiếp theo. [Chọn máy chủ](src/failover.rs)
   - Chuỗi mô phỏng năm vòng cho 5 lần đổi ưu tiên theo cách xếp hạng cũ và 0 lần theo ngưỡng mới. Hai ca kế tiếp đổi ưu tiên khi điểm giảm đủ mạnh hoặc máy đang ưu tiên không thiết lập được phiên. Tại `03dc101`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51557815835/job/159345298474) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51557815835/job/159345298430) xác nhận chuyển sang máy dự phòng sau khi dừng máy chính, ghi `setup_recovery_ms` và giữ cùng TUN. Phép đo bắt đầu khi AXP phát hiện gián đoạn và kết thúc khi thiết lập được phiên dự phòng.
 - [ ] **AXP-44 · Di chuyển phiên** — Đo mất gói, trùng gói và kiểm tra quyền sau khi đổi đường mạng.
-- [ ] **AXP-45 · Điều khiển tắc nghẽn** — So sánh các chế độ của thư viện trên cùng điều kiện mạng.
+- [x] **AXP-45 · Điều khiển tắc nghẽn** — So sánh các chế độ của thư viện trên cùng điều kiện mạng.
   - Hồ sơ Linux và Windows có thể đặt `quic_congestion=cubic|newreno|bbr` với transport QUIC hoặc Auto. CUBIC là mặc định. Tùy chọn điều khiển chiều gửi của client QUIC và được áp dụng lại khi kết nối lại. [Cấu hình QUIC](src/quic.rs)
+  - Tại `21d33f0`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413464876) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413465259) chạy cả ba bộ điều khiển với cùng MTU 1.280, độ trễ 20 ± 5 ms và mức mất gói cấu hình 0% hoặc 3%. Dữ liệu ghi RTT, phân vị độ trễ giao gói, số gói gửi/mất và cửa sổ tắc nghẽn cuối lượt. Máy chủ dùng CUBIC, lưu lượng có nhịp gửi cố định. [Dữ liệu x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/artifacts/17765910974) · [Dữ liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51578226219/artifacts/17764547968). [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413465600) đạt hồ sơ BBR qua Wintun.
 - [ ] **AXP-46 · Tái sử dụng kết nối** — Xác nhận cách ly danh tính và loại bỏ kết nối đã hết quyền.
 - [ ] **AXP-47 · Phân tích hiệu năng** — Xác định chi phí CPU và bộ nhớ của TCP và QUIC theo AXP-13.
 - [ ] **AXP-48 · Sự cố mạng** — Tái lập mất gói, trễ, đổi thứ tự và mất kết nối bằng cùng cấu hình thử.
