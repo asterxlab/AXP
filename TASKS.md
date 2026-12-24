@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 24 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 28 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 25 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 27 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 23 | 22, 24–26, 34–35 | Hoàn thiện dừng phiên và nạp lại cấu hình. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 23–24 | 22, 25–26, 34–35 | Hoàn thiện dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 13–14, 51 | 15–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -142,8 +142,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-23 · Kiểm tra cấu hình trước khi áp dụng** — Mở rộng lệnh kiểm tra hồ sơ hiện có để phát hiện xung đột giữa transport, địa chỉ, MTU, DNS và tuyến. Kiểm tra ngoại tuyến phải chạy được khi không có quyền quản trị và không sửa mạng. Phụ thuộc AXP-18.
   - Hồ sơ TCP trên Linux và Windows nhận `mtu=576..1400`, với tối thiểu 1.280 khi có IPv6. `check-profile` và `connect` dùng cùng kiểm tra ngoại tuyến. Với `mtu=`, client yêu cầu AXP-IP 0.4 cho IPv4 hoặc 0.5 cho IPv6, đàm phán trước khi tạo adapter rồi đặt MTU cục bộ theo hồ sơ. Phiên giới hạn gói theo MTU đàm phán. Hồ sơ QUIC và Auto từ chối khóa `mtu`.
   - [Kiểm thử CLI](tests/profiles.rs) bao phủ địa chỉ chồng lấn, transport không đáp ứng giao nhận bắt buộc, cấu hình IPv6 thiếu trường, DNS trên Linux và các biên MTU. `check-profile` chạy trong bước workspace trước các bước cấu hình adapter. Tại `4baa09e`, MTU 1.280 byte được xác nhận trên TUN ở [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489731), [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489924) và trên [Wintun](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489896) ở Windows x64.
-- [ ] **AXP-24 · Nạp lại cấu hình nguyên tử** — Nếu một mục không hợp lệ, giữ toàn bộ cấu hình đã chạy. Kiểm tra khi đổi nhiều trường cùng lúc và khi hai yêu cầu cập nhật trùng nhau. Tách thay đổi áp dụng ngay khỏi thay đổi cần tạo phiên mới. Phụ thuộc AXP-08, AXP-23.
+- [x] **AXP-24 · Nạp lại cấu hình nguyên tử** — Nếu một mục không hợp lệ, giữ toàn bộ cấu hình đã chạy. Kiểm tra khi đổi nhiều trường cùng lúc và khi hai yêu cầu cập nhật trùng nhau. Tách thay đổi áp dụng ngay khỏi thay đổi cần tạo phiên mới. Phụ thuộc AXP-08, AXP-23.
   - `axp peer allow-batch MANIFEST IP CIDRS [IP CIDRS ...]` cập nhật nhiều danh sách đích IPv4 qua một yêu cầu. Dịch vụ kiểm tra toàn bộ ứng viên, thay manifest một lần và công bố đồng thời các chính sách thay đổi cho phiên TCP/QUIC đang chạy. Thay chứng chỉ, địa chỉ, giao diện hoặc cấu hình IPv6 tiếp tục theo vòng đời riêng của phiên. [Lệnh quản trị](src/bin/service/peer_admin.rs) · [Kiểm tra nhiều peer](.github/tun-peers.sh)
+  - Phạm vi nghiệm thu là manifest của dịch vụ nhiều peer trên Linux. Tại `fa56a0f`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51538660705/job/159281974154) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51538660705/job/159281974235) xác nhận batch lỗi hoặc trùng IP giữ nguyên manifest và lưu lượng, batch hợp lệ cập nhật cả hai peer đang online, và hai lệnh điều chỉnh đồng thời được áp dụng tuần tự.
 - [ ] **AXP-25 · Tách quyền hệ điều hành** — Xác định thao tác nào thực sự cần đặc quyền trên Linux. Kiểm thử bộ phân tích bản tin và tác vụ truyền dữ liệu không cần quyền root sau khởi tạo. Xác nhận lỗi thiếu quyền không để lại thay đổi mạng. Phụ thuộc AXP-02, AXP-08.
   - 23/12/2026 · Thử TCP/TLS trong `sudo bash .github/tun.sh` với hai UID không đặc quyền. Tiến trình quản lý tạo và gán quyền TUN, địa chỉ, MTU và tuyến. Worker chỉ mở thiết bị được giao. Kiểm tra từ chối tạo TUN mới, trạng thái mạng và ping hai chiều. Chưa áp dụng cho dịch vụ nhiều peer.
 - [ ] **AXP-26 · Chẩn đoán bảo vệ dữ liệu riêng tư** — Kiểm thử nhật ký mặc định với dữ liệu giả có dấu nhận biết. Không xuất khóa, nội dung gói, truy vấn DNS hay thông tin nhận dạng thiết bị ngoài danh sách cho phép. Mã lỗi vẫn phải phân biệt được các nhóm sự cố. Phụ thuộc AXP-19.
