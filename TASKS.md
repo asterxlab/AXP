@@ -18,11 +18,11 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 13 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 39 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 14 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 38 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
-| Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30 | 06, 12, 31–33, 38, 40 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
+| Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30, 40 | 06, 12, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02 | 07–11, 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Đối chiếu 07–08 với split DNS 09 và tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | | 13–17, 36–37, 39, 41–52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra điều kiện phát hành và bản dựng ở 51–52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
@@ -153,7 +153,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 - [ ] **AXP-38 · Trao đổi khóa hậu lượng tử kết hợp** — So sánh nhóm khóa hiện tại với phương án kết hợp trên cùng môi trường. Tách số liệu OpenSSL thử độc lập khỏi kết quả AXP. Đo byte bắt tay, thời gian, CPU, bộ nhớ và khả năng tương tác hai chiều. Chỉ đề xuất tích hợp khi có kết quả từ chính AXP. Phụ thuộc AXP-31, AXP-13.
 - [ ] **AXP-39 · Tối ưu cấp phát và sao chép** — Đo số lần cấp phát và số byte sao chép mỗi gói. Thử từng thay đổi riêng cho tái sử dụng bộ đệm, giảm sao chép và xử lý theo lô. So sánh với mốc TCP/TLS, kiểm tra dữ liệu cũ không xuất hiện trong gói mới và loại thay đổi vượt ngân sách bộ nhớ hoặc độ trễ. Phụ thuộc AXP-13, AXP-37.
-- [ ] **AXP-40 · Khả năng triển khai bằng ngôn ngữ thứ hai** — Viết bộ đọc mẫu độc lập chỉ dựa vào đặc tả. Đối chiếu kết quả và loại lỗi với Rust cho toàn bộ mẫu hợp lệ, sai và bị cắt. Ghi lại điểm mơ hồ cần sửa trong đặc tả trước khi quyết định phạm vi SDK. Phụ thuộc AXP-29.
+- [x] **AXP-40 · Khả năng triển khai bằng ngôn ngữ thứ hai** — Viết bộ đọc mẫu độc lập chỉ dựa vào đặc tả. Đối chiếu kết quả và loại lỗi với Rust cho toàn bộ mẫu hợp lệ, sai và bị cắt. Ghi lại điểm mơ hồ cần sửa trong đặc tả trước khi quyết định phạm vi SDK. Phụ thuộc AXP-29.
+  - [Bộ đọc Python độc lập](.github/axp_wire_reference.py) và Rust dùng [cùng tập mẫu vàng](axp-core/tests/fixtures) cho TCP 0.1–0.5, HELLO/ACCEPT của TCP 0.4–0.5 và QUIC 0.1 qua stream hoặc datagram. Python đạt 6/6 và Rust conformance đạt 10/10 trên Windows x64 với Rust GNU 1.100.1. Mẫu cắt ở tầng đọc TCP kết thúc bằng EOF. Khi đưa trực tiếp offer cắt vào lớp đàm phán Core, kết quả là `malformed`; mô tả API cần ghi rõ ranh giới này. SDK thử nghiệm chỉ bao gồm bộ đọc frame và đàm phán ngoại tuyến. ALPN, mTLS, xác thực và vòng đời phiên vẫn dùng runtime Rust.
 
 ## Đề xuất mở rộng sau khi ổn định lõi
 

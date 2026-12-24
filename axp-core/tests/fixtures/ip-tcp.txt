@@ -1,0 +1,20 @@
+# id  frame hex                                                                             0.1 0.2 0.3 0.4 0.5
+IP01  0000                                                                                  empty invalid_data invalid_data invalid_data invalid_data
+IP02  0014450000140000000040110000c0000201c6336402                                            data data data data data
+IP03  0009010102030405060708                                                                  invalid_data invalid_data ping:0102030405060708 ping:0102030405060708 ping:0102030405060708
+IP04  0009020102030405060708                                                                  invalid_data invalid_data pong:0102030405060708 pong:0102030405060708 pong:0102030405060708
+IP05  000903                                                                                 invalid_data invalid_data invalid_data invalid_data invalid_data
+IP06  000901                                                                                 invalid_data invalid_data unexpected_eof unexpected_eof unexpected_eof
+IP07  0579                                                                                   invalid_data invalid_data invalid_data invalid_data invalid_data
+IP08  0013                                                                                   invalid_data invalid_data invalid_data invalid_data invalid_data
+IP09  00                                                                                     unexpected_eof unexpected_eof unexpected_eof unexpected_eof unexpected_eof
+IP10  001445                                                                                 unexpected_eof unexpected_eof unexpected_eof unexpected_eof unexpected_eof
+IP11  0578                                                                                   unexpected_eof unexpected_eof unexpected_eof unexpected_eof unexpected_eof
+IP12  00296000000000013b4020010db800000000000000000000000120010db8000000000000000000000002aa   invalid_data invalid_data invalid_data invalid_data ipv6
+IP13  00296000000000023b4020010db800000000000000000000000120010db8000000000000000000000002aa   invalid_data invalid_data invalid_data invalid_data invalid_data
+IP14  00296000000000013b4020010db800000000000000000000000120010db8000000000000000000000002     unexpected_eof unexpected_eof unexpected_eof unexpected_eof unexpected_eof
+IP15  000103                                                                                 invalid_data invalid_data invalid_data close close
+IP16  000104                                                                                 invalid_data invalid_data invalid_data closed closed
+IP17  00020504                                                                               invalid_data invalid_data invalid_data error:04 error:04
+IP18  000205                                                                                 invalid_data invalid_data invalid_data unexpected_eof unexpected_eof
+IP19  000105                                                                                 invalid_data invalid_data invalid_data invalid_data invalid_data

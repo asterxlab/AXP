@@ -35,6 +35,8 @@ jobs:
         run: python3 -m unittest discover -s .github -p test_release_gate.py
       - name: Test local DNS fixture
         run: python -B -m unittest discover -s .github -p test_dns_fixture.py
+      - name: Test independent AXP-IP reference decoder
+        run: python -B -m unittest discover -s .github -p test_axp_wire_reference.py
       - name: Test workspace
         run: cargo +stable test --workspace --locked
       - name: Report decoder heap budgets
