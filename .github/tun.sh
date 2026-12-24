@@ -401,7 +401,8 @@ done
 pending_tcp
 if ip -n "$client" link show axp6; then exit 1; fi
 ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
-ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2
+if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+ip netns exec "$client" ping -6 -c 1 -W 1 fd95::2
 # Finish before the control loop's 2.5 s forced exit and 5 s dial deadline.
 ip netns exec "$client" timeout 2 "$bin/axp" disconnect "$work/dual"
 wait "$managed"
@@ -463,6 +464,8 @@ for transport in quic auto; do
     grep -Ei 'certificate|issuer|signature|crypto' "$work/error6" || { cat "$work/error6"; exit 1; }
     if grep -q 'trying TCP' "$work/error6"; then exit 1; fi
     if ip -n "$client" link show axp6; then exit 1; fi
+    if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+    ip netns exec "$client" "$bin/axp" release-guard "$work/bad6"
     ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2
 done
 rm "$work/untrusted/"*
@@ -691,7 +694,7 @@ test "$(ip -n "$client" -4 route show)" = "$routes_before"
 ip netns exec "$client" ip tuntap del dev axp1 mode tun
 test "$(ip -n "$client" route show)" = "$before"
 
-# Reject an actual nftables transaction after TUN creation. Keep other tables.
+# Reject the initial nftables transaction before dialing. Keep other tables.
 mkdir "$work/guard-failure"
 export AXP_TEST_NFT=$(command -v nft)
 cat >"$work/guard-failure/nft" <<'EOF'

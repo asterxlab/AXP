@@ -165,9 +165,29 @@ clean_tunnel() {
     resolvectl domain underlay | grep -F '~independent.test'
 }
 
-phase=managed-tunnel
 resolvectl domain underlay '~independent.test'
 clean_tunnel
+
+phase=guard-before-authentication
+ip -4 route add 192.168.74.0/24 via 10.93.0.2
+ping -4 -c 1 -W 1 192.168.74.1
+timeout 8 resolvectl query --type=A before-connect.public.test | grep -F '198.51.100.53'
+sed -e 's/:9380/:9382/' -e 's/,192.168.74.2\/32//' "$work/profile" >"$work/unreachable"
+echo reconnect=off >>"$work/unreachable"
+status=0
+timeout 8 "$bin/axp" connect "$work/unreachable" >"$work/unreachable.log" 2>&1 || status=$?
+test "$status" -eq 1
+clean_tunnel
+if ping -4 -c 1 -W 1 192.168.74.1; then exit 1; fi
+ping -4 -c 1 -W 1 10.93.0.2
+if timeout 5 resolvectl query --type=A guarded.public.test; then exit 1; fi
+if grep -F 'guarded.public.test' "$work/public.log"; then exit 1; fi
+"$bin/axp" release-guard "$work/unreachable"
+ping -4 -c 1 -W 1 192.168.74.1
+timeout 8 resolvectl query --type=A after-release.public.test | grep -F '198.51.100.53'
+ip -4 route del 192.168.74.0/24 via 10.93.0.2
+
+phase=managed-tunnel
 start_tunnel
 
 phase=stub-queries

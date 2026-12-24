@@ -481,14 +481,26 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     }
     let control = UnixListener::bind_addr(&address)?;
     control.set_nonblocking(true)?;
+    let split_resolver = resolver
+        .as_ref()
+        .filter(|resolver| !resolver.domains.is_empty())
+        .map(|resolver| resolver.address);
+    if protect {
+        guard.install(
+            None,
+            &routes.split(',').map(str::trim).collect::<Vec<_>>(),
+            ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
+            block_ipv6,
+            guard_dns,
+            split_resolver,
+        )?;
+    }
     let history = history.then(|| failover::QualityHistory::new(&path, &text));
     let name = name.to_owned();
     let interface = interface.to_owned();
     let cidr = cidr.to_owned();
     let routes = routes.to_owned();
     let worker_guard = guard::Guard::new(meta.dev(), meta.ino());
-    let installed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let worker_installed = installed.clone();
     let worker = std::thread::spawn(move || {
         let stop = || Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed));
         let adapter = axp_lab::transport::SessionDevice::default();
@@ -504,15 +516,12 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 )?;
                 if protect {
                     worker_guard.install(
-                        interface,
+                        Some(interface),
                         &networks,
                         ipv6.as_ref().map_or(&[], |v| v.routes.as_slice()),
                         block_ipv6,
                         guard_dns,
-                        resolver
-                            .as_ref()
-                            .filter(|resolver| !resolver.domains.is_empty())
-                            .map(|resolver| resolver.address),
+                        split_resolver,
                     )?;
                 }
                 if let Some(profile) = &ipv6 {
@@ -530,7 +539,6 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 if let Some(resolver) = &resolver {
                     resolver.configure(interface)?;
                 }
-                worker_installed.store(protect, std::sync::atomic::Ordering::Release);
                 Ok(device)
             })
         };
@@ -611,7 +619,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 Err("AXP connection worker exceeded the shutdown deadline".into())
             };
             let result = result.and_then(|()| {
-                if installed.load(std::sync::atomic::Ordering::Acquire) {
+                if protect {
                     guard.release()?;
                 }
                 Ok(())

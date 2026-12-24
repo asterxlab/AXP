@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const DNS_TABLE: &str = "axp_split_dns";
 const OUTPUT: &str = "axp_guard_output";
-type DnsProfile = (u32, Ipv4Addr);
+type DnsProfile = (Option<std::num::NonZeroU32>, Ipv4Addr);
 
 fn dns_lock() -> io::Result<UnixListener> {
     let address = SocketAddr::from_abstract_name("axp.split-dns.guard")?;
@@ -58,12 +58,11 @@ fn dns_profiles(tables: &str) -> Result<Option<BTreeMap<String, DnsProfile>>> {
         };
         let device = u64::from_str_radix(device, 16)?;
         let inode = u64::from_str_radix(inode, 16)?;
-        let index = index.parse::<u32>()?;
+        let index = std::num::NonZeroU32::new(index.parse::<u32>()?);
         let resolver = Ipv4Addr::from(u32::from_str_radix(resolver, 16)?);
-        if index == 0
-            || profiles
-                .insert(format!("axp_guard_{device:x}_{inode:x}"), (index, resolver))
-                .is_some()
+        if profiles
+            .insert(format!("axp_guard_{device:x}_{inode:x}"), (index, resolver))
+            .is_some()
         {
             return Err("invalid split DNS guard registration".into());
         }
@@ -80,14 +79,16 @@ fn write_dns_table(script: &mut String, profiles: &BTreeMap<String, DnsProfile>)
     }
     script.push_str(&format!("create table inet {DNS_TABLE}\nadd chain inet {DNS_TABLE} {OUTPUT} {{ type filter hook output priority 10; policy accept; }}\n"));
     for (profile, &(index, address)) in profiles {
-        // Empty chains persist registration metadata across client exits.
+        // Empty chains persist registration metadata. Index 0 means no TUN yet.
         script.push_str(&format!(
-            "add chain inet {DNS_TABLE} {profile}_{index}_{:x}\n",
+            "add chain inet {DNS_TABLE} {profile}_{}_{:x}\n",
+            index.map_or(0, std::num::NonZeroU32::get),
             u32::from(address)
         ));
     }
     for protocol in ["udp", "tcp"] {
         for &(index, address) in profiles.values() {
+            let Some(index) = index else { continue };
             let destination = if profiles.len() == 1 {
                 String::new()
             } else {
@@ -167,16 +168,22 @@ impl Guard {
 
     pub fn install(
         &self,
-        interface: &str,
+        interface: Option<&str>,
         routes: &[&str],
         routes6: &[(std::net::Ipv6Addr, u8)],
         block_ipv6: bool,
         guard_dns: bool,
         split_resolver: Option<Ipv4Addr>,
     ) -> Result<()> {
-        let index: u32 = std::fs::read_to_string(format!("/sys/class/net/{interface}/ifindex"))?
-            .trim()
-            .parse()?;
+        let index = match interface {
+            Some(interface) => Some(
+                std::fs::read_to_string(format!("/sys/class/net/{interface}/ifindex"))?
+                    .trim()
+                    .parse::<std::num::NonZeroU32>()?,
+            ),
+            None => None,
+        };
+        let outside = index.map_or_else(String::new, |index| format!("meta oif != {index} "));
         let _lock = dns_lock()?;
         let tables = Self::tables()?;
         let mut script = self.removal(&tables)?;
@@ -185,22 +192,26 @@ impl Guard {
             &tables,
             split_resolver.map(|address| (index, address)),
         )?;
-        // nft applies the entire batch atomically. Bind to the actual TUN index.
+        // nft atomically swaps the pending guard for one bound to the TUN index.
         script.push_str(&format!("create table inet {0}\nadd chain inet {0} axp_guard_output {{ type filter hook output priority 10; policy accept; }}\n", self.table));
         for route in routes {
             let (net, mask) = axp_core::ip::network(route)?;
             let address = std::net::Ipv4Addr::from(net);
-            script.push_str(&format!("add rule inet {} axp_guard_output ip daddr {address}/{} meta oif != {index} counter drop\n",self.table,mask.count_ones()));
+            script.push_str(&format!(
+                "add rule inet {} axp_guard_output ip daddr {address}/{} {outside}counter drop\n",
+                self.table,
+                mask.count_ones()
+            ));
         }
         for (base, prefix) in routes6 {
-            script.push_str(&format!("add rule inet {} axp_guard_output ip6 daddr {base}/{prefix} meta oif != {index} counter drop\n",self.table));
+            script.push_str(&format!("add rule inet {} axp_guard_output ip6 daddr {base}/{prefix} {outside}counter drop\n",self.table));
         }
         if block_ipv6 {
             script.push_str(&format!("add rule inet {} axp_guard_output meta nfproto ipv6 meta oifname != \"lo\" counter drop\n", self.table));
         }
         if guard_dns && split_resolver.is_none() {
             for protocol in ["udp", "tcp"] {
-                script.push_str(&format!("add rule inet {} axp_guard_output {protocol} dport {{ 53, 853 }} meta oifname != \"lo\" meta oif != {index} counter drop\n", self.table));
+                script.push_str(&format!("add rule inet {} axp_guard_output {protocol} dport {{ 53, 853 }} meta oifname != \"lo\" {outside}counter drop\n", self.table));
             }
         }
         Self::apply(&script)
