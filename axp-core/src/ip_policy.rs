@@ -20,30 +20,66 @@ pub fn network(value: &str) -> io::Result<(u32, u32)> {
 #[derive(Clone, Default)]
 pub struct Destinations {
     text: Option<String>,
-    networks: Vec<(u32, u32)>,
+    rules: Vec<DestinationRule>,
 }
+
+#[derive(Clone)]
+struct DestinationRule {
+    base: u32,
+    mask: u32,
+    deny: bool,
+}
+
 impl Destinations {
     pub fn parse(value: Option<&str>) -> io::Result<Self> {
-        let mut networks = Vec::new();
+        let mut rules: Vec<DestinationRule> = Vec::new();
         if let Some(value) = value {
             for route in value.split(',') {
-                let pair = network(route)?;
-                if pair.0 & pair.1 != pair.0 || networks.contains(&pair) {
+                let (cidr, deny) = route
+                    .strip_prefix('!')
+                    .map_or((route, false), |cidr| (cidr, true));
+                let (base, mask) = network(cidr)?;
+                if base & mask != base
+                    || rules
+                        .iter()
+                        .any(|rule| rule.base == base && rule.mask == mask)
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "misaligned or duplicate destination",
                     ));
                 }
-                networks.push(pair);
+                rules.push(DestinationRule { base, mask, deny });
+            }
+            if rules.iter().filter(|rule| rule.deny).any(|rule| {
+                !rules.iter().any(|allow| {
+                    !allow.deny
+                        && allow.mask.count_ones() < rule.mask.count_ones()
+                        && rule.base & allow.mask == allow.base
+                })
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a denied destination must be covered by an allowed destination",
+                ));
             }
         }
+        rules.sort_unstable_by_key(|rule| std::cmp::Reverse(rule.mask.count_ones()));
         Ok(Self {
             text: value.map(str::to_owned),
-            networks,
+            rules,
         })
     }
     pub fn as_config(&self) -> Option<&str> {
         self.text.as_deref()
+    }
+    pub fn client_routes(&self) -> Option<String> {
+        self.as_config().map(|text| {
+            text.split(',')
+                .filter(|route| !route.starts_with('!'))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
     }
     pub fn permits(&self, packet: Packet<'_>) -> bool {
         if self.text.is_none() {
@@ -53,7 +89,10 @@ impl Destinations {
             return false;
         }
         let dest = u32::from(packet.destination());
-        self.networks.iter().any(|(net, mask)| dest & mask == *net)
+        self.rules
+            .iter()
+            .find(|rule| dest & rule.mask == rule.base)
+            .is_some_and(|rule| !rule.deny)
     }
 }
 
@@ -64,7 +103,9 @@ mod tests {
 
     #[test]
     fn matches_network_boundaries_and_single_host() {
-        let policy = Destinations::parse(Some("192.0.2.0/24,198.51.100.7/32")).unwrap();
+        let config = "192.0.2.0/24,198.51.100.7/32";
+        let policy = Destinations::parse(Some(config)).unwrap();
+        assert_eq!(policy.client_routes().as_deref(), Some(config));
         let mut bytes = [0; 20];
         bytes[0] = 0x45;
         bytes[3] = 20;
@@ -82,6 +123,52 @@ mod tests {
             assert_eq!(packet.destination(), Ipv4Addr::from(dest));
             assert_eq!(policy.permits(packet), allowed);
         }
+    }
+
+    #[test]
+    fn most_specific_destination_wins_in_either_order() {
+        for (config, client_routes) in [
+            (
+                "192.0.2.0/24,!192.0.2.64/26,192.0.2.85/32",
+                "192.0.2.0/24,192.0.2.85/32",
+            ),
+            (
+                "192.0.2.85/32,!192.0.2.64/26,192.0.2.0/24",
+                "192.0.2.85/32,192.0.2.0/24",
+            ),
+        ] {
+            let policy = Destinations::parse(Some(config)).unwrap();
+            assert_eq!(policy.as_config(), Some(config));
+            assert_eq!(policy.client_routes().as_deref(), Some(client_routes));
+            let mut bytes = [0; 20];
+            bytes[0] = 0x45;
+            bytes[3] = 20;
+            for (host, permitted) in [
+                (63, true),
+                (64, false),
+                (85, true),
+                (127, false),
+                (128, true),
+            ] {
+                bytes[16..20].copy_from_slice(&[192, 0, 2, host]);
+                let packet = Packet::parse(&bytes).unwrap();
+                assert_eq!(policy.permits(packet), permitted, "{config}, host {host}");
+            }
+        }
+    }
+
+    #[test]
+    fn denies_require_a_covering_allow_and_unique_cidrs() {
+        for config in [
+            "!192.0.2.0/24",
+            "192.0.2.0/24,!198.51.100.7/32",
+            "192.0.2.7/32,!192.0.2.0/24",
+            "192.0.2.0/24,!192.0.2.0/24",
+            "192.0.2.0/24,!192.0.2.7/32,!192.0.2.7/32",
+        ] {
+            assert!(Destinations::parse(Some(config)).is_err(), "{config}");
+        }
+        assert!(Destinations::parse(None).unwrap().client_routes().is_none());
     }
 
     #[test]

@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 14 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 38 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 15 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 37 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30, 40 | 06, 12, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02 | 07–11, 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Đối chiếu 07–08 với split DNS 09 và tách quyền 25 trước khi nghiệm thu 34. |
-| Đo lường, phục hồi và phát hành | | 13–17, 36–37, 39, 41–52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra điều kiện phát hành và bản dựng ở 51–52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
+| Đo lường, phục hồi và phát hành | 51 | 13–17, 36–37, 39, 41–50, 52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
 
@@ -107,11 +107,13 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-31 · Thay đổi nhà cung cấp mật mã** — Tách cấu hình thư viện khỏi logic phiên. Ghi nhận nhóm khóa thực sự được thương lượng trong bài thử. Nếu thiếu thuật toán bắt buộc, phải báo lỗi rõ ràng. Chạy lại kiểm thử danh tính và tương thích với cấu hình hiện hành. Phụ thuộc AXP-01, AXP-03, AXP-21.
   - `axp-lab compat` kiểm tra hai đầu thương lượng đúng nhóm TLS 1.3 được yêu cầu trong cấu hình lab. Windows GNU 1.100.1 đã thử X25519, secp256r1, secp384r1 và đầu vào nhóm không hỗ trợ. Còn cấu hình hồ sơ quản trị, tích hợp QUIC và kiểm thử liên nền tảng. [Cấu hình TLS](src/tls.rs) · [Kiểm thử bắt tay](src/handshake.rs)
 - [ ] **AXP-32 · Cập nhật khóa lưu lượng trong phiên** — Phân biệt cập nhật khóa TLS với thay chứng chỉ thiết bị. Kiểm thử cơ chế do thư viện TLS hỗ trợ khi hai đầu cùng cập nhật, khi dữ liệu đang truyền và khi đóng phiên. Đối chiếu dữ liệu hai đầu và kiểm tra nhật ký không có khóa. Phụ thuộc AXP-05, AXP-31.
+  - [Kiểm thử TLS 1.3 trong bộ nhớ](tests/tls_key_update.rs) dùng API rustls cho client, server và hai đầu cập nhật, xác nhận dữ liệu theo thứ tự, danh tính peer giữ nguyên và đóng bằng `close_notify`. Cấu hình mặc định tắt ghi khóa TLS. Cần đối chiếu đường transport được triển khai sau khi hoàn tất AXP-31.
 - [ ] **AXP-33 · Kiểm tra phát lại và bí mật chuyển tiếp** — Xác định thao tác nào được phép lặp và thao tác nào chỉ được áp dụng một lần. Kiểm thử bản tin trùng trong cùng phiên và sau kết nối lại bằng dữ liệu giả. Ghi bằng chứng về chế độ bắt tay, chính sách khôi phục phiên và các giới hạn chưa kiểm chứng. Phụ thuộc AXP-28, AXP-31.
 
 ## P1 · Chức năng mạng riêng
 
 - [ ] **AXP-07 · Routing Engine** — Mở rộng bộ lọc đích thành chính sách định tuyến theo CIDR có quy tắc ưu tiên rõ ràng. Kiểm tra mạng chồng lấn, xung đột và vòng lặp. Quyền phía server luôn giới hạn lựa chọn của client. Phụ thuộc AXP-02.
+  - [Chính sách IPv4 phía server](axp-core/README.md#server-enforced-ipv4-destinations) hỗ trợ `!CIDR`; tiền tố dài nhất thắng và CIDR trùng bị từ chối. Gói export dùng CIDR allow, quyền gửi vẫn do server kiểm tra. AXP Core đạt 55/55 trên Windows GNU. Còn kiểm thử áp dụng với TUN Linux, IPv6 và vòng lặp tuyến.
 - [ ] **AXP-08 · Hoàn tác cấu hình mạng** — Ghi nhận thay đổi thuộc phiên. Thử lỗi giữa từng bước, dừng đột ngột và khởi động lại. Khôi phục tuyến và DNS do AXP quản lý, giữ nguyên thay đổi độc lập của hệ điều hành. Phụ thuộc AXP-07.
 - [ ] **AXP-09 · DNS tích hợp** — Hỗ trợ split DNS cho miền nội bộ. Kiểm tra A, AAAA, NXDOMAIN, timeout và hai hồ sơ đồng thời. Khi DNS riêng lỗi, tên nội bộ không được gửi sang DNS công cộng. Phụ thuộc AXP-08. [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
   - Đến `9946c3e`, hồ sơ Linux hỗ trợ nhiều miền chỉ dùng để định tuyến DNS. AXP thiết lập các miền này trước khi đăng ký resolver. [Kiểm thử hồ sơ](tests/profiles.rs) bao phủ miền trùng và cấu hình sai. [Kiểm thử TUN](.github/tun.sh) dùng `resolvectl` giả để kiểm tra thứ tự lệnh, dọn TUN và giữ bảo vệ khi cài miền thất bại. [CI của 9946c3e](https://github.com/asterxlab/AXP/actions/runs/51474218319) đạt kiểm thử workspace trên Linux x64, Linux ARM64 và Windows x64, cùng kiểm thử TUN trên hai máy Linux. Còn cần kiểm thử đầu cuối với resolver thật, gồm trường hợp timeout và hai hồ sơ cùng hoạt động.
@@ -174,9 +176,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-48 · Sự cố mạng** — Tái lập mất gói, trễ, đổi thứ tự và mất kết nối bằng cùng cấu hình thử.
 - [ ] **AXP-49 · Thử nghiệm nhiều máy** — Ngắt máy chính và đo phục hồi trên máy dự phòng độc lập.
 - [ ] **AXP-50 · Đánh giá độc lập** — Ghi phạm vi, kết quả và bằng chứng xử lý phát hiện.
-- [ ] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
+- [x] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
   - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
-  - Tại `9946c3e`, `python -B -m unittest discover -s .github -p test_release_gate.py` đạt 6/6 trên Windows. Bước nghiệm thu còn lại là đối chiếu quy trình phát hành với một lần chạy trên GitHub có đủ job, artifact và bằng chứng chặn phát hành khi điều kiện chưa đạt.
+  - Tại `9946c3e`, `python -B -m unittest discover -s .github -p test_release_gate.py` đạt 6/6 trên Windows. Dùng dữ liệu GitHub API chỉ đọc, gate chấp nhận [run 51474218319](https://github.com/asterxlab/AXP/actions/runs/51474218319) của đúng SHA trên `main`, với 12/12 job và 27 bước bắt buộc. Gate từ chối khi thay SHA, bỏ job Windows bắt buộc hoặc thêm issue giả có nhãn chặn phát hành. Quy trình ký và xác minh gói thực tế thuộc AXP-52.
 - [ ] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
   - 23/12/2026 · Linux x64 chạy `bash .github/repro.sh` để so sánh từng byte và SHA-256 của hai gói Lab cùng môi trường. CI dùng `--verify-existing` để tận dụng bản dựng đầu. Còn chữ ký và xác minh trên máy độc lập.
   - [Workflow phát hành](.github/workflows/release.yml) ký `SHA256SUMS` bằng GitHub artifact attestation, xác minh repo, workflow, tag và commit, rồi đối chiếu lại ba gói trước khi phát hành. Kiểm thử mô phỏng dừng khi chữ ký bị từ chối hoặc khi gói bị sửa. Cần xác minh chữ ký thực tế và bản dựng trên máy độc lập.

@@ -436,6 +436,8 @@ axp peer allow peers.conf 10.99.1.1 10.99.1.2/32
 
 Each listed CIDR permits the authenticated peer to send IPv4 packets to that destination. The server checks before writing to TUN, drops packets with IPv4 options for restricted peers, and applies changes to active sessions. Updating the policy persists it in the manifest. Re-export and import a new profile to update the client's routes after changes. Existing entries and adds without destinations remain unrestricted; list labels them explicitly. Use peer allow to migrate each legacy entry.
 
+Prefix a CIDR with `!` to deny it. The most specific matching CIDR wins, regardless of order. For example, `192.168.71.0/24,!192.168.71.128/25` allows the lower half and denies the upper half. A deny must fit inside a broader allow. The same CIDR can appear only once. `axp peer list` shows the full policy, and `axp peer export` includes only the allow CIDRs for client routing. The server continues to enforce the full policy on each packet.
+
 ### Protocol boundaries and version selection
 
 AXP Lab 0.2 and AXP-IP 0.2 are separate protocols. The Lab header is 11 bytes (magic, version, kind, lane, sequence, length). Its probes and acknowledgements are synthetic. Never interpret a Lab acknowledgement as proof of IP delivery.

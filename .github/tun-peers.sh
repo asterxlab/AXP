@@ -327,8 +327,12 @@ wait "$first" || true
 ip netns exec "${spaces[1]}" ip tuntap del dev axp0 mode tun
 "$bin/axp" client init-peer "$work/new-client"
 cp "$work/new-client/client.cert" "$work/new-public.cert"
-admin add 10.99.1.1 enrolled1 new-public.cert 10.99.1.2/30 10.99.1.2/32,192.168.71.0/24
+allow_routes=10.99.1.2/32,192.168.71.0/24
+deny_host=192.168.71.2
+destination_policy="$allow_routes,!$deny_host/32"
+admin add 10.99.1.1 enrolled1 new-public.cert 10.99.1.2/30 "$destination_policy"
 receipt=$(admin export 10.99.1.1 10.97.0.1:9380 "$work/enroll")
+test "$(sed -n '4p' "$work/enroll")" = "$allow_routes"
 hash=$(awk '/^Bundle SHA-256:/ {print $3}' <<<"$receipt")
 test "${#hash}" = 64
 if "$bin/axp" import "$work/enroll" "$work/client2" "$work/wrong" "$hash"; then exit 1; fi
@@ -338,6 +342,7 @@ echo invalid >>"$work/bad"
 if "$bin/axp" import "$work/bad" "$work/new-client" "$work/wrong" "$hash"; then exit 1; fi
 test ! -e "$work/wrong"
 "$bin/axp" import "$work/enroll" "$work/new-client" "$work/imported" "$hash"
+grep -Fx "routes=$allow_routes" "$work/imported"
 cp "$work/imported" "$work/unchanged"
 if "$bin/axp" import "$work/enroll" "$work/new-client" "$work/imported" "$hash"; then exit 1; fi
 cmp "$work/unchanged" "$work/imported"
@@ -347,7 +352,15 @@ pids+=("$enrolled")
 for i in {1..100}; do ip -n "${spaces[1]}" route show | grep -q '10.99.1.2 dev axp0' && break; sleep .05; done
 ping_peer 1
 ip -n "$server" addr add 192.168.71.1/32 dev lo
+ip -n "$server" addr add "$deny_host/32" dev lo
 ip -n "$server" addr add 192.168.72.1/32 dev lo
+ip -n "${spaces[1]}" route get "$deny_host" | grep -F 'dev axp0'
+admin allow 10.99.1.1 "$allow_routes"
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 "$deny_host"
+admin allow 10.99.1.1 "$destination_policy"
+if ip netns exec "${spaces[1]}" ping -c 1 -W 1 "$deny_host"; then exit 1; fi
+ip netns exec "${spaces[1]}" ping -c 1 -W 2 192.168.71.1
+ip -n "$server" addr del "$deny_host/32" dev lo
 # Exercise all three peer sessions concurrently with independent readers.
 rm -f "$work/body1" "$work/body2" "$work/body3"
 fetch 2 48k &

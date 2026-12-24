@@ -410,7 +410,8 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
             .iter()
             .find(|(_, p)| p.address == ip)
             .ok_or("unknown client IP")?;
-        let routes = match (current.policies[&ip].as_config(),requested) {
+        let client_routes = current.policies[&ip].client_routes();
+        let routes = match (client_routes.as_deref(), requested) {
             (Some(saved),[]) => saved,
             (Some(saved),[r]) if *r == saved => saved,
             (None,[r]) => *r,
