@@ -586,8 +586,12 @@ done
 ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
 ip -n "$client" route get 1.1.1.1 | grep 'dev underlay'
 ip netns exec "$client" ping -c 2 -w 5 192.168.74.1
+# Route installed by another process while the managed profile is active.
+ip -n "$client" route add blackhole 198.51.100.0/24
 ip netns exec "$client" "$bin/axp" disconnect "$work/profile"
 wait "$managed"
+ip -n "$client" route show exact 198.51.100.0/24 | grep -F 'blackhole 198.51.100.0/24'
+ip -n "$client" route del blackhole 198.51.100.0/24
 test "$(ip -n "$client" route show)" = "$before"
 # The default gateway can reach the private test IP directly.
 ip netns exec "$client" ping -c 1 -W 2 192.168.74.1
