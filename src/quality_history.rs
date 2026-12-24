@@ -84,18 +84,22 @@ impl QualityHistory {
         let Some(mut loaded) = loaded.filter(|rows| rows.len() == count) else {
             return empty();
         };
+        self.expire(&mut loaded);
+        loaded
+    }
+
+    pub(super) fn expire(&self, rows: &mut [History]) {
         let now = now_seconds();
         let mut expired = false;
-        for row in &mut loaded {
+        for row in rows.iter_mut() {
             if row.updated.is_some_and(|updated| !fresh(now, updated)) {
                 *row = History::default();
                 expired = true;
             }
         }
         if expired {
-            self.persist(&loaded);
+            self.persist(rows);
         }
-        loaded
     }
 
     pub(super) fn persist(&self, rows: &[History]) {

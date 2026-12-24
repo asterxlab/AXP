@@ -468,6 +468,9 @@ pub fn run_selected_with_history<T>(
     let mut recovery_started = None;
     loop {
         if selection == Selection::Adaptive {
+            if let Some(store) = store {
+                store.expire(&mut history);
+            }
             if prioritize_adaptive(&history, &mut order) {
                 preference_changes += 1;
             }
