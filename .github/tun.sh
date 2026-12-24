@@ -227,6 +227,40 @@ rm "$work/marker.log"
 # Both families share one TLS session. No IPv6 path exists on the underlay.
 ip -n "$client" -6 addr add fd94::1/64 dev axp0 nodad
 ip -n "$server" -6 addr add fd94::2/64 dev axp0 nodad
+# Place a routed IPv6 destination behind the server, separate from the underlay.
+destination=axpmtu-${work##*.}
+ip netns add "$destination"
+spaces+=("$destination")
+ip -n "$destination" link set lo up
+ip -n "$server" link add mtu-egress type veth peer name mtu-peer
+ip -n "$server" link set mtu-peer netns "$destination"
+ip -n "$server" link set mtu-egress up
+ip -n "$destination" link set mtu-peer up
+ip -n "$server" -6 addr add fd97::1/64 dev mtu-egress nodad
+ip -n "$destination" -6 addr add fd97::2/64 dev mtu-peer nodad
+ip -n "$destination" -6 addr add fd97::3/64 dev mtu-peer nodad
+ip -n "$destination" -6 route add fd94::/64 via fd97::1
+ip netns exec "$server" sysctl -qw net.ipv6.conf.all.forwarding=1
+
+check_path_mtu() {
+    local transport=$1 remote=$2 log="$work/path-mtu.log"
+    ip -n "$client" -6 route add "$remote/128" dev axp0 src fd94::1
+    ip netns exec "$client" ping -6 -c 1 -W 2 -M do -s 1352 "$remote"
+    ip -n "$server" link set dev mtu-egress mtu 1280
+    if ip netns exec "$client" ping -6 -c 1 -W 2 -M do -s 1352 "$remote" >"$log" 2>&1; then
+        cat "$log"
+        return 1
+    fi
+    cat "$log"
+    grep -Ei 'packet too big.*mtu[= ]1280' "$log"
+    ip -n "$client" -6 route get "$remote" from fd94::1 | grep -E 'mtu 1280([[:space:]]|$)'
+    ip netns exec "$client" ping -6 -c 1 -W 2 -M do -s 1232 "$remote"
+    ip -n "$server" link set dev mtu-egress mtu 1500
+    ip -n "$client" -6 route del "$remote/128" dev axp0
+    rm "$log"
+    echo "AXP $transport delivered ICMPv6 Packet Too Big for a 1280-byte routed path"
+}
+
 # Dedicated UDP port with no TCP listener. Both IPv4 and IPv6 traverse QUIC.
 ip netns exec "$server" "$bin/axp-tun" quic-server "$work/server" 10.93.0.2:9382 axp0 >"$work/server.log" 2>&1 &
 qs=$!
@@ -242,6 +276,7 @@ if ! ip netns exec "$client" ping -4 -c 2 -w 5 10.94.0.2 ||
     cat "$work/client.log" "$work/server.log"
     exit 1
 fi
+check_path_mtu QUIC fd97::2
 kill "$qc" "$qs"
 wait "$qc" || true
 wait "$qs" || true
@@ -259,6 +294,9 @@ if ! ip netns exec "$client" ping -6 -c 2 -w 6 -M do -s 1352 fd94::2; then
 fi
 ip netns exec "$server" ping -6 -c 1 -W 2 fd94::1
 ip netns exec "$client" ping -4 -c 1 -W 2 10.94.0.2
+check_path_mtu TCP/TLS fd97::3
+ip -n "$server" link del mtu-egress
+ip netns exec "$server" sysctl -qw net.ipv6.conf.all.forwarding=0
 if grep -q 'session ended' "$work/client.log" "$work/server.log"; then exit 1; fi
 kill "$dual_client"
 wait "$dual_client" || true
