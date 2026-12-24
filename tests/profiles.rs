@@ -118,7 +118,7 @@ fn json_runtime_error_does_not_disclose_the_identity_path() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
+fn managed_profile_check_validates_transport_address_and_routes() {
     let dir = std::env::temp_dir().join(format!("axp-managed-profile-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let identity = dir.join("client");
@@ -154,8 +154,37 @@ fn managed_profile_check_accepts_valid_input_and_rejects_server_overlap() {
     };
     let valid = check("10.0.0.1/30", "");
     let overlap = check("192.0.2.11/24", "");
+    for (transport, delivery, accepted) in [
+        ("tcp", "ordered", true),
+        ("quic", "independent", true),
+        ("auto", "any", true),
+        ("tcp", "independent", false),
+        ("quic", "ordered", false),
+        ("auto", "independent", false),
+        ("auto", "ordered", false),
+    ] {
+        let result = check(
+            "10.0.0.1/30",
+            &format!("transport={transport}\nrequired_delivery={delivery}\n"),
+        );
+        assert_eq!(result.status.success(), accepted, "{result:?}");
+        if !accepted {
+            assert!(
+                String::from_utf8_lossy(&result.stderr)
+                    .contains("transport cannot guarantee required_delivery"),
+                "{result:?}"
+            );
+        }
+    }
     #[cfg(target_os = "linux")]
     {
+        let incomplete_ipv6 = check("10.0.0.1/30", "address6=fd00::1/64\n");
+        assert!(!incomplete_ipv6.status.success(), "{incomplete_ipv6:?}");
+        assert!(
+            String::from_utf8_lossy(&incomplete_ipv6.stderr)
+                .contains("address6 and routes6 must be configured together"),
+            "{incomplete_ipv6:?}"
+        );
         let check_dns = |address| {
             check(
                 "10.0.0.1/30",

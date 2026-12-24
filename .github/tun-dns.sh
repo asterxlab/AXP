@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Run as root on Linux after cargo build --release. Requires systemd-resolved and D-Bus.
+set -euo pipefail
+work=$(mktemp -d)
+client=axpdc-${work##*.}
+server=axpds-${work##*.}
+bin=$(realpath "${AXP_BIN_DIR:-target/release}")
+scripts=$(realpath "$(dirname "$0")")
+spaces=()
+pids=()
+
+cleanup() {
+    local status=$?
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    wait || true
+    for ns in "${spaces[@]}"; do ip netns del "$ns" || true; done
+    if (( status != 0 )); then
+        for log in "$work"/*.log; do
+            if [[ -f "$log" ]]; then printf '\n--- %s ---\n' "${log##*/}"; cat "$log"; fi
+        done >&2
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+wait_ready() {
+    local attempts=60
+    until "$@"; do
+        if (( --attempts == 0 )); then return 1; fi
+        sleep .1
+    done
+}
+export -f wait_ready
+
+for ns in "$client" "$server"; do
+    ip netns add "$ns"
+    spaces+=("$ns")
+    ip -n "$ns" link set lo up
+done
+ip -n "$client" link add underlay type veth peer name other
+ip -n "$client" link set other netns "$server"
+ip -n "$client" addr add 10.93.0.1/30 dev underlay
+ip -n "$server" addr add 10.93.0.2/30 dev other
+ip -n "$client" link set underlay up
+ip -n "$server" link set other up
+ip -n "$server" addr add 192.168.74.1/32 dev lo
+ip -n "$server" addr add 192.168.74.2/32 dev lo
+
+"$bin/axp-client" init-peer "$work/client"
+"$bin/axp-server" init-peer "$work/server"
+cp "$work/client/client.cert" "$work/server/"
+cp "$work/server/server.cert" "$work/client/"
+ip netns exec "$server" "$bin/axp" tun setup axp0 10.94.0.2/30
+ip netns exec "$server" "$bin/axp-tun" server "$work/server" 10.93.0.2:9380 axp0 >"$work/server.log" 2>&1 &
+pids+=("$!")
+wait_ready grep -q '^READY' "$work/server.log"
+
+ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.1 --port 53 --zone private.test >"$work/private.log" 2>&1 &
+pids+=("$!")
+ip netns exec "$server" python3 -B "$scripts/dns_fixture.py" --listen 192.168.74.2 --port 53 --zone public.test --ipv4 198.51.100.53 >"$work/public.log" 2>&1 &
+pids+=("$!")
+wait_ready grep -q '"listen"' "$work/private.log"
+wait_ready grep -q '"listen"' "$work/public.log"
+
+cat >"$work/profile" <<'PROFILE'
+interface=axpdns0
+identity=client
+server_name=localhost
+server=10.93.0.2:9380
+address=10.94.0.1/30
+routes=192.168.74.1/32,192.168.74.2/32
+kill_switch=on
+guard_dns=on
+dns=192.168.74.1
+dns_domain=private.test
+PROFILE
+
+mkdir "$work/systemd"
+cat >"$work/systemd/resolved.conf" <<'RESOLVED'
+[Resolve]
+DNS=192.168.74.2
+FallbackDNS=
+DNSSEC=no
+DNSOverTLS=no
+LLMNR=no
+MulticastDNS=no
+Cache=no
+RESOLVED
+
+ip netns exec "$client" unshare --mount --propagation private bash -s -- "$work" "$bin" "$scripts" <<'CLIENT'
+set -euo pipefail
+work=$1 bin=$2 scripts=$3
+pids=()
+cleanup() {
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    wait || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount --bind "$work/systemd" /etc/systemd
+mkdir /run/dbus
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
+unset NOTIFY_SOCKET LISTEN_PID LISTEN_FDS LISTEN_FDNAMES
+dbus-daemon --system --nofork --nopidfile >"$work/dbus.log" 2>&1 &
+pids+=("$!")
+wait_ready test -S /run/dbus/system_bus_socket
+/usr/lib/systemd/systemd-resolved >"$work/resolved.log" 2>&1 &
+pids+=("$!")
+wait_ready resolvectl status >/dev/null 2>"$work/resolver-start.log"
+
+"$bin/axp" connect "$work/profile" >"$work/client.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+ready() {
+    resolvectl dns axpdns0 | grep -q '192\.168\.74\.1$'
+}
+wait_ready ready
+resolvectl domain axpdns0 | grep -F '~private.test'
+ip -4 route get 192.168.74.1 | grep -F 'dev axpdns0'
+ip -4 route get 192.168.74.2 | grep -F 'dev axpdns0'
+
+python3 -B - "$scripts" "$work" <<'PY'
+from ipaddress import ip_address
+import json
+from pathlib import Path
+import socket
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from dns_fixture import HEADER, QUESTION, wire_name
+
+work = Path(sys.argv[2])
+
+
+def lookup(name, kind=1, expected_rcode=0, address=None):
+    query = HEADER.pack(42, 0x0100, 1, 0, 0, 0) + wire_name(name) + QUESTION.pack(kind, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(5)
+        client.connect(("127.0.0.53", 53))
+        client.send(query)
+        try:
+            response = client.recv(4096)
+        except TimeoutError:
+            assert expected_rcode == 2, name
+            return
+    transaction, flags, _, answers, _, _ = HEADER.unpack_from(response)
+    assert transaction == 42 and flags & 0x8000, (name, response)
+    assert flags & 15 == expected_rcode, (name, flags & 15)
+    assert answers == bool(address), (name, answers)
+    if address:
+        assert response.endswith(ip_address(address).packed), (name, response)
+
+
+lookup("host.public.test", address="198.51.100.53")
+lookup("host.private.test", address="192.0.2.53")
+lookup("host.private.test", kind=28, address="2001:db8::53")
+lookup("missing.private.test", expected_rcode=3)
+lookup("timeout.private.test", expected_rcode=2)
+
+
+def queries(file):
+    events = (json.loads(line) for line in file.read_text().splitlines())
+    return {(event["query"], event["type"]) for event in events if "query" in event}
+
+
+private = queries(work / "private.log")
+public = queries(work / "public.log")
+expected = {
+    ("host.private.test", 1), ("host.private.test", 28),
+    ("missing.private.test", 1), ("timeout.private.test", 1),
+}
+assert expected <= private, private
+assert ("host.public.test", 1) in public, public
+assert not any(name == "private.test" or name.endswith(".private.test") for name, _ in public), public
+PY
+
+"$bin/axp" disconnect "$work/profile"
+wait "$managed"
+if ip link show axpdns0 2>/dev/null; then exit 1; fi
+CLIENT
