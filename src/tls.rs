@@ -449,6 +449,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mutual_tls_configs_disable_early_application_data() -> Result<()> {
+        let (client, server) = configs(false, false)?;
+        assert!(!client.enable_early_data);
+        assert_eq!(server.max_early_data_size, 0);
+        Ok(())
+    }
+
+    #[test]
     fn certificate_window_includes_last_valid_second_for_both_roles() -> Result<()> {
         let mut params = rcgen::CertificateParams::default();
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);

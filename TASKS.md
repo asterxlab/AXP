@@ -109,6 +109,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-32 · Cập nhật khóa lưu lượng trong phiên** — Phân biệt cập nhật khóa TLS với thay chứng chỉ thiết bị. Kiểm thử cơ chế do thư viện TLS hỗ trợ khi hai đầu cùng cập nhật, khi dữ liệu đang truyền và khi đóng phiên. Đối chiếu dữ liệu hai đầu và kiểm tra nhật ký không có khóa. Phụ thuộc AXP-05, AXP-31.
   - [Kiểm thử TLS 1.3 trong bộ nhớ](tests/tls_key_update.rs) dùng API rustls cho client, server và hai đầu cập nhật, xác nhận dữ liệu theo thứ tự, danh tính peer giữ nguyên và đóng bằng `close_notify`. Cấu hình mặc định tắt ghi khóa TLS. Cần đối chiếu đường transport được triển khai sau khi hoàn tất AXP-31.
 - [ ] **AXP-33 · Kiểm tra phát lại và bí mật chuyển tiếp** — Xác định thao tác nào được phép lặp và thao tác nào chỉ được áp dụng một lần. Kiểm thử bản tin trùng trong cùng phiên và sau kết nối lại bằng dữ liệu giả. Ghi bằng chứng về chế độ bắt tay, chính sách khôi phục phiên và các giới hạn chưa kiểm chứng. Phụ thuộc AXP-28, AXP-31.
+  - [Kiểm thử cấu hình mTLS](src/tls.rs) xác nhận client tắt early data và server đặt giới hạn early data bằng 0. TCP và QUIC dùng các bộ dựng TLS chung. Còn kiểm thử chức năng qua phiên kết nối lại và xác định thao tác nào được phép lặp ở tầng ứng dụng.
 
 ## P1 · Chức năng mạng riêng
 
