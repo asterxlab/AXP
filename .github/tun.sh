@@ -649,10 +649,12 @@ for action in crash disconnect; do
     ip netns exec "$client" ping -c 2 -w 6 192.168.74.1
     idx=$(ip -n "$client" -o link show axp1 | cut -d: -f1)
     {
-        printf '%s\n' "dnsovertls $idx yes" "dns $idx 192.168.74.1#resolver.test"
+        printf '%s\n' "dnsovertls $idx yes"
         if [[ "$action" == disconnect ]]; then
             printf '%s\n' "default-route $idx no" "domain $idx ~internal.example ~lab.example"
-        else
+        fi
+        printf '%s\n' "dns $idx 192.168.74.1#resolver.test"
+        if [[ "$action" == crash ]]; then
             printf '%s\n' "domain $idx ~."
         fi
     } | diff -u - "$DNS_LOG"

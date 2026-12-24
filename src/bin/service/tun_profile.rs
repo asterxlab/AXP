@@ -199,18 +199,22 @@ impl Resolver {
             Ok(())
         };
         // The kernel removes this link and its resolved settings with the TUN.
-        if let Some(name) = &self.tls_name {
+        let server = if let Some(name) = &self.tls_name {
             set("dnsovertls", &["yes"])?;
-            set("dns", &[&format!("{address}#{name}")])?;
+            format!("{address}#{name}")
         } else {
-            set("dns", &[&address])?;
+            address
+        };
+        if !self.domains.is_empty() {
+            set("default-route", &["no"])?;
+            let domains: Vec<_> = self.domains.iter().map(String::as_str).collect();
+            set("domain", &domains)?;
         }
+        set("dns", &[&server])?;
         if self.domains.is_empty() {
-            return set("domain", &["~."]);
+            set("domain", &["~."])?;
         }
-        set("default-route", &["no"])?;
-        let domains: Vec<_> = self.domains.iter().map(String::as_str).collect();
-        set("domain", &domains)
+        Ok(())
     }
 }
 
