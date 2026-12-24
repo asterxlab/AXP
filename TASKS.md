@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 19 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 33 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 20 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 32 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30, 40 | 06, 12, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–10 | 11, 22–26, 34–35 | Kiểm tra Path MTU, hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11 | 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 51 | 13–17, 36–37, 39, 41–50, 52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -130,7 +130,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-10 · IPv6 Tunnel** — Xác định định dạng gói, chính sách và khả năng tương thích hai ngăn xếp. Kiểm tra IPv6 hai chiều, ICMPv6 echo, gói sai chiều dài và peer chỉ hỗ trợ IPv4. Phụ thuộc AXP-03, AXP-07.
   - [Đặc tả AXP-IP](axp-core/README.md#protocol-boundaries-and-version-selection) mô tả thương lượng dual-stack. [Kiểm thử Core](axp-core/src/ip_v6.rs) đối chiếu độ dài payload IPv6 và từ chối IPv6 trong chế độ chỉ IPv4. Bài `ipv6_requires_negotiated_dual_stack_and_exact_length` và kiểm thử thương lượng TLS đều đạt trên Windows GNU.
   - Tại `b03d7cc`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757665) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757964) đạt IPv6 hai chiều qua TUN, gồm ICMPv6 echo. Máy chủ TCP chỉ hỗ trợ IPv4 từ chối hồ sơ yêu cầu dual-stack ở bước ALPN. Client thoát trước khi mở TUN hay đổi bảng tuyến IPv4/IPv6. [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757248) đạt bài Wintun có IPv4 và IPv6 echo. Path MTU và Packet Too Big thuộc AXP-11.
-- [ ] **AXP-11 · Path MTU** — Phân biệt MTU giao diện với kích thước dữ liệu truyền được. Kiểm tra đường truyền có MTU giảm và thông báo Packet Too Big, ghi nhận nguyên nhân mất gói. Phụ thuộc AXP-02. [RFC 8201](https://www.rfc-editor.org/rfc/rfc8201) · [RFC 8899](https://www.rfc-editor.org/rfc/rfc8899)
+- [x] **AXP-11 · Path MTU** — Phân biệt MTU giao diện với kích thước dữ liệu truyền được. Kiểm tra đường truyền có MTU giảm và thông báo Packet Too Big, ghi nhận nguyên nhân mất gói. Phụ thuộc AXP-02. [RFC 8201](https://www.rfc-editor.org/rfc/rfc8201) · [RFC 8899](https://www.rfc-editor.org/rfc/rfc8899)
+  - [Bài TUN](.github/tun.sh) đạt trên [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51514899646/job/159204796984) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51514899646/job/159204796759) tại `307e482`. Gói IPv6 1.400 byte đi qua TCP/TLS và QUIC trước khi hạ MTU chặng sau máy chủ xuống 1.280 byte. Sau khi hạ, router loại gói 1.400 byte và gửi ICMPv6 Packet Too Big qua tunnel. Client ghi nhận PMTU 1.280 byte và truyền được gói đúng kích thước mới trên cùng phiên. Phạm vi này là MTU của đường IPv6 bên trong tunnel trên Linux. Điều chỉnh kích thước datagram trên đường QUIC bên dưới thuộc AXP-14.
 - [ ] **AXP-12 · Multiplexing** — Xác định cách mở, hủy, đóng từng luồng và chia ngân sách công bằng. Đo tác động khi một luồng bị nghẽn. Phân biệt giới hạn của TCP với lỗi điều phối AXP, tránh ghép kênh hai lần khi transport đã hỗ trợ. Phụ thuộc AXP-03, AXP-04.
 
 ## P1 · Độ tin cậy và an toàn vận hành
