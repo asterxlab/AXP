@@ -91,7 +91,18 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y nftables iproute2
           fi
-          sudo bash .github/tun.sh
+          log="$RUNNER_TEMP/axp-tun.log"
+          if sudo bash .github/tun.sh > "$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            details=$(tail -c 5000 "$log")
+            details=${details//'%'/'%25'}
+            details=${details//$'\r'/'%0D'}
+            details=${details//$'\n'/'%0A'}
+            printf '::error file=.github/tun.sh::%s\n' "$details"
+            exit 1
+          fi
       - name: Verify split DNS through a Linux tunnel
         if: matrix.runner == 'ubuntu-24.04'
         timeout-minutes: 2

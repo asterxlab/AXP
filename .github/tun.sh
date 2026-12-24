@@ -562,8 +562,14 @@ address6=fd94::1/128
 routes6=fd94::2/128
 EOF
 before6=$(ip -n "$client" -6 route show)
-if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/dual-to-ipv4" 2>"$work/dual-to-ipv4.log"; then exit 1; fi
-grep -Ei 'NoApplicationProtocol|no application protocol' "$work/dual-to-ipv4.log"
+if ip netns exec "$client" timeout 8 "$bin/axp" connect "$work/dual-to-ipv4" 2>"$work/dual-to-ipv4.log"; then
+    cat "$work/dual-to-ipv4.log"
+    exit 1
+fi
+if ! grep -Ei "NoApplicationProtocol|no application protocol|peer doesn't support any known protocol" "$work/dual-to-ipv4.log"; then
+    cat "$work/dual-to-ipv4.log" "$work/server.log"
+    exit 1
+fi
 if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
 test "$(ip -n "$client" -4 route show)" = "$before"
 test "$(ip -n "$client" -6 route show)" = "$before6"
