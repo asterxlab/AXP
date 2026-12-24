@@ -209,7 +209,7 @@ fn load_generation(
         };
         let (extra, ipv6) = match extra {
             [_, _, address, destinations] => {
-                let profile = Ipv6Profile::parse(address, destinations)?;
+                let profile = Ipv6Profile::parse_peer(address, destinations)?;
                 if !addresses6.insert(profile.address) {
                     return Err("duplicate client IPv6 address".into());
                 }
@@ -233,6 +233,7 @@ fn load_generation(
             Some(Ipv6Profile {
                 address: server,
                 routes: vec![(client, 128)],
+                denied_routes: Vec::new(),
             })
         } else {
             None

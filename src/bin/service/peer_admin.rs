@@ -322,7 +322,11 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
                     .unwrap_or("unrestricted"),
                 peer.ipv6
                     .as_ref()
-                    .map(|v| format!(" ipv6={} destinations6={}", v.address, v.destinations()))
+                    .map(|v| format!(
+                        " ipv6={} destinations6={}",
+                        v.address,
+                        v.peer_destinations()
+                    ))
                     .unwrap_or_default()
             ));
         }

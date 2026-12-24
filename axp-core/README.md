@@ -438,6 +438,8 @@ Each listed CIDR permits the authenticated peer to send IPv4 packets to that des
 
 Prefix a CIDR with `!` to deny it. The most specific matching CIDR wins, regardless of order. For example, `192.168.71.0/24,!192.168.71.128/25` allows the lower half and denies the upper half. A deny must fit inside a broader allow. The same CIDR can appear only once. `axp peer list` shows the full policy, and `axp peer export` includes only the allow CIDRs for client routing. The server continues to enforce the full policy on each packet.
 
+The optional IPv6 destinations in `axp peer add-dual` use the same policy. Quote the argument in the shell, for example `'fd72::/64,!fd72::2/128'`. Client `routes6` entries and enrollment bundles contain only allow CIDRs.
+
 ### Protocol boundaries and version selection
 
 AXP Lab 0.2 and AXP-IP 0.2 are separate protocols. The Lab header is 11 bytes (magic, version, kind, lane, sequence, length). Its probes and acknowledgements are synthetic. Never interpret a Lab acknowledgement as proof of IP delivery.

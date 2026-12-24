@@ -15,6 +15,11 @@ use axp_core::ip::network;
 pub(crate) struct Ipv6Profile {
     pub(crate) address: Ipv6Addr,
     pub(crate) routes: Vec<(Ipv6Addr, u8)>,
+    pub(crate) denied_routes: Vec<(Ipv6Addr, u8)>,
+}
+
+fn contains_ipv6(base: Ipv6Addr, prefix: u8, address: Ipv6Addr) -> bool {
+    u128::from(address) & (u128::MAX << (128 - prefix)) == u128::from(base)
 }
 
 impl Ipv6Profile {
@@ -26,15 +31,27 @@ impl Ipv6Profile {
             58 => matches!(bytes.get(40), Some(128 | 129)),
             _ => false,
         };
+        let matching_prefix = |routes: &[(Ipv6Addr, u8)]| {
+            routes
+                .iter()
+                .filter(|&&(base, prefix)| contains_ipv6(base, prefix, packet.destination()))
+                .map(|&(_, prefix)| prefix)
+                .max()
+        };
         allowed
             && packet.source() == self.address
-            && self.routes.iter().any(|(base, prefix)| {
-                u128::from(packet.destination()) & (u128::MAX << (128 - prefix))
-                    == u128::from(*base)
-            })
+            && matching_prefix(&self.routes) > matching_prefix(&self.denied_routes)
     }
 
     pub(crate) fn parse(address: &str, routes: &str) -> Result<Self> {
+        Self::parse_routes(address, routes, false)
+    }
+
+    pub(crate) fn parse_peer(address: &str, routes: &str) -> Result<Self> {
+        Self::parse_routes(address, routes, true)
+    }
+
+    fn parse_routes(address: &str, routes: &str, allow_denies: bool) -> Result<Self> {
         let address: Ipv6Addr = address
             .strip_suffix("/128")
             .ok_or("address6 requires /128")?
@@ -48,7 +65,15 @@ impl Ipv6Profile {
             return Err("address6 requires a unicast tunnel address".into());
         }
         let mut networks = Vec::new();
+        let mut denied_routes = Vec::new();
         for route in routes.split(',').map(str::trim) {
+            let (route, denied) = if allow_denies {
+                route
+                    .strip_prefix('!')
+                    .map_or((route, false), |cidr| (cidr, true))
+            } else {
+                (route, false)
+            };
             let (base, prefix) = route.split_once('/').ok_or("expected IPv6/prefix")?;
             let base: Ipv6Addr = base.parse()?;
             let prefix: u8 = prefix.parse()?;
@@ -59,14 +84,29 @@ impl Ipv6Profile {
                 || base.to_ipv4_mapped().is_some()
                 || u128::from(base) & !(u128::MAX << (128 - prefix)) != 0
                 || networks.contains(&(base, prefix))
+                || denied_routes.contains(&(base, prefix))
             {
                 return Err("invalid, misaligned or duplicate routes6 entry".into());
             }
-            networks.push((base, prefix));
+            if denied {
+                denied_routes.push((base, prefix));
+            } else {
+                networks.push((base, prefix));
+            }
+        }
+        for &(base, prefix) in &denied_routes {
+            if !networks.iter().any(|&(allow, allow_prefix)| {
+                allow_prefix < prefix && contains_ipv6(allow, allow_prefix, base)
+            }) {
+                return Err(
+                    "a denied IPv6 destination must be covered by an allowed destination".into(),
+                );
+            }
         }
         Ok(Self {
             address,
             routes: networks,
+            denied_routes,
         })
     }
 
@@ -76,6 +116,15 @@ impl Ipv6Profile {
             .map(|(base, prefix)| format!("{base}/{prefix}"))
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    pub(crate) fn peer_destinations(&self) -> String {
+        let mut destinations = self.destinations();
+        for (base, prefix) in &self.denied_routes {
+            use std::fmt::Write;
+            write!(destinations, ",!{base}/{prefix}").unwrap();
+        }
+        destinations
     }
 
     pub(crate) fn configure(&self, interface: &str) -> Result<()> {
@@ -111,6 +160,41 @@ impl Ipv6Profile {
         }
         Ok(())
     }
+}
+
+#[test]
+fn peer_ipv6_policy_uses_the_most_specific_destination() -> Result<()> {
+    let source = "fd71::2/128";
+    let policy = Ipv6Profile::parse_peer(source, "!fd72::/80,fd72::/64,fd72::1/128")?;
+    assert_eq!(policy.destinations(), "fd72::/64,fd72::1/128");
+    assert_eq!(
+        policy.peer_destinations(),
+        "fd72::/64,fd72::1/128,!fd72::/80"
+    );
+    assert!(Ipv6Profile::parse(source, "fd72::/64,!fd72::/80").is_err());
+    assert!(Ipv6Profile::parse_peer(source, "fd72::/64,!fd72::/64").is_err());
+    assert!(Ipv6Profile::parse_peer(source, "fd72::/64,!fd73::/80").is_err());
+
+    let mut bytes = [0; 48];
+    bytes[0] = 0x60;
+    bytes[5] = 8;
+    bytes[6] = 58;
+    bytes[8..24].copy_from_slice(&policy.address.octets());
+    bytes[40] = 128;
+    for (destination, permitted) in [
+        ("fd72::1", true),
+        ("fd72::2", false),
+        ("fd72:0:0:0:1::2", true),
+        ("fd73::1", false),
+    ] {
+        bytes[24..40].copy_from_slice(&destination.parse::<Ipv6Addr>()?.octets());
+        assert_eq!(
+            policy.permits(axp_core::ip::PacketV6::parse(&bytes)?),
+            permitted,
+            "{destination}"
+        );
+    }
+    Ok(())
 }
 
 fn resolver_destination(address: Ipv4Addr, local: u32, routes: &[(u32, u32)]) -> bool {

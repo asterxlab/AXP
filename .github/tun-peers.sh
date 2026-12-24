@@ -411,8 +411,9 @@ for pool in fd71::1/64 fd71::/63 fe80::/64; do
     if admin add-dual 10.99.1.1 auto1 new-public.cert 10.99.1.2/30 10.99.1.2/32 "$pool"; then exit 1; fi
     cmp "$work/peers" "$work/before-dual"
 done
-admin add-dual 10.99.1.1 auto1 new-public.cert 10.99.1.2/30 10.99.1.2/32 fd71::/64 fd72::/64
+admin add-dual 10.99.1.1 auto1 new-public.cert 10.99.1.2/30 10.99.1.2/32 fd71::/64 'fd72::/64,!fd72::2/128'
 ip -n "$server" -6 addr add fd72::1/128 dev lo nodad
+ip -n "$server" -6 addr add fd72::2/128 dev lo nodad
 client6=fd71::1:0:14c6:202
 server6=fd71::1:0:14c6:203
 receipt=$(admin export 10.99.1.1 10.97.0.1:9380 "$work/enroll6")
@@ -448,9 +449,11 @@ for stage in initial restart; do
         start_server
     fi
     ping_peer 1
-    admin list | grep -F "ipv6=$client6 destinations6=$server6/128,fd72::/64"
+    admin list | grep -F "ipv6=$client6 destinations6=$server6/128,fd72::/64,!fd72::2/128"
     ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 "$server6"
     ip netns exec "${spaces[1]}" ping -6 -c 1 -W 2 fd72::1
+    ip -n "${spaces[1]}" -6 route get fd72::2 | grep -F 'dev axp0'
+    if ip netns exec "${spaces[1]}" ping -6 -c 1 -W 1 fd72::2; then exit 1; fi
     ip netns exec "$server" ping -6 -c 1 -W 2 "$client6"
 done
 ip netns exec "${spaces[1]}" "$bin/axp" disconnect "$work/imported6"
@@ -458,6 +461,7 @@ wait "$enrolled"
 admin revoke 10.99.1.1
 if ip -n "$server" link show auto1; then exit 1; fi
 test -z "$(ip -n "$server" -6 route show "$client6/128")"
+ip -n "$server" -6 addr del fd72::2/128 dev lo
 
 # A CA authenticates keys. The manifest still authorizes exact client leaves.
 kill "$server_pid"
