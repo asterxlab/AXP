@@ -115,7 +115,7 @@ trap 'report_failure "$?" "$LINENO" "$BASH_COMMAND"' ERR
 phase=private-runtime
 mount -t tmpfs -o mode=0755 tmpfs /run
 mount --bind "$work/systemd" /etc/systemd
-mkdir /run/dbus
+mkdir /run/dbus /run/systemd
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
 unset NOTIFY_SOCKET LISTEN_PID LISTEN_FDS LISTEN_FDNAMES
 phase=private-bus
@@ -125,7 +125,10 @@ wait_ready test -S /run/dbus/system_bus_socket
 phase=private-resolver
 SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug /usr/lib/systemd/systemd-resolved >"$work/resolved.log" 2>&1 &
 pids+=("$!")
-wait_ready resolvectl status >"$work/resolver-start.log" 2>&1
+resolver_ready() {
+    resolvectl status >"$work/resolver-start.log" 2>&1
+}
+wait_ready resolver_ready
 
 phase=managed-tunnel
 "$bin/axp" connect "$work/profile" >"$work/client.log" 2>&1 &
