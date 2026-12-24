@@ -191,3 +191,32 @@ fn managed_profile_fields_agree_on_empty_duplicate_and_bom_handling() {
         assert!(tunnel_profile_fields(text).is_err(), "{text:?}");
     }
 }
+
+#[test]
+fn managed_profile_reader_enforces_the_byte_limit_before_utf8_decoding() {
+    use axp_lab::config::read_tunnel_profile;
+
+    let path = std::env::temp_dir().join(format!("axp-profile-size-{}", std::process::id()));
+    let bytes = vec![b'#'; 64 * 1024];
+    fs::write(&path, &bytes).unwrap();
+    let at_limit = read_tunnel_profile(&path);
+
+    let mut bytes = bytes;
+    bytes.push(0xff);
+    fs::write(&path, &bytes).unwrap();
+    let oversized = read_tunnel_profile(&path);
+
+    fs::write(&path, [0xff]).unwrap();
+    let malformed = read_tunnel_profile(&path);
+    fs::remove_file(path).unwrap();
+
+    assert_eq!(at_limit.unwrap().len(), 64 * 1024);
+    assert_eq!(
+        oversized.unwrap_err().to_string(),
+        "tunnel profile exceeds 65536 bytes"
+    );
+    assert_eq!(
+        malformed.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}
