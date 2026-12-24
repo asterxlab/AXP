@@ -571,9 +571,11 @@ if "$bin/axp" check-profile "$work/duplicate" >"$work/duplicate.log" 2>&1; then 
 grep -F 'duplicate IPv4 route' "$work/duplicate.log"
 # Fail on the second route after creating the interface and installing the first.
 ip -n "$client" route add blackhole 192.168.75.0/24
+with_conflict=$(ip -n "$client" route show)
 sed 's|routes=.*|routes=192.168.74.1/32,192.168.75.0/24|' "$work/profile" >"$work/conflict"
 if ip netns exec "$client" "$bin/axp" connect "$work/conflict"; then exit 1; fi
 if ip -n "$client" link show axp1; then exit 1; fi
+test "$(ip -n "$client" route show)" = "$with_conflict"
 ip -n "$client" route del blackhole 192.168.75.0/24
 test "$(ip -n "$client" route show)" = "$before"
 ip netns exec "$client" "$bin/axp" connect "$work/profile" &
@@ -660,22 +662,26 @@ if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work
 grep -F 'unicast address in routes' "$work/invalid.log"
 sed -i 's/^dns=.*/dns=192.168.74.1/' "$work/profile"
 echo dns_tls_name=resolver.test >>"$work/profile"
-if FAIL_STEP=dnsovertls ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
-grep -F 'resolvectl dnsovertls failed' "$work/invalid.log"
-test "$(wc -l <"$DNS_LOG")" = 1
-if ip -n "$client" link show axp1; then exit 1; fi
-check_guarded
-ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
-check_open
+check_dns_setup_failure() {
+    local step=$1
+    shift
+    : >"$DNS_LOG"
+    if FAIL_STEP="$step" ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+    grep -F "resolvectl $step failed" "$work/invalid.log"
+    printf '%s\n' "$@" | diff -u - <(cut -d' ' -f1 "$DNS_LOG")
+    if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
+    test "$(ip -n "$client" route show)" = "$before"
+    check_guarded
+    ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
+    check_open
+}
+# In catch-all mode the domain is configured after the server was registered.
+check_dns_setup_failure domain dnsovertls dns domain
 echo dns_domain=internal.example,lab.example >>"$work/profile"
-: >"$DNS_LOG"
-if FAIL_STEP=domain ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
-grep -F 'resolvectl domain failed' "$work/invalid.log"
-printf '%s\n' dnsovertls default-route domain | diff -u - <(cut -d' ' -f1 "$DNS_LOG")
-if ip -n "$client" link show axp1; then exit 1; fi
-check_guarded
-ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
-check_open
+check_dns_setup_failure dnsovertls dnsovertls
+check_dns_setup_failure default-route dnsovertls default-route
+check_dns_setup_failure domain dnsovertls default-route domain
+check_dns_setup_failure dns dnsovertls default-route domain dns
 sed -i '/^dns_domain=/d' "$work/profile"
 for action in crash disconnect; do
     if [[ "$action" == disconnect ]]; then
