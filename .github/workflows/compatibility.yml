@@ -100,7 +100,7 @@ jobs:
             grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" > target/transport-link-metrics.jsonl
           else
             cat "$log"
-            details=$(tail -c 5000 "$log")
+            details=$(tail -c 3000 "$log")
             details=${details//'%'/'%25'}
             details=${details//$'\r'/'%0D'}
             details=${details//$'\n'/'%0A'}
@@ -169,7 +169,7 @@ jobs:
             cat "$log"
           else
             cat "$log"
-            details=$(tail -c 5000 "$log")
+            details=$(tail -c 3000 "$log")
             details=${details//'%'/'%25'}
             details=${details//$'\r'/'%0D'}
             details=${details//$'\n'/'%0A'}

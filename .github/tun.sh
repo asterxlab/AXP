@@ -451,7 +451,7 @@ for transport in quic auto; do
     sed -e 's/identity=client/identity=untrusted/' -e '/^backup_servers=/d' \
         -e '/^required_delivery=/d' -e "s/transport=quic/transport=$transport/" "$work/dual" >"$work/bad6"
     if ip netns exec "$client" timeout 10 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
-    grep -Ei 'certificate|issuer|signature|crypto' "$work/error6"
+    grep -Ei 'certificate|issuer|signature|crypto' "$work/error6" || { cat "$work/error6"; exit 1; }
     if grep -q 'trying TCP' "$work/error6"; then exit 1; fi
     if ip -n "$client" link show axp6; then exit 1; fi
     ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2
