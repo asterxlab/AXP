@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 25 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 27 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 26 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 26 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 23–24 | 22, 25–26, 34–35 | Hoàn thiện dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24 | 25–26, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 13–14, 51 | 15–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -137,9 +137,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## P1 · Độ tin cậy và an toàn vận hành
 
-- [ ] **AXP-22 · Dừng phiên có kiểm soát** — Ngừng nhận dữ liệu mới, giới hạn thời gian chờ và báo riêng lượng dữ liệu còn tồn. Kiểm thử khi hai đầu cùng đóng. Không coi dữ liệu đã ghi vào socket là đã tới đích. Phụ thuộc AXP-19.
+- [x] **AXP-22 · Dừng phiên có kiểm soát** — Ngừng nhận dữ liệu mới, giới hạn thời gian chờ và báo riêng lượng dữ liệu còn tồn. Kiểm thử khi hai đầu cùng đóng. Không coi dữ liệu đã ghi vào socket là đã tới đích. Phụ thuộc AXP-19.
   - Với TCP/TLS AXP-IP 0.4–0.5, `disconnect` trả lỗi nếu phiên không hoàn tất trao đổi đóng trong ngân sách hai giây. Linux kiểm tra kết quả worker trước khi gỡ bộ chặn; Windows chuyển kết quả qua sự kiện của hồ sơ. Wintun giữ tối đa một gói khi hàng đợi đầy và đếm riêng gói bị bỏ lúc dừng và gói nhận muộn. Thống kê ở tầng ứng dụng loại trừ gói còn trong kernel hoặc TLS.
-  - [Kiểm thử Linux](src/bin/service/tun_duplex.rs) mô phỏng thiết bị đang nghẽn. Xác nhận chỉ thử ghi một lần, nhận `CLOSED` thì đóng được, còn peer giữ kết nối mở sau `CLOSE` thì hết hạn theo ngân sách hai giây. Cần kiểm tra trên Linux CI và đo thời hạn cùng bộ đếm lúc dừng trên thiết bị thật.
+  - Tại `06994c6`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51545044147/job/159302994457), [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51545044147/job/159302994333) và [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51545044147/job/159302994396) xác nhận CLI báo lỗi khi peer giữ kết nối mở sau `CLOSE`. Linux kiểm tra bộ chặn vẫn giữ sau khi TUN đóng. Windows kiểm tra thêm hai đầu đóng đồng thời và lặp `CLOSE`. [Kiểm thử Linux](src/bin/service/tun_duplex.rs) mô phỏng thiết bị nghẽn và xác nhận chỉ thử ghi một lần trước khi dừng. Nghiệm thu trao đổi đóng trong phạm vi TCP/TLS 0.4–0.5.
 - [x] **AXP-23 · Kiểm tra cấu hình trước khi áp dụng** — Mở rộng lệnh kiểm tra hồ sơ hiện có để phát hiện xung đột giữa transport, địa chỉ, MTU, DNS và tuyến. Kiểm tra ngoại tuyến phải chạy được khi không có quyền quản trị và không sửa mạng. Phụ thuộc AXP-18.
   - Hồ sơ TCP trên Linux và Windows nhận `mtu=576..1400`, với tối thiểu 1.280 khi có IPv6. `check-profile` và `connect` dùng cùng kiểm tra ngoại tuyến. Với `mtu=`, client yêu cầu AXP-IP 0.4 cho IPv4 hoặc 0.5 cho IPv6, đàm phán trước khi tạo adapter rồi đặt MTU cục bộ theo hồ sơ. Phiên giới hạn gói theo MTU đàm phán. Hồ sơ QUIC và Auto từ chối khóa `mtu`.
   - [Kiểm thử CLI](tests/profiles.rs) bao phủ địa chỉ chồng lấn, transport không đáp ứng giao nhận bắt buộc, cấu hình IPv6 thiếu trường, DNS trên Linux và các biên MTU. `check-profile` chạy trong bước workspace trước các bước cấu hình adapter. Tại `4baa09e`, MTU 1.280 byte được xác nhận trên TUN ở [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489731), [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489924) và trên [Wintun](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489896) ở Windows x64.
