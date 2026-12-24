@@ -79,6 +79,15 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             encoding="utf-8-sig",
         )
 
+    probe_server = launch("server", "127.0.0.1:0")
+    configure(probe_server.stderr.readline().decode().split()[1])
+    probe = [BIN / "axp.exe", "probe-profile", profile]
+    result = subprocess.run(probe, check=True, capture_output=True, timeout=10)
+    assert b"server=1 transport=tcp status=reachable" in result.stdout, result
+    limited = subprocess.run(probe, capture_output=True, timeout=5)
+    assert limited.returncode and b"limited to one run" in limited.stderr, limited
+    stop(probe_server)
+
     for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
                          ("server_name=localhost\ntransport=auto\nrequired_delivery=ordered", "cannot guarantee"),
                          ("server_name=localhost\nnext_server_cert=server.cert", "duplicate server certificate"),

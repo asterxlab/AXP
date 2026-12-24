@@ -166,6 +166,7 @@ mod linux {
                 cmd.as_str(),
                 "connect"
                     | "check-profile"
+                    | "probe-profile"
                     | "disconnect"
                     | "clear-quality-history"
                     | "release-guard"

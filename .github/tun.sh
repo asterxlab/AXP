@@ -319,6 +319,9 @@ kill_switch=on
 EOF
 sed '/^kill_switch=/a mtu=1280' "$work/dual" >"$work/dual-mtu"
 ip netns exec "$client" "$bin/axp" check-profile "$work/dual-mtu"
+ip netns exec "$client" "$bin/axp" probe-profile "$work/dual-mtu" | grep -E 'server=1 transport=tcp status=reachable setup_us=[0-9]+'
+if ip netns exec "$client" "$bin/axp" probe-profile "$work/dual-mtu"; then exit 1; fi
+if ip -n "$client" link show axp6; then exit 1; fi
 for change in '/^server_name=/a required_delivery=independent' 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
     sed "$change" "$work/dual" >"$work/bad6"
     if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/bad6" 2>"$work/error6"; then exit 1; fi
@@ -447,6 +450,8 @@ start_quic() {
     grep '^READY' "$work/server.log"
 }
 start_quic server 9382
+ip netns exec "$client" "$bin/axp" probe-profile "$work/dual" | grep -E 'server=1 transport=quic status=reachable setup_us=[0-9]+'
+if ip -n "$client" link show axp6; then exit 1; fi
 # A valid local name with a different trust anchor must fail at the live handshake.
 mkdir "$work/untrusted"
 cp "$work/client/client."* "$work/untrusted/"

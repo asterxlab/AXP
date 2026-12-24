@@ -206,6 +206,17 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         println!("AXP tunnel profile OK");
         return Ok(());
     }
+    let mode = if profile.address6.is_some() {
+        axp_lab::transport::tcp::Mode::Dual
+    } else if profile.mtu.is_some() {
+        axp_lab::transport::tcp::Mode::Ipv4Settings
+    } else {
+        axp_lab::transport::tcp::Mode::Legacy
+    };
+    if command == "probe-profile" {
+        let _exclusive = Event::open(id, "probe", true)?;
+        return axp_lab::profile_probe::run(&path, &targets, profile.transport, mode);
+    }
     let done = Event::open(id, "done", true)?;
     let history = profile
         .quality_history
@@ -237,14 +248,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         history.as_ref(),
         |target, observation| {
             let session = || -> Result<()> {
-                use axp_lab::transport::tcp::{self, Mode};
-                let mode = if profile.address6.is_some() {
-                    Mode::Dual
-                } else if profile.mtu.is_some() {
-                    Mode::Ipv4Settings
-                } else {
-                    Mode::Legacy
-                };
+                use axp_lab::transport::tcp;
                 let (conn, socket) = tcp::dial_until(
                     target.config.0.clone(),
                     target.address,

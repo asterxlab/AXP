@@ -1,0 +1,163 @@
+//! One-shot authenticated reachability checks for configured tunnel endpoints.
+use crate::{
+    Result, failover, quic,
+    transport::{Transport, tcp},
+};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read, Write},
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MAX_TARGETS: usize = 4;
+const COOLDOWN: Duration = Duration::from_secs(10);
+const ATTEMPT: Duration = Duration::from_secs(2);
+const SPACING: Duration = Duration::from_millis(250);
+
+/// Called under the platform's per-profile probe lock.
+pub fn run(
+    profile: &Path,
+    targets: &[failover::Target],
+    transport: Transport,
+    mode: tcp::Mode,
+) -> Result<()> {
+    if targets.len() > MAX_TARGETS {
+        return Err("probe-profile supports at most four configured servers".into());
+    }
+    reserve(profile)?;
+    let mut reachable = false;
+    for (index, target) in targets.iter().enumerate() {
+        if index != 0 {
+            std::thread::sleep(SPACING);
+        }
+        let started = Instant::now();
+        let (used, result) = match transport {
+            Transport::Tcp => ("tcp", tcp_probe(target, mode, ATTEMPT)),
+            Transport::Quic => ("quic", quic_probe(target, ATTEMPT)),
+            Transport::Auto => {
+                let result = quic_probe(target, ATTEMPT / 2);
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.is::<tokio::time::error::Elapsed>())
+                {
+                    (
+                        "tcp",
+                        tcp_probe(target, mode, ATTEMPT.saturating_sub(started.elapsed())),
+                    )
+                } else {
+                    ("quic", result)
+                }
+            }
+        };
+        match result {
+            Ok(()) => {
+                reachable = true;
+                println!(
+                    "AXP probe server={} transport={used} status=reachable setup_us={}",
+                    index + 1,
+                    started.elapsed().as_micros()
+                );
+            }
+            Err(error) => {
+                let reason = failover::diagnostic_label(error.as_ref());
+                println!(
+                    "AXP probe server={} transport={used} status=failed reason={reason}",
+                    index + 1
+                );
+            }
+        }
+    }
+    if !reachable {
+        return Err("no configured server passed the authenticated probe".into());
+    }
+    Ok(())
+}
+
+fn reserve(profile: &Path) -> Result<()> {
+    let mut name = profile.as_os_str().to_owned();
+    name.push(".axp-probe");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let path = Path::new(&name);
+    let mut previous = String::new();
+    match path.symlink_metadata() {
+        Ok(metadata) if !metadata.is_file() => return Err("invalid profile probe state".into()),
+        Ok(_) => {
+            std::fs::File::open(path)?
+                .take(40)
+                .read_to_string(&mut previous)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if previous
+        .trim()
+        .parse::<u128>()
+        .ok()
+        .and_then(|time| now.checked_sub(time))
+        .is_some_and(|elapsed| elapsed < COOLDOWN.as_millis())
+    {
+        return Err("probe-profile is limited to one run every 10 seconds per profile".into());
+    }
+    let mut temporary = name.clone();
+    temporary.push(format!(".{}.{now}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = (|| {
+        writeln!(file, "{now}")?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result?;
+    Ok(())
+}
+
+fn tcp_probe(target: &failover::Target, mode: tcp::Mode, budget: Duration) -> Result<()> {
+    let deadline = Instant::now() + budget;
+    let result = tcp::dial_until(
+        target.config.0.clone(),
+        target.address,
+        target.config.1.clone(),
+        mode,
+        || Ok(Instant::now() >= deadline),
+    );
+    if result.is_err() && Instant::now() >= deadline {
+        return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+    }
+    result.map(|_| ())
+}
+
+fn quic_probe(target: &failover::Target, budget: Duration) -> Result<()> {
+    use rustls::pki_types::ServerName;
+    let name = match &target.config.1 {
+        ServerName::DnsName(name) => name.as_ref(),
+        _ => return Err("QUIC probe requires a DNS server name".into()),
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let bind = if target.address.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            };
+            let endpoint = quic::client(bind.parse()?, target.config.0.clone())?;
+            let connection =
+                tokio::time::timeout(budget, endpoint.connect(target.address, name)?).await??;
+            connection.close(0u32.into(), b"probe complete");
+            let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
+            Ok(())
+        })
+}

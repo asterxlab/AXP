@@ -7,6 +7,7 @@ pub mod failover;
 mod logging;
 pub mod peer;
 pub mod pki;
+pub mod profile_probe;
 mod resources;
 mod server;
 pub mod soak;

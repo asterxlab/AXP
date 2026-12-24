@@ -14,6 +14,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   websocket  Run the experimental mutually authenticated WebSocket packet pipe
   connect PROFILE     Start a Linux or Windows tunnel in the foreground
   check-profile PROFILE  Validate tunnel settings and identity offline
+  probe-profile PROFILE  Check authenticated reachability without changing networking
   disconnect PROFILE  Stop the managed tunnel
   clear-quality-history PROFILE  Remove saved server quality scores
   release-guard PROFILE  Remove a stale Linux IPv4 guard
@@ -90,7 +91,9 @@ fn run() -> io::Result<i32> {
             return Ok(0);
         }
         #[cfg(windows)]
-        Some("connect" | "check-profile" | "disconnect" | "clear-quality-history") => {
+        Some(
+            "connect" | "check-profile" | "probe-profile" | "disconnect" | "clear-quality-history",
+        ) => {
             return windows::run()
                 .map(|_| 0)
                 .map_err(|e| io::Error::other(axp_lab::cli::network_error(e.as_ref())));
@@ -113,6 +116,7 @@ fn run() -> io::Result<i32> {
         Some(
             "connect"
             | "check-profile"
+            | "probe-profile"
             | "disconnect"
             | "clear-quality-history"
             | "release-guard"
@@ -138,6 +142,7 @@ fn run() -> io::Result<i32> {
         Some(
             "connect"
                 | "check-profile"
+                | "probe-profile"
                 | "disconnect"
                 | "clear-quality-history"
                 | "release-guard"

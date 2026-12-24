@@ -471,6 +471,12 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         println!("AXP tunnel profile OK");
         return Ok(());
     }
+    if command == "probe-profile" {
+        let address =
+            SocketAddr::from_abstract_name(format!("axp.probe.{}.{}", meta.dev(), meta.ino()))?;
+        let _exclusive = UnixListener::bind_addr(&address)?;
+        return axp_lab::profile_probe::run(&path, &targets, transport, tcp_mode);
+    }
     let control = UnixListener::bind_addr(&address)?;
     control.set_nonblocking(true)?;
     let history = history.then(|| failover::QualityHistory::new(&path, &text));

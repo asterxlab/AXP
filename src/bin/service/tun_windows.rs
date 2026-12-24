@@ -73,7 +73,7 @@ pub fn run() -> Result<()> {
     if let [command, path] = args.as_slice()
         && matches!(
             command.as_str(),
-            "connect" | "check-profile" | "disconnect" | "clear-quality-history"
+            "connect" | "check-profile" | "probe-profile" | "disconnect" | "clear-quality-history"
         )
     {
         return profile::run(command, path.as_ref());
