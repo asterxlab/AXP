@@ -316,7 +316,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             configure(f"127.0.0.1:{unavailable.getsockname()[1]}", "AXPRetry")
             try:
                 failed = subprocess.run(connect, capture_output=True, timeout=10)
-                assert failed.returncode and b"transport interrupted" in failed.stderr, failed.stderr
+                assert failed.returncode and b"os error 10061" in failed.stderr, failed.stderr
                 ping(5, backup, False)
             finally:
                 subprocess.run(release, check=True, timeout=5)
