@@ -483,6 +483,7 @@ cat "$work/client.log"
 grep -q "Trying server 2 of 2" "$work/client.log"
 grep -E 'AXP health server=1 rtt_ms=[0-9]+ lost=[0-9]+ sent=[0-9]+' "$work/client.log"
 grep 'AXP health server=2 setup_ms=' "$work/client.log"
+grep -E 'AXP health server=2 setup_recovery_ms=[0-9]+$' "$work/client.log"
 test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2

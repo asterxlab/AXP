@@ -227,6 +227,7 @@ fn loss_basis_points(lost: u64, sent: u64) -> Option<u64> {
 /// Observations are scoped to one dial, including any automatic TCP fallback.
 pub struct Observation {
     started: Instant,
+    recovery_started: Option<Instant>,
     index: usize,
     cost: std::cell::Cell<Option<u64>>,
     path_rtt: PathRtt,
@@ -237,6 +238,7 @@ impl Observation {
     fn new(index: usize) -> Self {
         Self {
             started: Instant::now(),
+            recovery_started: None,
             index: index + 1,
             cost: std::cell::Cell::new(None),
             path_rtt: PathRtt::default(),
@@ -244,9 +246,17 @@ impl Observation {
         }
     }
     pub fn connected(&self) {
-        let ms = self.started.elapsed().as_millis() as u64;
+        let now = Instant::now();
+        let ms = now.duration_since(self.started).as_millis() as u64;
         self.cost.set(Some(ms.min(30000)));
         eprintln!("AXP health server={} setup_ms={ms}", self.index);
+        if let Some(interruption) = self.recovery_started {
+            eprintln!(
+                "AXP health server={} setup_recovery_ms={}",
+                self.index,
+                now.duration_since(interruption).as_millis()
+            );
+        }
     }
     /// Scores the path using Quinn's RTT estimate and cumulative QUIC packet counters.
     pub(crate) fn path(&self, rtt: Duration, lost: u64, sent: u64) {
@@ -388,6 +398,28 @@ impl History {
     }
 }
 
+fn prioritize_adaptive(history: &[History], order: &mut [usize]) -> bool {
+    let previous = order[0];
+    order.sort_unstable_by_key(|&i| (history[i].rank(), i));
+    let challenger = order[0];
+    if challenger == previous {
+        return false;
+    }
+    let current = history[previous];
+    let best = history[challenger];
+    if current.failures == best.failures
+        && let (Some(current_score), Some(best_score)) = (current.score, best.score)
+    {
+        let minimum_improvement = current_score.div_ceil(10).max(10);
+        if current_score.saturating_sub(best_score) < minimum_improvement {
+            let position = order.iter().position(|&index| index == previous).unwrap();
+            order[..=position].rotate_right(1);
+            return false;
+        }
+    }
+    true
+}
+
 /// A round tries each target once. Only repeat complete rounds when requested.
 pub fn run<T>(
     targets: &[T],
@@ -413,10 +445,17 @@ pub fn run_selected<T>(
     let mut delay = 1000;
     let mut history = vec![History::default(); targets.len()];
     let mut order: Vec<_> = (0..targets.len()).collect();
+    let mut preference_changes = 0u64;
+    let mut recovery_started = None;
     loop {
         if selection == Selection::Adaptive {
-            order.sort_unstable_by_key(|&i| (history[i].rank(), i));
-            eprintln!("AXP health first_server={}", order[0] + 1);
+            if prioritize_adaptive(&history, &mut order) {
+                preference_changes += 1;
+            }
+            eprintln!(
+                "AXP health first_server={} preference_changes={preference_changes}",
+                order[0] + 1
+            );
         }
         for (position, &index) in order.iter().enumerate() {
             let target = &targets[index];
@@ -424,7 +463,11 @@ pub fn run_selected<T>(
                 return Ok(());
             }
             let started = Instant::now();
-            let observation = (selection == Selection::Adaptive).then(|| Observation::new(index));
+            let observation = (selection == Selection::Adaptive).then(|| {
+                let mut observation = Observation::new(index);
+                observation.recovery_started = recovery_started;
+                observation
+            });
             let Err(error) = session(target, observation.as_ref()) else {
                 return Ok(());
             };
@@ -441,7 +484,11 @@ pub fn run_selected<T>(
                 delay = 1000;
             }
             if let Some(sample) = observation {
-                history[index].record(sample.cost.get());
+                let cost = sample.cost.get();
+                if cost.is_some() || recovery_started.is_none() {
+                    recovery_started = Some(Instant::now());
+                }
+                history[index].record(cost);
                 eprintln!(
                     "AXP health server={} consecutive_setup_failures={}",
                     index + 1,
@@ -604,6 +651,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tried, [1, 2, 2]);
+    }
+
+    #[test]
+    fn adaptive_preference_ignores_jitter_but_moves_on_quality_or_failure() {
+        let mut history = [History::default(); 2];
+        let mut order = [0, 1];
+        let mut changes = 0;
+        let mut without_margin = 0;
+        let mut previous_best = 0;
+        for (primary, backup) in [(100, 96), (95, 102), (102, 97), (96, 102), (105, 96)] {
+            history[0].record(Some(primary));
+            history[1].record(Some(backup));
+            let best = usize::from(history[1].rank() < history[0].rank());
+            without_margin += usize::from(best != previous_best);
+            previous_best = best;
+            changes += usize::from(prioritize_adaptive(&history, &mut order));
+            assert_eq!(order, [0, 1]);
+        }
+        assert_eq!(changes, 0);
+        assert_eq!(without_margin, 5);
+
+        history[1].record(Some(45));
+        assert!(prioritize_adaptive(&history, &mut order));
+        assert_eq!(order, [1, 0]);
+        history[1].record(None);
+        assert!(prioritize_adaptive(&history, &mut order));
+        assert_eq!(order, [0, 1]);
     }
 
     #[test]

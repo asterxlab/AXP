@@ -190,6 +190,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-41 · Kiểm tra chủ động** — Giới hạn tần suất, thời gian chờ và lưu lượng đo tới các máy chủ trong hồ sơ.
 - [ ] **AXP-42 · Lịch sử chất lượng** — Kiểm tra thời hạn lưu, xóa lịch sử và cách ly từng hồ sơ.
 - [ ] **AXP-43 · Ổn định lựa chọn** — Mô phỏng mạng dao động, đo số lần đổi máy chủ và thời gian phục hồi.
+  - Chế độ `adaptive` giữ máy chủ ưu tiên giữa các vòng khi hai máy có cùng số lần thiết lập thất bại và mức cải thiện điểm dưới 10% hoặc 10 điểm. Khi số lần thất bại khác nhau, ưu tiên khả năng kết nối. Vòng đang chạy vẫn thử máy dự phòng ngay khi lỗi cho phép chuyển máy. Nhật ký ghi số lần đổi ưu tiên và thời gian từ khi phát hiện gián đoạn đến khi thiết lập được phiên tiếp theo. [Chọn máy chủ](src/failover.rs)
 - [ ] **AXP-44 · Di chuyển phiên** — Đo mất gói, trùng gói và kiểm tra quyền sau khi đổi đường mạng.
 - [ ] **AXP-45 · Điều khiển tắc nghẽn** — So sánh các chế độ của thư viện trên cùng điều kiện mạng.
 - [ ] **AXP-46 · Tái sử dụng kết nối** — Xác nhận cách ly danh tính và loại bỏ kết nối đã hết quyền.
