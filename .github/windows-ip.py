@@ -220,6 +220,29 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         release = [BIN / "axp.exe", "tun", "release-guard", "10.241.93.1/30"]
         fallback, backup = tunnel("AXPBackup", 5, 29)
         ping(5, backup, True)
+
+        # Fail after opening Wintun and installing the guard, before configuring IP.
+        server = launch("server", "127.0.0.1:0")
+        configure(server.stderr.readline().decode().split()[1], "AXPSetupFailure")
+        env = {key: value for key, value in os.environ.items() if key.upper() != "SYSTEMROOT"}
+        routes = ["route.exe", "print", "-4", "10.241.93.*"]
+        routes_before = subprocess.check_output(routes, timeout=5)
+        try:
+            failed = subprocess.run(connect, env=env, capture_output=True, timeout=15)
+            assert failed.returncode and b"missing SystemRoot" in failed.stderr, failed.stderr
+            assert b"AXP guard installed" in failed.stderr, failed.stderr
+            for _ in range(20):
+                routes_after = subprocess.check_output(routes, timeout=5)
+                if routes_after == routes_before:
+                    break
+                time.sleep(0.25)
+            assert routes_after == routes_before, (routes_before, routes_after)
+            ping(5, backup, False)
+        finally:
+            subprocess.run(release, check=True, timeout=5)
+        ping(5, backup, True)
+        print("Windows Wintun setup failure preserved existing routes and retained its guard")
+
         client, protected = tunnel("AXPTest", 1, 30, "--kill-switch")
         assert subprocess.run(release, timeout=5).returncode != 0
         ping(1, protected, True)
