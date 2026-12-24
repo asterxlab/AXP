@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 30 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 22 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 31 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 21 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24, 26 | 25, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
-| Đo lường, phục hồi và phát hành | 13–14, 36, 42–43, 51 | 15–17, 37, 39, 41, 44–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 51 | 15–17, 37, 39, 44–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
 
@@ -187,8 +187,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## Đề xuất mở rộng sau khi ổn định lõi
 
-- [ ] **AXP-41 · Kiểm tra chủ động** — Giới hạn tần suất, thời gian chờ và lưu lượng đo tới các máy chủ trong hồ sơ.
+- [x] **AXP-41 · Kiểm tra chủ động** — Giới hạn tần suất, thời gian chờ và lưu lượng đo tới các máy chủ trong hồ sơ.
   - `axp probe-profile PROFILE` thử xác thực tới tối đa bốn máy chủ đã khai báo, cách nhau tối thiểu 250 ms và giới hạn một lượt mỗi 10 giây mỗi hồ sơ. Mỗi máy có ngân sách chờ khoảng hai giây. Auto thử TCP khi lượt chờ bắt tay QUIC hết hạn. Phép đo báo trạng thái và thời gian thiết lập theo chỉ số máy chủ, không gửi gói AXP-IP, tạo adapter hay đổi tuyến. [Triển khai](src/profile_probe.rs)
+  - Tại `06c27e3`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51568189932/job/159380037635) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51568189932/job/159380037480) xác nhận probe TCP, QUIC và TUN chưa được tạo. [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51568189932/job/159380037734) xác nhận probe TCP và từ chối lượt lặp trước 10 giây. Trạng thái đạt phản ánh bắt tay transport; lưu lượng bên trong tunnel được kiểm tra ở các ca riêng.
 - [x] **AXP-42 · Lịch sử chất lượng** — Kiểm tra thời hạn lưu, xóa lịch sử và cách ly từng hồ sơ.
   - Hồ sơ `server_selection=adaptive` có thể bật `quality_history=on` để dùng lại điểm và số lần lỗi thiết lập khi khởi động. Dữ liệu ở tệp cạnh hồ sơ, hết hạn sau 24 giờ tính riêng từng máy chủ và bị bỏ qua khi đổi nội dung hoặc vị trí hồ sơ. Dừng hồ sơ rồi dùng `axp clear-quality-history PROFILE` để xóa. [Triển khai](src/quality_history.rs)
   - Tại `610c4e5`, kiểm thử workspace xác nhận dùng lại thứ tự ưu tiên, loại điểm hết hạn và cách ly hồ sơ. CI [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51560683845/job/159354899224), [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51560683845/job/159354898633) và [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51560683845/job/159354898394) xác nhận ghi lịch sử khi chuyển máy chủ, từ chối xóa khi hồ sơ đang chạy và xóa sau khi dừng. Bản ghi hết hạn được dọn lần sau khi mở hồ sơ hoặc vào vòng kết nối lại.
