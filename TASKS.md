@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 23 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 29 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 24 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 28 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11 | 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 23 | 22, 24–26, 34–35 | Hoàn thiện dừng phiên và nạp lại cấu hình. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 13–14, 51 | 15–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -139,9 +139,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 - [ ] **AXP-22 · Dừng phiên có kiểm soát** — Ngừng nhận dữ liệu mới, giới hạn thời gian chờ và báo riêng lượng dữ liệu còn tồn. Kiểm thử khi hai đầu cùng đóng. Không coi dữ liệu đã ghi vào socket là đã tới đích. Phụ thuộc AXP-19.
   - [Kiểm thử Linux](src/bin/service/tun_duplex.rs) mô phỏng thiết bị đang nghẽn. Xác nhận chỉ thử ghi một lần, nhận `CLOSED` thì đóng được, còn peer giữ kết nối mở sau `CLOSE` thì hết hạn theo ngân sách hai giây. Cần kiểm tra trên Linux CI và đo thời hạn cùng bộ đếm lúc dừng trên thiết bị thật.
-- [ ] **AXP-23 · Kiểm tra cấu hình trước khi áp dụng** — Mở rộng lệnh kiểm tra hồ sơ hiện có để phát hiện xung đột giữa transport, địa chỉ, MTU, DNS và tuyến. Kiểm tra ngoại tuyến phải chạy được khi không có quyền quản trị và không sửa mạng. Phụ thuộc AXP-18.
+- [x] **AXP-23 · Kiểm tra cấu hình trước khi áp dụng** — Mở rộng lệnh kiểm tra hồ sơ hiện có để phát hiện xung đột giữa transport, địa chỉ, MTU, DNS và tuyến. Kiểm tra ngoại tuyến phải chạy được khi không có quyền quản trị và không sửa mạng. Phụ thuộc AXP-18.
   - Hồ sơ TCP trên Linux và Windows nhận `mtu=576..1400`, với tối thiểu 1.280 khi có IPv6. `check-profile` và `connect` dùng cùng kiểm tra ngoại tuyến. Với `mtu=`, client yêu cầu AXP-IP 0.4 cho IPv4 hoặc 0.5 cho IPv6, đàm phán trước khi tạo adapter rồi đặt MTU cục bộ theo hồ sơ. Phiên giới hạn gói theo MTU đàm phán. Hồ sơ QUIC và Auto từ chối khóa `mtu`.
-  - `axp check-profile` dùng cùng bước kiểm tra trước khi kết nối trên Linux và Windows. [Kiểm thử CLI](tests/profiles.rs) bao phủ địa chỉ chồng lấn, transport không đáp ứng giao nhận bắt buộc, cấu hình IPv6 thiếu trường và DNS trên Linux. Bộ `profiles` đạt 7/7 trên Windows GNU 1.100.1. Cần hoàn tất ma trận MTU và kiểm tra quyền trên từng hệ điều hành.
+  - [Kiểm thử CLI](tests/profiles.rs) bao phủ địa chỉ chồng lấn, transport không đáp ứng giao nhận bắt buộc, cấu hình IPv6 thiếu trường, DNS trên Linux và các biên MTU. `check-profile` chạy trong bước workspace trước các bước cấu hình adapter. Tại `4baa09e`, MTU 1.280 byte được xác nhận trên TUN ở [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489731), [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489924) và trên [Wintun](https://github.com/asterxlab/AXP/actions/runs/51536056046/job/159273489896) ở Windows x64.
 - [ ] **AXP-24 · Nạp lại cấu hình nguyên tử** — Nếu một mục không hợp lệ, giữ toàn bộ cấu hình đã chạy. Kiểm tra khi đổi nhiều trường cùng lúc và khi hai yêu cầu cập nhật trùng nhau. Tách thay đổi áp dụng ngay khỏi thay đổi cần tạo phiên mới. Phụ thuộc AXP-08, AXP-23.
   - Concurrent peer policy test checks persisted state and live traffic for both updates. Pending CI.
 - [ ] **AXP-25 · Tách quyền hệ điều hành** — Xác định thao tác nào thực sự cần đặc quyền trên Linux. Kiểm thử bộ phân tích bản tin và tác vụ truyền dữ liệu không cần quyền root sau khởi tạo. Xác nhận lỗi thiếu quyền không để lại thay đổi mạng. Phụ thuộc AXP-02, AXP-08.
