@@ -165,7 +165,7 @@ fn valid_dns_name(name: &str) -> bool {
 struct Resolver {
     address: Ipv4Addr,
     tls_name: Option<String>,
-    domain: Option<String>,
+    domains: Vec<String>,
 }
 
 impl Resolver {
@@ -187,9 +187,10 @@ impl Resolver {
             .trim()
             .parse::<u32>()?
             .to_string();
-        let set = |key: &str, value: &str| -> Result<()> {
+        let set = |key: &str, values: &[&str]| -> Result<()> {
             if !std::process::Command::new("resolvectl")
-                .args([key, &index, value])
+                .args([key, &index])
+                .args(values)
                 .status()?
                 .success()
             {
@@ -199,17 +200,17 @@ impl Resolver {
         };
         // The kernel removes this link and its resolved settings with the TUN.
         if let Some(name) = &self.tls_name {
-            set("dnsovertls", "yes")?;
-            set("dns", &format!("{address}#{name}"))?;
+            set("dnsovertls", &["yes"])?;
+            set("dns", &[&format!("{address}#{name}")])?;
         } else {
-            set("dns", &address)?;
+            set("dns", &[&address])?;
         }
-        if let Some(domain) = &self.domain {
-            set("default-route", "no")?;
-            set("domain", &format!("~{domain}"))
-        } else {
-            set("domain", "~.")
+        if self.domains.is_empty() {
+            return set("domain", &["~."]);
         }
+        set("default-route", &["no"])?;
+        let domains: Vec<_> = self.domains.iter().map(String::as_str).collect();
+        set("domain", &domains)
     }
 }
 
@@ -290,8 +291,19 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if domain.is_some() && dns.is_none() {
         return Err("dns_domain requires dns".into());
     }
-    if domain.is_some_and(|domain| !valid_dns_name(domain)) {
-        return Err("invalid dns_domain".into());
+    let mut domains = Vec::new();
+    if let Some(domain) = domain {
+        let mut seen = BTreeSet::new();
+        for suffix in domain.split(',').map(str::trim) {
+            if !valid_dns_name(suffix) {
+                return Err("invalid dns_domain".into());
+            }
+            let suffix = suffix.to_ascii_lowercase();
+            if !seen.insert(suffix.clone()) {
+                return Err("duplicate dns_domain".into());
+            }
+            domains.push(format!("~{suffix}"));
+        }
     }
     let name = axp_lab::tls::profile_server_name(fields.remove("server_name"))?;
     let pinned = fields.remove("server_cert_der");
@@ -320,7 +332,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         Some(Resolver {
             address,
             tls_name: tls_name.map(String::from),
-            domain: domain.map(String::from),
+            domains,
         })
     } else {
         None

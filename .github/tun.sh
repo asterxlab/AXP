@@ -635,7 +635,7 @@ ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
 check_open
 for action in crash disconnect; do
     if [[ "$action" == disconnect ]]; then
-        echo dns_domain=internal.example >>"$work/profile"
+        echo dns_domain=internal.example,lab.example >>"$work/profile"
     fi
     : >"$DNS_LOG"
     ip netns exec "$client" "$bin/axp" connect "$work/profile" &
@@ -651,7 +651,7 @@ for action in crash disconnect; do
     {
         printf '%s\n' "dnsovertls $idx yes" "dns $idx 192.168.74.1#resolver.test"
         if [[ "$action" == disconnect ]]; then
-            printf '%s\n' "default-route $idx no" "domain $idx ~internal.example"
+            printf '%s\n' "default-route $idx no" "domain $idx ~internal.example ~lab.example"
         else
             printf '%s\n' "domain $idx ~."
         fi
