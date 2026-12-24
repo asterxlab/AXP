@@ -116,16 +116,19 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         executable, = [entry["executable"] for entry in map(json.loads, artifacts.splitlines())
                        if entry.get("executable") and entry["target"]["name"] == "axp-tun"
                        and entry["profile"]["test"]]
-        with tempfile.TemporaryDirectory() as folder:
-            test = Path(folder) / "ring-test.exe"
-            shutil.copyfile(executable, test)
-            shutil.copyfile(BIN / "wintun.dll", test.with_name("wintun.dll"))
-            case = "windows::wintun::tests::full_send_ring_recovers_without_reopening"
+        test = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "wintun-test.exe"
+        shutil.copyfile(executable, test)
+        shutil.copyfile(BIN / "wintun.dll", test.with_name("wintun.dll"))
+
+        def run_wintun_test(name):
+            case = f"windows::wintun::tests::{name}"
             result = subprocess.run([test, "--ignored", "--exact", case], text=True,
                                     stdout=subprocess.PIPE, timeout=45)
             print(result.stdout)
             result.check_returncode()
             assert "1 passed" in result.stdout
+
+        run_wintun_test("full_send_ring_recovers_without_reopening")
 
         def checksum(data):
             total = sum(struct.unpack(f"!{len(data) // 2}H", data))
@@ -233,16 +236,11 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         fallback, backup = tunnel("AXPBackup", 5, 29)
         ping(5, backup, True)
 
-        # Fail after opening Wintun and installing the guard, before configuring IP.
-        server = launch("server", "127.0.0.1:0")
-        configure(server.stderr.readline().decode().split()[1], "AXPSetupFailure")
-        env = {key: value for key, value in os.environ.items() if key.upper() != "SYSTEMROOT"}
+        # Fail after opening Wintun, installing the guard and configuring IPv4.
         routes = ["route.exe", "print", "-4", "10.241.93.*"]
         routes_before = subprocess.check_output(routes, timeout=5)
         try:
-            failed = subprocess.run(connect, env=env, capture_output=True, timeout=15)
-            assert failed.returncode and b"missing SystemRoot" in failed.stderr, failed.stderr
-            assert b"AXP guard installed" in failed.stderr, failed.stderr
+            run_wintun_test("failed_configuration_closes_the_adapter_and_retains_the_guard")
             for _ in range(20):
                 routes_after = subprocess.check_output(routes, timeout=5)
                 if routes_after == routes_before:

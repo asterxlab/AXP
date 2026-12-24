@@ -91,6 +91,17 @@ impl Adapter {
         guard: Option<&super::guard::Guard>,
         address6: Option<std::net::Ipv6Addr>,
     ) -> Result<Self> {
+        Self::open_with_configuration(name, cidr, endpoint, guard, address6, Self::configure)
+    }
+
+    fn open_with_configuration(
+        name: &str,
+        cidr: &str,
+        endpoint: std::net::SocketAddr,
+        guard: Option<&super::guard::Guard>,
+        address6: Option<std::net::Ipv6Addr>,
+        configure: impl FnOnce(u32, std::net::Ipv4Addr, u32, Option<std::net::Ipv6Addr>) -> Result<()>,
+    ) -> Result<Self> {
         let (address, mask) = Self::validate_ipv4(name, cidr, endpoint)?;
         let local = std::net::Ipv4Addr::from(address);
         let (dev, index, luid) = Self::create_session(name, 0x400000)?;
@@ -100,6 +111,16 @@ impl Adapter {
                 "AXP guard installed for {cidr}. Remove after exit with axp tun release-guard {cidr}"
             );
         }
+        configure(index, local, mask, address6)?;
+        Ok(dev)
+    }
+
+    fn configure(
+        index: u32,
+        local: std::net::Ipv4Addr,
+        mask: u32,
+        address6: Option<std::net::Ipv6Addr>,
+    ) -> Result<()> {
         let system = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
         let netsh = std::path::PathBuf::from(system).join("System32/netsh.exe");
         for args in [
@@ -156,7 +177,7 @@ impl Adapter {
                 }
             }
         }
-        Ok(dev)
+        Ok(())
     }
 
     fn create_session(name: &str, capacity: u32) -> Result<(Self, u32, u64)> {
@@ -305,6 +326,32 @@ impl Adapter {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires elevated Windows and verified Wintun DLL"]
+    fn failed_configuration_closes_the_adapter_and_retains_the_guard() -> Result<()> {
+        let cidr = "10.241.93.1/30";
+        let guard = super::super::guard::Guard::acquire(cidr)?;
+        let result = Adapter::open_with_configuration(
+            "AXPSetupFailure",
+            cidr,
+            "127.0.0.1:9380".parse()?,
+            Some(&guard),
+            None,
+            |index, local, mask, address6| {
+                Adapter::configure(index, local, mask, address6)?;
+                Err("injected failure after IPv4 configuration".into())
+            },
+        );
+        assert_eq!(
+            result
+                .err()
+                .ok_or("setup unexpectedly succeeded")?
+                .to_string(),
+            "injected failure after IPv4 configuration"
+        );
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires elevated Windows and verified Wintun DLL"]
