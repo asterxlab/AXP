@@ -56,6 +56,7 @@ worker() {
 if ip netns exec "$server" timeout 5 "$attached/axp" tun serve-peers-attached "$attached" 10.97.0.1:9385 "$attached/peers" >"$work/attached-error.log" 2>&1; then exit 1; fi
 grep -F 'requires a non-root worker' "$work/attached-error.log"
 for mode in tcp quic; do
+    printf 'Verifying the unprivileged %s worker\n' "$mode"
     role=serve-peers-attached
     client_role=client
     if [[ "$mode" == quic ]]; then
@@ -77,9 +78,10 @@ for mode in tcp quic; do
         pids+=("$!")
         ip netns exec "${spaces[$i]}" ping -c 1 -w 5 "10.99.$i.2"
     done
+    test "$( (worker "$attached/axp" peer list "$attached/peers") | grep -c ' online ')" = 2
     before=$(ip -n "$server" -4 route show table all)
     cp "$attached/peers" "$work/attached-before"
-    if ip netns exec "$server" "$attached/axp" peer add "$attached/peers" 10.88.0.1 forbidden0 peer1.cert 10.88.0.2/30 >"$work/attached-error.log" 2>&1; then exit 1; fi
+    if (worker "$attached/axp" peer add "$attached/peers" 10.88.0.1 forbidden0 peer1.cert 10.88.0.2/30) >"$work/attached-error.log" 2>&1; then exit 1; fi
     grep -F 'requires externally provisioned TUN' "$work/attached-error.log"
     cmp "$attached/peers" "$work/attached-before"
     test "$(ip -n "$server" -4 route show table all)" = "$before"
