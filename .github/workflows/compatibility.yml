@@ -78,6 +78,9 @@ jobs:
           retention-days: 7
       - name: Report loopback TCP and QUIC round trips
         run: cargo +stable test --release --locked --test quic compare_tcp_quic -- --ignored --exact --nocapture
+      - name: Report loopback TCP and QUIC authenticated setup
+        if: runner.os == 'Windows'
+        run: cargo +stable test --release --locked --test quic compare_tcp_quic_setup -- --ignored --exact --nocapture
       - name: Verify AXP-IP version negotiation
         run: cargo +stable run --release --locked --bin axp-lab -- compat
       - name: Test native service lifecycle
@@ -104,12 +107,32 @@ jobs:
             printf '::error file=.github/tun.sh::%s\n' "$details"
             exit 1
           fi
+      - name: Measure authenticated TCP and QUIC setup with and without packet loss
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          binary=$(cargo +stable test --release --locked --test quic --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "quic" and .executable != null) | .executable')
+          test -x "$binary"
+          : > target/transport-setup-metrics.txt
+          for loss in 0 3; do
+            sudo unshare --net bash -euc '
+              ip link set lo up
+              tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
+              printf "Loopback per-packet delay 20 ms ±5 ms, loss %s%%\n" "$1"
+              "$2" compare_tcp_quic_setup --ignored --exact --nocapture
+              tc -s qdisc show dev lo
+            ' bash "$loss" "$binary" | tee -a target/transport-setup-metrics.txt
+          done
       - name: Retain TCP and QUIC link measurements
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: transport-link-metrics-${{ matrix.runner }}
-          path: target/transport-link-metrics.jsonl
+          path: |
+            target/transport-link-metrics.jsonl
+            target/transport-setup-metrics.txt
           if-no-files-found: error
           retention-days: 7
       - name: Verify split DNS through a Linux tunnel

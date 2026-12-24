@@ -216,7 +216,9 @@ fn latency_percentiles(samples: &mut [Duration]) -> [Duration; 3] {
     [50, 95, 99].map(|rank| samples[(samples.len() * rank).div_ceil(100) - 1])
 }
 
-async fn report_handshake_comparison() -> Result<()> {
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "manual authenticated setup comparison"]
+async fn compare_tcp_quic_setup() -> Result<()> {
     use axp_lab::transport::tcp::{self, Mode};
 
     const SAMPLES: usize = 20;
@@ -320,7 +322,7 @@ async fn compare_tcp_quic() -> Result<()> {
             "{label} loopback {PAYLOAD_BYTES} bytes n={N} p50={p50:?} p95={p95:?} p99={p99:?} exchange_time={exchange_time:?} acknowledged_payload_bytes_per_second={acknowledged_payload_bytes_per_second:.0}",
         );
     }
-    report_handshake_comparison().await
+    Ok(())
 }
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
