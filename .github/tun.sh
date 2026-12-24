@@ -634,6 +634,9 @@ check_guarded
 ip netns exec "$client" "$bin/axp" release-guard "$work/profile"
 check_open
 for action in crash disconnect; do
+    if [[ "$action" == disconnect ]]; then
+        echo dns_domain=internal.example >>"$work/profile"
+    fi
     : >"$DNS_LOG"
     ip netns exec "$client" "$bin/axp" connect "$work/profile" &
     managed=$!
@@ -645,11 +648,14 @@ for action in crash disconnect; do
     ip -n "$client" route get 192.168.74.1 | grep 'dev axp1'
     ip netns exec "$client" ping -c 2 -w 6 192.168.74.1
     idx=$(ip -n "$client" -o link show axp1 | cut -d: -f1)
-    diff -u - "$DNS_LOG" <<EOF
-dnsovertls $idx yes
-dns $idx 192.168.74.1#resolver.test
-domain $idx ~.
-EOF
+    {
+        printf '%s\n' "dnsovertls $idx yes" "dns $idx 192.168.74.1#resolver.test"
+        if [[ "$action" == disconnect ]]; then
+            printf '%s\n' "default-route $idx no" "domain $idx ~internal.example"
+        else
+            printf '%s\n' "domain $idx ~."
+        fi
+    } | diff -u - "$DNS_LOG"
     if ip netns exec "$client" "$bin/axp" release-guard "$work/profile"; then exit 1; fi
     check_guarded
     if [[ "$action" == crash ]]; then

@@ -148,9 +148,24 @@ fn resolver_requires_a_host_in_the_most_specific_route() {
     assert!(!allowed("198.51.100.53", &[subnet]));
 }
 
+fn valid_dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.parse::<Ipv4Addr>().is_err()
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 struct Resolver {
     address: Ipv4Addr,
     tls_name: Option<String>,
+    domain: Option<String>,
 }
 
 impl Resolver {
@@ -189,7 +204,12 @@ impl Resolver {
         } else {
             set("dns", &address)?;
         }
-        set("domain", "~.")
+        if let Some(domain) = &self.domain {
+            set("default-route", "no")?;
+            set("domain", &format!("~{domain}"))
+        } else {
+            set("domain", "~.")
+        }
     }
 }
 
@@ -263,21 +283,15 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     if tls_name.is_some() && dns.is_none() {
         return Err("dns_tls_name requires dns".into());
     }
-    if let Some(host) = tls_name {
-        if host.len() > 253
-            || host.parse::<Ipv4Addr>().is_ok()
-            || host.split('.').any(|label| {
-                label.is_empty()
-                    || label.len() > 63
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return Err("invalid dns_tls_name".into());
-        }
+    if tls_name.is_some_and(|host| !valid_dns_name(host)) {
+        return Err("invalid dns_tls_name".into());
+    }
+    let domain = fields.remove("dns_domain");
+    if domain.is_some() && dns.is_none() {
+        return Err("dns_domain requires dns".into());
+    }
+    if domain.is_some_and(|domain| !valid_dns_name(domain)) {
+        return Err("invalid dns_domain".into());
     }
     let name = axp_lab::tls::profile_server_name(fields.remove("server_name"))?;
     let pinned = fields.remove("server_cert_der");
@@ -306,6 +320,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         Some(Resolver {
             address,
             tls_name: tls_name.map(String::from),
+            domain: domain.map(String::from),
         })
     } else {
         None
