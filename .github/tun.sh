@@ -107,7 +107,9 @@ if ip netns exec "$client" "$bin/axp" tun setup invalid0 10.94.0.1/33; then exit
 if ip -n "$client" link show invalid0; then exit 1; fi
 export AXP_IDLE_MS=1000 AXP_PONG_TIMEOUT_MS=2000
 # Exercise kernel TUN write failures with the underlay still reachable.
-# An 8-byte UDP marker produces exactly one 36-byte IPv4 packet.
+# Each 8-byte UDP marker produces one 36-byte IPv4 packet.
+rejected_payload=AXP26BAD
+restored_payload=AXP26OK_
 send_marker() {
     ip netns exec "$client" python3 -c '
 import socket, sys
@@ -166,13 +168,14 @@ for prefix in "" quic-; do
     start_fault_client
     ip netns exec "$client" ping -c 1 -w 5 10.94.0.2
     check_tun_queue
-    ip netns exec "$server" python3 -u - >"$work/marker.log" 2>&1 <<'PY' &
+    ip netns exec "$server" python3 -u - "$restored_payload" >"$work/marker.log" 2>&1 <<'PY' &
 import socket
+import sys
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     sock.bind(("0.0.0.0", 9470))
     sock.settimeout(15)
     print("listening")
-    assert sock.recv(64) == b"restored"
+    assert sock.recv(64) == sys.argv[1].encode("ascii")
     sock.settimeout(0.4)
     try:
         sock.recv(64)
@@ -187,7 +190,7 @@ PY
     grep listening "$work/marker.log"
     ip -n "$server" link set axp0 down
     ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
-    send_marker rejected
+    send_marker "$rejected_payload"
     for i in {1..60}; do grep -q 'session ended' "$work/server.log" && break; sleep .05; done
     cat "$work/server.log"
     test "$(grep -c '^AXP-IP TUN write failed bytes=36 ' "$work/server.log")" = 1
@@ -201,12 +204,23 @@ PY
         start_fault_client
     fi
     ip netns exec "$client" ping -c 1 -w 6 10.94.0.2
-    send_marker restored
+    send_marker "$restored_payload"
     wait "$marker_pid" || { cat "$work/marker.log"; exit 1; }
     grep 'no replay' "$work/marker.log"
     kill "$fault_client" "$fault_server"
     wait "$fault_client" || true
     wait "$fault_server" || true
+    python3 - "$work" "$rejected_payload" "$restored_payload" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+for name in ("client.log", "server.log"):
+    log = (root / name).read_bytes().lower()
+    for marker in sys.argv[2:]:
+        payload = marker.encode("ascii")
+        assert payload.lower() not in log and payload.hex().encode() not in log, name
+PY
 done
 ip -n "$client" link set dev axp0 txqueuelen "$original_qlen"
 rm "$work/marker.log"

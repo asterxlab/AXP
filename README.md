@@ -29,6 +29,15 @@ The [Compatibility workflow](https://github.com/asterxlab/AXP/actions/workflows/
 
 [GitHub Releases](https://github.com/asterxlab/AXP/releases) is reserved for production. Once a version is approved for production, tag the tested main commit with its Cargo version prefixed by `v`. Manually run **Publish production AXP Lab** on that tag and enter the same tag as confirmation. The workflow requires a successful Compatibility run for that exact main commit, its three retained package artifacts and a passing release gate. It checks the archive digests before publishing.
 
+For releases that include `SHA256SUMS.sigstore.json`, download it with `SHA256SUMS` and the three archives. From the download directory, set `tag` to the release tag and verify the manifest before checking the archives. [GitHub CLI attestation verification](https://cli.github.com/manual/gh_attestation_verify)
+
+```sh
+tag=vX.Y.Z
+gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --repo asterxlab/AXP --signer-workflow asterxlab/AXP/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" && sha256sum --check --strict SHA256SUMS
+```
+
 ## Quick start
 
 Use a current stable Rust toolchain with Cargo, a native C compiler and a linker. Run these commands from a terminal with Git installed.

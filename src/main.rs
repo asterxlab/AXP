@@ -50,6 +50,7 @@ struct Metrics {
 }
 
 impl Metrics {
+    /// Mean change in probe RTT, in microseconds, between adjacent received ACKs in one run.
     fn mean_ack_delta_us(&self) -> Option<f64> {
         let pairs = self.samples.len().checked_sub(1)?;
         if pairs == 0 {
@@ -63,6 +64,7 @@ impl Metrics {
         Some(total.as_nanos() as f64 / 1_000.0 / pairs as f64)
     }
 
+    /// Fraction of probe attempts without an application ACK, including attempts before reconnect.
     fn missing_ack_rate(&self) -> Option<f64> {
         let sent = self.samples.len() + self.discarded as usize;
         (sent != 0).then(|| f64::from(self.discarded) / sent as f64)
@@ -310,15 +312,23 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn mean_ack_delta_uses_ack_order() {
+    fn lab_quality_uses_ack_order_and_counts_missing_responses_separately() {
         let mut metrics = Metrics::default();
         assert_eq!(metrics.mean_ack_delta_us(), None);
-        metrics.samples.push(Duration::from_micros(10));
+        assert_eq!(metrics.missing_ack_rate(), None);
+
+        metrics.discarded = 2;
         assert_eq!(metrics.mean_ack_delta_us(), None);
-        metrics
-            .samples
-            .extend([Duration::from_micros(30), Duration::from_micros(20)]);
-        assert_eq!(metrics.mean_ack_delta_us(), Some(15.0));
+        assert_eq!(metrics.missing_ack_rate(), Some(1.0));
+
+        let ns = Duration::from_nanos;
+        metrics.samples.push(ns(10_250));
+        assert_eq!(metrics.mean_ack_delta_us(), None);
+        assert_eq!(metrics.missing_ack_rate(), Some(2.0 / 3.0));
+
+        metrics.samples.extend([ns(30_750), ns(20_250)]);
+        assert_eq!(metrics.mean_ack_delta_us(), Some(15.5));
+        assert_eq!(metrics.missing_ack_rate(), Some(0.4));
     }
 
     #[test]

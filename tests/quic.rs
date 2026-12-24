@@ -207,7 +207,8 @@ async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
 #[ignore = "manual loopback latency comparison"]
 async fn compare_tcp_quic() -> Result<()> {
     const N: usize = 200;
-    let p = packet(512, false);
+    const PAYLOAD_BYTES: usize = 512;
+    let p = packet(PAYLOAD_BYTES, false);
     let (cc, sc) = tls::configs(false, false)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
@@ -227,7 +228,7 @@ async fn compare_tcp_quic() -> Result<()> {
         rustls::ClientConnection::new(cc, "axp.test".try_into()?)?,
         socket,
     );
-    let mut tcp_times = Vec::new();
+    let mut tcp_times = Vec::with_capacity(N);
     for i in 0..=N {
         let now = Instant::now();
         ip::send(&mut tcp, &p)?;
@@ -238,7 +239,7 @@ async fn compare_tcp_quic() -> Result<()> {
     }
     worker.join().unwrap()?;
     let (_client, _server, c, s) = pair(false, false).await?;
-    let mut udp_times = Vec::new();
+    let mut udp_times = Vec::with_capacity(N);
     timeout(Duration::from_secs(20), async {
         for i in 0..=N {
             let now = Instant::now();
@@ -254,11 +255,17 @@ async fn compare_tcp_quic() -> Result<()> {
     })
     .await??;
     for (label, mut times) in [("TCP+TLS", tcp_times), ("QUIC DATAGRAM", udp_times)] {
-        times.sort();
+        let exchange_time: Duration = times.iter().sum();
+        let acknowledged_payload_bytes = times.len() * PAYLOAD_BYTES;
+        let acknowledged_payload_bytes_per_second =
+            acknowledged_payload_bytes as f64 / exchange_time.as_secs_f64();
+        times.sort_unstable();
+        let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
         println!(
-            "{label} loopback 512 bytes n={N} median={:?} p95={:?}",
-            times[N / 2],
-            times[N * 95 / 100 - 1]
+            "{label} loopback {PAYLOAD_BYTES} bytes n={N} p50={:?} p95={:?} p99={:?} exchange_time={exchange_time:?} acknowledged_payload_bytes_per_second={acknowledged_payload_bytes_per_second:.0}",
+            percentile(50),
+            percentile(95),
+            percentile(99),
         );
     }
     Ok(())

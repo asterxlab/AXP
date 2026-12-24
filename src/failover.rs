@@ -189,6 +189,7 @@ impl Selection {
 
 /// Variation of Quinn's RTT estimate between adjacent observations of one connection.
 /// The interval is normally 15 seconds but the final report can arrive sooner.
+/// The health log reports the variation and interval in microseconds.
 #[derive(Default)]
 struct PathRtt {
     previous: std::cell::Cell<Option<(Instant, Duration)>>,
@@ -224,6 +225,7 @@ impl Observation {
         self.cost.set(Some(ms.min(30000)));
         eprintln!("AXP health server={} setup_ms={ms}", self.index);
     }
+    /// Scores the path using Quinn's RTT estimate and cumulative QUIC packet counters.
     pub(crate) fn path(&self, rtt: Duration, lost: u64, sent: u64) {
         let loss = (u128::from(lost) * 10000 / u128::from(sent.max(1))).min(10000) as u64;
         let ms = rtt.as_millis() as u64;
@@ -374,6 +376,24 @@ mod tests {
             let sample = path.record(start + ms(at), ms(rtt));
             assert_eq!(sample, Some((ms(interval), ms(delta))));
         }
+    }
+
+    #[test]
+    fn rtt_variation_starts_a_new_window_on_each_dial() {
+        let first = Observation::new(0);
+        let next = Observation::new(0);
+        let start = Instant::now();
+        let us = Duration::from_micros;
+        assert_eq!(first.path_rtt.record(start, us(10_000)), None);
+        assert_eq!(
+            first.path_rtt.record(start + us(15_000_000), us(10_375)),
+            Some((us(15_000_000), us(375)))
+        );
+        assert_eq!(next.path_rtt.record(start + us(16_000_000), us(750)), None);
+        assert_eq!(
+            next.path_rtt.record(start + us(16_000_125), us(625)),
+            Some((us(125), us(125)))
+        );
     }
 
     #[test]

@@ -253,10 +253,19 @@ mod tests {
     use std::{
         net::TcpListener,
         os::{fd::OwnedFd, unix::net::UnixDatagram},
+        sync::mpsc,
+        time::Instant,
     };
 
     #[test]
-    fn blocked_device_does_not_prevent_close_acknowledgement() -> Result<()> {
+    fn blocked_device_does_not_prevent_close_acknowledgement_or_timeout() -> Result<()> {
+        for acknowledge in [true, false] {
+            blocked_device_close(acknowledge)?;
+        }
+        Ok(())
+    }
+
+    fn blocked_device_close(acknowledge: bool) -> Result<()> {
         // Fill a packet-preserving descriptor until neither write nor POLLOUT
         // can progress. Keep its receiver alive without draining the queue.
         let (device, _receiver) = UnixDatagram::pair()?;
@@ -275,9 +284,12 @@ mod tests {
         let (cc, sc) = tls::configs(false, false)?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
+        let (finished, client_finished) = mpsc::channel();
+        let watchdog = session::Shutdown::BUDGET * 3;
         let peer = std::thread::spawn(move || -> Result<TcpStream> {
             let (mut conn, mut socket) = tcp::accept(Mode::Ipv4.server(sc), listener.accept()?.0)?;
             tcp::negotiate_session(&mut conn, &mut socket, ip::MTU)?;
+            socket.set_read_timeout(Some(watchdog))?;
             let Connection::Server(mut server) = conn else {
                 unreachable!()
             };
@@ -291,12 +303,19 @@ mod tests {
             assert_eq!(close, session::CLOSE);
             // A late packet must not be submitted to the blocked device.
             stream.write_all(data)?;
-            stream.write_all(&session::CLOSED)?;
+            if acknowledge {
+                stream.write_all(&session::CLOSED)?;
+            }
             stream.flush()?;
+            if !acknowledge {
+                // Hold the connection open until the client expires its own budget.
+                client_finished.recv_timeout(watchdog)?;
+            }
             Ok(socket)
         });
         let (conn, socket) = tcp::dial(cc, addr, "axp.test".try_into()?, Mode::Ipv4)?;
         let mut attempts = 0;
+        let mut stop_at = None;
         let result = run(
             &mut tun,
             tcp::Session::new(conn, socket, ip::MTU)?,
@@ -304,16 +323,28 @@ mod tests {
                 attempts += 1;
                 let err = crate::linux::deliver(file, packet.bytes()).unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+                stop_at.get_or_insert_with(Instant::now);
                 STOP.store(true, Ordering::Relaxed);
                 Err(err)
             },
             |_| true,
             None,
         );
+        let elapsed = stop_at.map(|started| started.elapsed());
         STOP.store(false, Ordering::Relaxed);
+        let _ = finished.send(());
         let _peer_socket = peer.join().unwrap()?;
-        result?;
         assert_eq!(attempts, 1);
+        if acknowledge {
+            result?;
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::TimedOut,
+            );
+            assert!(elapsed.unwrap() >= session::Shutdown::BUDGET);
+        }
         Ok(())
     }
 }

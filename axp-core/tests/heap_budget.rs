@@ -339,6 +339,65 @@ fn invalid_frames_have_bounded_error_cost() {
 }
 
 #[test]
+fn single_bit_fixture_mutations_have_bounded_error_cost() {
+    use io::ErrorKind::{InvalidData, UnexpectedEof};
+
+    let corpus = include_str!("fixtures/ip-tcp.txt");
+    let seeds: &[(&str, &[u8], &[(usize, u8)])] = &[
+        // Frame length, IPv4 version/IHL, and IPv4 total length.
+        (
+            "IP02",
+            &[1, 2, 3, 4, 5],
+            &[(0, 0xff), (1, 0xff), (2, 0xff), (4, 0xff), (5, 0xff)],
+        ),
+        // Heartbeat control tag.
+        ("IP03", &[3, 4, 5], &[(2, 0xff)]),
+        // Frame length, IPv6 version nibble, and IPv6 payload length.
+        (
+            "IP12",
+            &[5],
+            &[(0, 0xff), (1, 0xff), (2, 0xf0), (6, 0xff), (7, 0xff)],
+        ),
+    ];
+    let (mut cases, mut peak) = (0, 0);
+    for &(id, versions, fields) in seeds {
+        let hex = corpus
+            .lines()
+            .filter_map(|line| line.split_once(char::is_whitespace))
+            .find(|(name, _)| *name == id)
+            .and_then(|(_, row)| row.split_ascii_whitespace().next())
+            .unwrap_or_else(|| panic!("missing shared fixture {id}"));
+        let original: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap())
+            .collect();
+        for &(offset, field_mask) in fields {
+            for mask in (0..u8::BITS).map(|bit| 1 << bit) {
+                if mask & field_mask == 0 {
+                    continue;
+                }
+                let mut wire = original.clone();
+                wire[offset] ^= mask;
+                let declared = usize::from(u16::from_be_bytes([wire[0], wire[1]]));
+                // A legal length that exceeds the fixture's bytes waits for more input.
+                let expected = if offset < 2 && declared > wire.len() - 2 && declared <= ip::MTU {
+                    UnexpectedEof
+                } else {
+                    InvalidData
+                };
+                for &version in versions {
+                    for chunk in [1, 3, wire.len()] {
+                        peak = peak.max(check_rejection(version, &wire, chunk, expected));
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("single-bit fixture mutations: {cases} cases, peak requested bytes={peak}");
+}
+
+#[test]
 fn heartbeat_errors_have_bounded_cost() {
     use axp_core::ip::heartbeat::Heartbeat;
     use std::time::{Duration, Instant};

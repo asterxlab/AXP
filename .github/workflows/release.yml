@@ -40,6 +40,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      attestations: write
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -54,16 +56,35 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: packages
-      - name: Verify all three archives and publish the production release
+      - name: Verify the tested archives and prepare their checksum manifest
         working-directory: packages
         shell: bash
         run: |
           set -euo pipefail
           base="axp-lab-${GITHUB_REF_NAME#v}"
           archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
-          sha256sum "${archives[@]}" > SHA256SUMS
           for archive in "${archives[@]}"; do
             sha256sum "$archive" | cmp - "$archive.sha256"
           done
-          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS \
+          sha256sum "${archives[@]}" > SHA256SUMS
+      - name: Attest the release checksum manifest
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: packages/SHA256SUMS
+      - name: Verify the signed manifest and publish the production release
+        working-directory: packages
+        shell: bash
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp -- "$ATTESTATION_BUNDLE" SHA256SUMS.sigstore.json
+          gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+            --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          sha256sum --check --strict SHA256SUMS
+          base="axp-lab-${GITHUB_REF_NAME#v}"
+          archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
+          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS SHA256SUMS.sigstore.json \
             --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes
