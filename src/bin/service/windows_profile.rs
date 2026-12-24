@@ -68,6 +68,7 @@ struct Profile {
     backups: Option<String>,
     next_server_cert: Option<String>,
     server_ca: Option<String>,
+    crypto: axp_lab::tls::ClientCrypto,
     selection: failover::Selection,
     quality_history: bool,
     identity: PathBuf,
@@ -116,6 +117,7 @@ impl Profile {
         let quality_history =
             failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
         let server_ca = fields.remove("server_ca").map(str::to_owned);
+        let crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
         let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
         let backups = fields.remove("backup_servers").map(str::to_owned);
         let reconnect = match fields.remove("reconnect") {
@@ -136,6 +138,7 @@ impl Profile {
             backups,
             next_server_cert,
             server_ca,
+            crypto,
             selection,
             quality_history,
             identity,
@@ -179,7 +182,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let profile = Profile::parse(&path, &text)?;
     let (local, mask) =
         Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
-    let targets = failover::profile_targets(
+    let targets = failover::profile_targets_with_crypto(
         profile.endpoint,
         profile.backups.as_deref(),
         &profile.identity,
@@ -189,6 +192,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             profile.next_server_cert.as_deref(),
             profile.server_ca.as_deref(),
         )?,
+        profile.crypto,
         |addr| {
             match addr.ip() {
                 std::net::IpAddr::V4(ip) if u32::from(ip) & mask == local & mask => {

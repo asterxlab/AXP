@@ -153,6 +153,11 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             .unwrap()
     };
     let valid = check("10.0.0.1/30", "");
+    let required_group = check("10.0.0.1/30", "transport=auto\ntls_kx_group=secp256r1\n");
+    assert!(required_group.status.success(), "{required_group:?}");
+    let unsupported_group = check("10.0.0.1/30", "tls_kx_group=ffdhe2048\n");
+    assert!(!unsupported_group.status.success());
+    assert!(String::from_utf8_lossy(&unsupported_group.stderr).contains("tls_kx_group must be"));
     let overlap = check("192.0.2.11/24", "");
     let safe_backup = check("10.0.0.1/30", "backup_servers=203.0.113.10:9380\n");
     assert!(safe_backup.status.success(), "{safe_backup:?}");

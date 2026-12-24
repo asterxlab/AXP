@@ -122,6 +122,26 @@ pub fn profile_targets(
     trust: ServerTrust<'_>,
     validate: impl Fn(SocketAddr) -> Result<()>,
 ) -> Result<Vec<Target>> {
+    profile_targets_with_crypto(
+        primary,
+        backups,
+        dir,
+        name,
+        trust,
+        tls::ClientCrypto::profile(None)?,
+        validate,
+    )
+}
+
+pub fn profile_targets_with_crypto(
+    primary: SocketAddr,
+    backups: Option<&str>,
+    dir: &Path,
+    name: &str,
+    trust: ServerTrust<'_>,
+    crypto: tls::ClientCrypto,
+    validate: impl Fn(SocketAddr) -> Result<()>,
+) -> Result<Vec<Target>> {
     let entries = parse(primary, backups)?;
     for (addr, _) in &entries {
         validate(*addr)?;
@@ -133,19 +153,31 @@ pub fn profile_targets(
         Ok(tls::read_der(dir, file)?)
     };
     let base = match trust {
-        ServerTrust::Pins { pinned, next } => tls::tunnel_client_transition(
+        ServerTrust::Pins { pinned, next } => tls::tunnel_client_transition_with_provider(
             dir,
             pinned,
             name,
             next.map(|f| read(f, "next_server_cert")).transpose()?,
+            crypto.0.clone(),
         )?,
-        ServerTrust::Authority(file) => tls::tunnel_client_ca(dir, name, read(file, "server_ca")?)?,
+        ServerTrust::Authority(file) => tls::tunnel_client_ca_with_provider(
+            dir,
+            name,
+            read(file, "server_ca")?,
+            crypto.0.clone(),
+        )?,
     };
     entries
         .into_iter()
         .map(|(address, cert)| {
             let config = match cert {
-                Some(file) => tls::tunnel_client(dir, Some(tls::read_der(dir, file)?), name)?,
+                Some(file) => tls::tunnel_client_transition_with_provider(
+                    dir,
+                    Some(tls::read_der(dir, file)?),
+                    name,
+                    None,
+                    crypto.0.clone(),
+                )?,
                 None => base.clone(),
             };
             Ok(Target { address, config })

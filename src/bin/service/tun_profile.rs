@@ -417,6 +417,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let pinned = fields.remove("server_cert_der");
     let next = fields.remove("next_server_cert");
     let ca = fields.remove("server_ca");
+    let crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -446,12 +447,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         None
     };
     let cert = pinned.map(crate::enrollment::decode).transpose()?;
-    let targets = failover::profile_targets(
+    let targets = failover::profile_targets_with_crypto(
         endpoint.into(),
         backups,
         &dir,
         name,
         failover::ServerTrust::parse(cert, next, ca)?,
+        crypto,
         |addr| {
             let std::net::SocketAddr::V4(v4) = addr else {
                 return Err("Linux server endpoints require IPv4".into());

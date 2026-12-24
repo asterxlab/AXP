@@ -91,6 +91,11 @@ reuse the primary certificate. All servers must accept the client identity and
 match the same server_name. Linux requires IPv4 endpoints. Keep every endpoint
 outside the tunnel routes.
 
+Set `tls_kx_group=x25519`, `tls_kx_group=secp256r1` or `tls_kx_group=secp384r1`
+to require one TLS 1.3 key exchange group for TCP, QUIC and automatic fallback
+across all endpoints in the profile. Each server must support the selected
+group. Omit the setting to use the provider's default group list.
+
 A transient transport failure advances to the next endpoint while retaining the
 adapter and configured guard. Certificate validation failures stop selection.
 With reconnect off, selection ends after one pass. With reconnect on, exhausted

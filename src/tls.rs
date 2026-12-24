@@ -39,6 +39,10 @@ pub fn configs(
 pub fn configs_with_required_kx_group(
     group: NamedGroup,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+    configs_with_provider(false, false, required_kx_provider(group)?)
+}
+
+fn required_kx_provider(group: NamedGroup) -> Result<Arc<CryptoProvider>> {
     let mut provider = provider();
     Arc::make_mut(&mut provider).kx_groups.retain(|candidate| {
         candidate.name() == group && candidate.usable_for_version(ProtocolVersion::TLSv1_3)
@@ -50,7 +54,22 @@ pub fn configs_with_required_kx_group(
         )
         .into());
     }
-    configs_with_provider(false, false, provider)
+    Ok(provider)
+}
+
+pub struct ClientCrypto(pub(crate) Arc<CryptoProvider>);
+
+impl ClientCrypto {
+    pub fn profile(group: Option<&str>) -> Result<Self> {
+        let group = match group {
+            None => return Ok(Self(provider())),
+            Some("x25519") => NamedGroup::X25519,
+            Some("secp256r1") => NamedGroup::secp256r1,
+            Some("secp384r1") => NamedGroup::secp384r1,
+            Some(_) => return Err("tls_kx_group must be x25519, secp256r1 or secp384r1".into()),
+        };
+        Ok(Self(required_kx_provider(group)?))
+    }
 }
 
 fn configs_with_provider(
@@ -190,6 +209,16 @@ pub fn tunnel_client_transition(
     name: &str,
     next: Option<Vec<u8>>,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    tunnel_client_transition_with_provider(dir, pinned, name, next, provider())
+}
+
+pub(crate) fn tunnel_client_transition_with_provider(
+    dir: &Path,
+    pinned: Option<Vec<u8>>,
+    name: &str,
+    next: Option<Vec<u8>>,
+    provider: Arc<CryptoProvider>,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
     if let Some(bytes) = &next {
         validate_server_leaf(bytes, name)?;
     }
@@ -211,7 +240,7 @@ pub fn tunnel_client_transition(
         roots.add(bytes.into())?;
     }
     Ok((
-        client_with_roots(load(dir, "client")?, roots, provider())?,
+        client_with_roots(load(dir, "client")?, roots, provider)?,
         name,
     ))
 }
@@ -221,10 +250,19 @@ pub fn tunnel_client_ca(
     name: &str,
     ca: Vec<u8>,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    tunnel_client_ca_with_provider(dir, name, ca, provider())
+}
+
+pub(crate) fn tunnel_client_ca_with_provider(
+    dir: &Path,
+    name: &str,
+    ca: Vec<u8>,
+    provider: Arc<CryptoProvider>,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     Ok((
-        client_with_roots(load(dir, "client")?, trust(ca.into())?, provider())?,
+        client_with_roots(load(dir, "client")?, trust(ca.into())?, provider)?,
         name,
     ))
 }
@@ -447,6 +485,74 @@ fn client_with_roots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_profile_group_is_enforced_in_tcp_and_quic() -> Result<()> {
+        use crate::transport::tcp::{self, Mode};
+        use std::net::TcpListener;
+
+        let (server_cert, server_key) = identity()?;
+        let (client_cert, client_key) = identity()?;
+        let group = NamedGroup::secp256r1;
+        let client = client_with_roots(
+            (client_cert.clone(), client_key),
+            trust(server_cert.clone())?,
+            ClientCrypto::profile(Some("secp256r1"))?.0,
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        for server_group in [group, NamedGroup::X25519] {
+            let server = server_with_roots(
+                (server_cert.clone(), server_key.clone_key()),
+                trust(client_cert.clone())?,
+                required_kx_provider(server_group)?,
+            )?;
+            let matches = server_group == group;
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let tcp_server = Mode::Ipv4.server(server.clone());
+            let remote = std::thread::spawn(move || tcp::accept(tcp_server, listener.accept()?.0));
+            let result = tcp::dial(client.clone(), addr, "axp.test".try_into()?, Mode::Ipv4);
+            let remote = remote.join().unwrap();
+            if matches {
+                for (peer, _) in [result?, remote?] {
+                    assert_eq!(
+                        peer.negotiated_key_exchange_group().map(|g| g.name()),
+                        Some(group)
+                    );
+                }
+            } else {
+                assert!(!crate::failover::transient(
+                    result
+                        .err()
+                        .expect("TCP accepted a different group")
+                        .as_ref()
+                ));
+                assert!(remote.is_err());
+            }
+            runtime.block_on(async {
+                let endpoint = crate::quic::server("127.0.0.1:0".parse()?, server)?;
+                let client = crate::quic::client("127.0.0.1:0".parse()?, client.clone())?;
+                let dial = client.connect(endpoint.local_addr()?, "axp.test")?;
+                let (result, remote) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(dial, async { endpoint.accept().await.unwrap().await })
+                })
+                .await?;
+                if matches {
+                    assert!(result.is_ok(), "{result:?}");
+                    assert!(remote.is_ok(), "{remote:?}");
+                } else {
+                    assert!(!crate::failover::transient(
+                        &result.expect_err("QUIC accepted a different group")
+                    ));
+                    assert!(remote.is_err());
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn mutual_tls_configs_disable_early_application_data() -> Result<()> {
