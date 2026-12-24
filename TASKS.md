@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 15 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 37 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 16 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 36 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30, 40 | 06, 12, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02 | 07–11, 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Đối chiếu 07–08 với split DNS 09 và tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07 | 08–11, 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Đối chiếu 08 với split DNS 09 và tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 51 | 13–17, 36–37, 39, 41–50, 52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -113,12 +113,12 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## P1 · Chức năng mạng riêng
 
-- [ ] **AXP-07 · Routing Engine** — Mở rộng bộ lọc đích thành chính sách định tuyến theo CIDR có quy tắc ưu tiên rõ ràng. Kiểm tra mạng chồng lấn, xung đột và vòng lặp. Quyền phía server luôn giới hạn lựa chọn của client. Phụ thuộc AXP-02.
+- [x] **AXP-07 · Routing Engine** — Mở rộng bộ lọc đích thành chính sách định tuyến theo CIDR có quy tắc ưu tiên rõ ràng. Kiểm tra mạng chồng lấn, xung đột và vòng lặp. Quyền phía server luôn giới hạn lựa chọn của client. Phụ thuộc AXP-02.
   - [Chính sách IPv4 phía server](axp-core/README.md#server-enforced-ipv4-destinations) hỗ trợ `!CIDR`; tiền tố dài nhất thắng và CIDR trùng bị từ chối. Gói export dùng CIDR allow, quyền gửi vẫn do server kiểm tra. AXP Core đạt 55/55 trên Windows GNU. [Kiểm thử nhiều peer trên Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51483968628/job/159103145148) xác nhận server chặn đúng host bị deny trong CIDR allow và giữ quyền truy cập host lân cận.
-  - IPv6 phía server dùng cùng quy tắc tiền tố dài nhất. Kiểm thử đơn vị bao phủ ngoại lệ allow hẹp hơn deny, CIDR trùng và kết quả xuất hồ sơ. [Ubuntu x64 tại `71275b5`](https://github.com/asterxlab/AXP/actions/runs/51485855964/job/159109407028) đạt kiểm thử workspace và [bài TUN nhiều peer](.github/tun-peers.sh), gồm host IPv6 bị chặn dù client còn tuyến qua TUN, cả trước và sau khi khởi động lại server. Còn ca vòng lặp tuyến để nghiệm thu AXP-07.
-  - [Kiểm thử hồ sơ](tests/profiles.rs) kiểm tra server dự phòng nằm trong subnet hoặc tuyến tunnel. [Kiểm thử TUN](.github/tun.sh) kiểm tra `check-profile` và `connect` từ chối tuyến Linux bao phủ server chính hoặc dự phòng trước khi tạo TUN hay đổi bảng tuyến. Phạm vi vòng lặp là tuyến của chính hồ sơ tới endpoint transport. Cần xác nhận kết quả CI Linux.
+  - IPv6 phía server dùng cùng quy tắc tiền tố dài nhất. Kiểm thử đơn vị bao phủ ngoại lệ allow hẹp hơn deny, CIDR trùng và kết quả xuất hồ sơ. [Ubuntu x64 tại `71275b5`](https://github.com/asterxlab/AXP/actions/runs/51485855964/job/159109407028) đạt kiểm thử workspace và [bài TUN nhiều peer](.github/tun-peers.sh), gồm host IPv6 bị chặn dù client còn tuyến qua TUN, cả trước và sau khi khởi động lại server.
+  - Phạm vi vòng lặp là tuyến của chính hồ sơ tới endpoint transport. [Ubuntu x64 tại `89d5d3a`](https://github.com/asterxlab/AXP/actions/runs/51487372129/job/159114447088) xác nhận `check-profile` và `connect` từ chối tuyến Linux bao phủ server chính hoặc dự phòng trước khi tạo TUN hay đổi bảng tuyến. Bộ `profiles` đạt 7/7 trên Windows GNU, gồm ca subnet IPv4 và IPv6 bao phủ server dự phòng. [Kiểm thử TUN](.github/tun.sh) · [Kiểm thử hồ sơ](tests/profiles.rs)
 - [ ] **AXP-08 · Hoàn tác cấu hình mạng** — Ghi nhận thay đổi thuộc phiên. Thử lỗi giữa từng bước, dừng đột ngột và khởi động lại. Khôi phục tuyến và DNS do AXP quản lý, giữ nguyên thay đổi độc lập của hệ điều hành. Phụ thuộc AXP-07.
-  - [Kiểm thử TUN Linux](.github/tun.sh) kiểm tra tuyến xung đột có sẵn được giữ khi cấu hình thất bại. Ca dừng phiên thêm một tuyến độc lập trong lúc tunnel đang chạy rồi xác minh chỉ tuyến do AXP quản lý được dọn. Cần xác nhận CI và mở rộng ma trận hoàn tác từng bước.
+  - [Ubuntu x64 tại `1c98057`](https://github.com/asterxlab/AXP/actions/runs/51489044583/job/159119995484) đạt [kiểm thử TUN Linux](.github/tun.sh). Tuyến xung đột có sẵn được giữ khi cấu hình thất bại. Ca dừng phiên thêm một tuyến độc lập trong lúc tunnel đang chạy rồi xác minh chỉ tuyến do AXP quản lý được dọn. Còn ma trận hoàn tác từng bước và khôi phục sau khi dừng đột ngột.
 - [ ] **AXP-09 · DNS tích hợp** — Hỗ trợ split DNS cho miền nội bộ. Kiểm tra A, AAAA, NXDOMAIN, timeout và hai hồ sơ đồng thời. Khi DNS riêng lỗi, tên nội bộ không được gửi sang DNS công cộng. Phụ thuộc AXP-08. [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
   - Đến `9946c3e`, hồ sơ Linux hỗ trợ nhiều miền chỉ dùng để định tuyến DNS. AXP thiết lập các miền này trước khi đăng ký resolver. [Kiểm thử hồ sơ](tests/profiles.rs) bao phủ miền trùng và cấu hình sai. [Kiểm thử TUN](.github/tun.sh) dùng `resolvectl` giả để kiểm tra thứ tự lệnh, dọn TUN và giữ bảo vệ khi cài miền thất bại. [CI của 9946c3e](https://github.com/asterxlab/AXP/actions/runs/51474218319) đạt kiểm thử workspace trên Linux x64, Linux ARM64 và Windows x64, cùng kiểm thử TUN trên hai máy Linux. Còn cần kiểm thử đầu cuối với resolver thật, gồm trường hợp timeout và hai hồ sơ cùng hoạt động.
   - Qua rà soát mã, `guard_dns` của mỗi hồ sơ Linux chặn lưu lượng DNS đi qua các giao diện ngoài TUN của hồ sơ đó và loopback. Hai hồ sơ cùng bật bảo vệ có thể chặn DNS qua TUN của nhau. Cần xác định chính sách cho DNS ngoài các miền nội bộ và kiểm tra cách ly giữa hai hồ sơ trước khi nghiệm thu. [Quy tắc bảo vệ Linux](src/bin/service/tun_guard.rs)
