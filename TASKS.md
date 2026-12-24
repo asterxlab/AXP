@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 18 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 34 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 19 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 33 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30, 40 | 06, 12, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–09 | 10–11, 22–26, 34–35 | Kiểm tra IPv6, hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–10 | 11, 22–26, 34–35 | Kiểm tra Path MTU, hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 51 | 13–17, 36–37, 39, 41–50, 52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -127,7 +127,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-09 · DNS tích hợp** — Hỗ trợ split DNS cho miền nội bộ. Kiểm tra A, AAAA, NXDOMAIN, timeout và hai hồ sơ đồng thời. Khi DNS riêng lỗi, tên nội bộ không được gửi sang DNS công cộng. Phụ thuộc AXP-08. [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
   - Hồ sơ Linux hỗ trợ nhiều miền định tuyến DNS và cài các miền trước khi đăng ký resolver. [Kiểm thử hồ sơ](tests/profiles.rs) bao phủ miền trùng và cấu hình sai. [Kiểm thử TUN](.github/tun.sh) kiểm tra thứ tự lệnh và giữ bảo vệ khi cài DNS thất bại.
   - [Ubuntu x64 tại `c0af3e9`](https://github.com/asterxlab/AXP/actions/runs/51500023682/job/159156094808) đạt [bài DNS qua TUN](.github/tun-dns.sh) với `systemd-resolved` thật. Ca một hồ sơ kiểm tra A, AAAA, NXDOMAIN và timeout. Hai hồ sơ đồng thời phân giải qua resolver riêng. Sau khi hồ sơ thứ hai dừng đột ngột, hồ sơ còn lại vẫn phân giải được và resolver đối chứng không nhận tên của hồ sơ đã mất. Sau khi gỡ guard của hồ sơ đã mất, resolver đối chứng hoạt động lại. Phạm vi là các hồ sơ split DNS có miền riêng trong cùng namespace Linux, với DNS qua cổng 53 và 853. [Quy tắc bảo vệ Linux](src/bin/service/tun_guard.rs)
-- [ ] **AXP-10 · IPv6 Tunnel** — Xác định định dạng gói, chính sách và khả năng tương thích hai ngăn xếp. Kiểm tra IPv6 hai chiều, ICMPv6, gói sai chiều dài và peer chỉ hỗ trợ IPv4. Phụ thuộc AXP-03, AXP-07.
+- [x] **AXP-10 · IPv6 Tunnel** — Xác định định dạng gói, chính sách và khả năng tương thích hai ngăn xếp. Kiểm tra IPv6 hai chiều, ICMPv6 echo, gói sai chiều dài và peer chỉ hỗ trợ IPv4. Phụ thuộc AXP-03, AXP-07.
+  - [Đặc tả AXP-IP](axp-core/README.md#protocol-boundaries-and-version-selection) mô tả thương lượng dual-stack. [Kiểm thử Core](axp-core/src/ip_v6.rs) đối chiếu độ dài payload IPv6 và từ chối IPv6 trong chế độ chỉ IPv4. Bài `ipv6_requires_negotiated_dual_stack_and_exact_length` và kiểm thử thương lượng TLS đều đạt trên Windows GNU.
+  - Tại `b03d7cc`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757665) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757964) đạt IPv6 hai chiều qua TUN, gồm ICMPv6 echo. Máy chủ TCP chỉ hỗ trợ IPv4 từ chối hồ sơ yêu cầu dual-stack ở bước ALPN. Client thoát trước khi mở TUN hay đổi bảng tuyến IPv4/IPv6. [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51512727361/job/159197757248) đạt bài Wintun có IPv4 và IPv6 echo. Path MTU và Packet Too Big thuộc AXP-11.
 - [ ] **AXP-11 · Path MTU** — Phân biệt MTU giao diện với kích thước dữ liệu truyền được. Kiểm tra đường truyền có MTU giảm và thông báo Packet Too Big, ghi nhận nguyên nhân mất gói. Phụ thuộc AXP-02. [RFC 8201](https://www.rfc-editor.org/rfc/rfc8201) · [RFC 8899](https://www.rfc-editor.org/rfc/rfc8899)
 - [ ] **AXP-12 · Multiplexing** — Xác định cách mở, hủy, đóng từng luồng và chia ngân sách công bằng. Đo tác động khi một luồng bị nghẽn. Phân biệt giới hạn của TCP với lỗi điều phối AXP, tránh ghép kênh hai lần khi transport đã hỗ trợ. Phụ thuộc AXP-03, AXP-04.
 
