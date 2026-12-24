@@ -4,7 +4,6 @@ use axp_lab::Result;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::process::Command;
 use std::ptr::null_mut;
 
 pub(super) const ERROR_BUFFER_OVERFLOW: i32 = 111;
@@ -118,7 +117,7 @@ impl Adapter {
         if let Some(guard) = guard {
             guard.update(Some((luid, address6)))?;
             eprintln!(
-                "AXP guard installed for {cidr}. Remove after exit with axp tun release-guard {cidr}"
+                "AXP guard installed. Use axp tun release-guard with the profile's IPv4 subnet after exit if needed."
             );
         }
         configure(index, local, mask, address6)?;
@@ -152,7 +151,7 @@ impl Adapter {
                 "store=active".into(),
             ],
         ] {
-            if !Command::new(&netsh)
+            if !axp_lab::cli::quiet_network_command(&netsh)
                 .args(["interface", "ipv4"])
                 .args(args)
                 .status()?
@@ -178,7 +177,7 @@ impl Adapter {
                     "store=active".into(),
                 ],
             ] {
-                if !Command::new(&netsh)
+                if !axp_lab::cli::quiet_network_command(&netsh)
                     .args(["interface", "ipv6"])
                     .args(args)
                     .status()?

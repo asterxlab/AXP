@@ -266,4 +266,5 @@ phase=disconnect
 "$bin/axp" disconnect "$work/profile"
 wait "$managed"
 wait_ready clean_tunnel
+if grep -E 'host\.(private|other|public)\.test' "$work/client.log" "$work/client2.log"; then exit 1; fi
 CLIENT

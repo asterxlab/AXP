@@ -439,7 +439,10 @@ fn update(
                 publish(current);
                 eprintln!("AXP-IP reloaded {} peers", current.peers.len());
             }
-            Err(error) => eprintln!("AXP-IP reload rejected: {error}"),
+            Err(error) => eprintln!(
+                "AXP-IP reload rejected: {}",
+                axp_lab::cli::tunnel_error(error.as_ref())
+            ),
         }
     }
     match admin::renew(dir, manifest, current) {
@@ -448,7 +451,10 @@ fn update(
             eprintln!("AXP-IP scheduled server renewal applied");
         }
         Ok(false) => {}
-        Err(e) => eprintln!("AXP-IP scheduled server renewal deferred: {e}"),
+        Err(e) => eprintln!(
+            "AXP-IP scheduled server renewal deferred: {}",
+            axp_lab::cli::tunnel_error(e.as_ref())
+        ),
     }
     Ok(())
 }
@@ -479,7 +485,10 @@ pub fn serve(dir: &Path, address: SocketAddr, manifest: &Path, quic: bool) -> Re
             Ok(true) => eprintln!("AXP-IP scheduled server renewal applied at startup"),
             Ok(false) if expired => return Err("expired server identity requires renewal".into()),
             Err(e) if expired => return Err(e),
-            Err(e) => eprintln!("AXP-IP scheduled server renewal deferred: {e}"),
+            Err(e) => eprintln!(
+                "AXP-IP scheduled server renewal deferred: {}",
+                axp_lab::cli::tunnel_error(e.as_ref())
+            ),
             Ok(false) => {}
         }
     }

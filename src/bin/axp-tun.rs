@@ -15,8 +15,8 @@ mod profile;
 mod shutdown_stats;
 
 #[cfg(target_os = "linux")]
-fn main() -> axp_lab::Result<()> {
-    linux::run()
+fn main() -> std::process::ExitCode {
+    axp_lab::cli::tunnel_exit(linux::run())
 }
 
 #[cfg(windows)]
@@ -24,8 +24,8 @@ fn main() -> axp_lab::Result<()> {
 mod windows;
 
 #[cfg(windows)]
-fn main() -> axp_lab::Result<()> {
-    windows::run()
+fn main() -> std::process::ExitCode {
+    axp_lab::cli::tunnel_exit(windows::run())
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -104,7 +104,7 @@ mod linux {
             vec!["address", "add", &cidr, "dev", interface],
             vec!["link", "set", "dev", interface, "mtu", &mtu, "up"],
         ] {
-            if !std::process::Command::new("ip")
+            if !axp_lab::cli::quiet_network_command("ip")
                 .args(args)
                 .status()?
                 .success()

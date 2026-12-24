@@ -3,7 +3,62 @@ use crate::{
     config::{Config, Level, Profiles},
     logging::error_code,
 };
-use std::{fs::File, io::Write, process::ExitCode};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::Write,
+    process::{Command, ExitCode, Stdio},
+};
+
+/// Network utilities can echo addresses, interface names and resolver settings.
+/// Keep their output out of the tunnel log; callers report the failed operation.
+pub fn quiet_network_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
+pub fn tunnel_error(error: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(closing) = error.downcast_ref::<crate::transport::IncompleteShutdown>() {
+        return closing.to_string();
+    }
+    let detail = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::get_ref);
+    let peer = detail.map_or(error, |detail| detail as &dyn std::error::Error);
+    if let Some(rustls::Error::InvalidCertificate(
+        rustls::CertificateError::NotValidForName
+        | rustls::CertificateError::NotValidForNameContext { .. },
+    )) = peer.downcast_ref::<rustls::Error>()
+    {
+        return "server_name does not match server certificate".into();
+    }
+    if peer.is::<rustls::Error>()
+        || peer.is::<quinn::ConnectionError>()
+        || peer.is::<quinn::ConnectError>()
+        || peer.is::<quinn::ReadError>()
+        || peer.is::<quinn::WriteError>()
+        || peer.is::<quinn::SendDatagramError>()
+    {
+        let reason = crate::failover::diagnostic_label(peer);
+        return if reason == "authentication" {
+            "AXP transport authentication failed (certificate or peer authorization)".into()
+        } else {
+            format!("AXP transport failed: {reason}")
+        };
+    }
+    error.to_string()
+}
+
+pub fn tunnel_exit(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {}", tunnel_error(error.as_ref()));
+            ExitCode::FAILURE
+        }
+    }
+}
 
 pub fn config_command(role: Role, args: &[String]) -> Result<()> {
     let (action, options) = args

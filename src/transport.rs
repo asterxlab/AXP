@@ -185,7 +185,11 @@ impl std::fmt::Display for RemoteClose {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AXP-IP peer closed")?;
         if let Some(error) = &self.0 {
-            write!(f, ", acknowledgement failed: {error}")?;
+            write!(
+                f,
+                ", acknowledgement failed: {}",
+                crate::failover::diagnostic_label(error.as_ref())
+            )?;
         }
         Ok(())
     }
@@ -198,7 +202,11 @@ pub struct IncompleteShutdown(pub Box<dyn Error + Send + Sync>);
 
 impl std::fmt::Display for IncompleteShutdown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AXP-IP shutdown incomplete: {}", self.0)
+        write!(
+            f,
+            "AXP-IP shutdown incomplete: {}",
+            crate::failover::diagnostic_label(self.0.as_ref())
+        )
     }
 }
 

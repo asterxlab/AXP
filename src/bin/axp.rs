@@ -92,7 +92,7 @@ fn run() -> io::Result<i32> {
         Some("connect" | "check-profile" | "disconnect") => {
             return windows::run()
                 .map(|_| 0)
-                .map_err(|e| io::Error::other(e.to_string()));
+                .map_err(|e| io::Error::other(axp_lab::cli::tunnel_error(e.as_ref())));
         }
         Some("pki") => {
             return axp_lab::pki::command(args.collect())
@@ -145,7 +145,7 @@ fn run() -> io::Result<i32> {
     };
     Err(io::Error::new(
         error.kind(),
-        format!("{}: {error}", path.display()),
+        format!("could not launch {component}: {error}"),
     ))
 }
 

@@ -1266,7 +1266,7 @@ async fn remote_close_does_not_advance_to_a_backup() -> Result<()> {
         (99, Failure::Protocol),
     ] {
         let (_client, _server, c, s) = pair(false, false).await?;
-        s.close(code.into(), b"same reason");
+        s.close(code.into(), b"PRIVATE-MARKER-AXP-QUIC-REASON");
         s.close(code.into(), b"duplicate");
         let cause = timeout(Duration::from_secs(3), c.closed()).await?;
         assert_eq!(classify(&cause), expected);
@@ -1279,7 +1279,11 @@ async fn remote_close_does_not_advance_to_a_backup() -> Result<()> {
                 Err(quinn::ReadError::ConnectionLost(cause.clone()).into())
             },
         );
-        assert_eq!(classify(result.unwrap_err().as_ref()), expected);
+        let error = result.unwrap_err();
+        assert_eq!(classify(error.as_ref()), expected);
+        let diagnostic = axp_lab::cli::tunnel_error(error.as_ref());
+        assert!(!diagnostic.contains("PRIVATE-MARKER-AXP-QUIC-REASON"));
+        assert!(diagnostic.contains(axp_lab::failover::diagnostic_label(error.as_ref())));
     }
     Ok(())
 }

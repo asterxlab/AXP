@@ -107,6 +107,15 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     assert rejected.returncode and b"certificate" in rejected.stderr.lower(), rejected.stderr
     assert b"guard installed" not in rejected.stderr, rejected.stderr
 
+    configure("127.0.0.1:9380")
+    certificate_marker = "AXP-PRIVATE-DEVICE-IDENTITY.der"
+    (root / "client" / certificate_marker).touch()
+    with profile.open("a", encoding="utf-8") as settings:
+        settings.write(f"server_ca={certificate_marker}\n")
+    rejected = subprocess.run(connect, capture_output=True, timeout=10)
+    assert rejected.returncode and b"certificate or key" in rejected.stderr, rejected.stderr
+    assert certificate_marker.encode() not in rejected.stdout + rejected.stderr, rejected.stderr
+
     if "--wintun" in sys.argv:
         # Run just the elevated driver test beside the verified DLL. Keep
         # production binaries and Cargo's shared dependency directory unchanged.
@@ -185,6 +194,8 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             fallback_seen = False
             for line in client.stderr:
                 print(line, flush=True)
+                if b"guard installed" in line:
+                    assert f"10.241.93.{source}/{prefix}".encode() not in line
                 if b"AXP health server=2 setup_ms=" in line:
                     setup_seen = True
                 if b"Trying server 2 of 2" in line:

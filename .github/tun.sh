@@ -785,6 +785,8 @@ echo kill_switch=on >>"$work/profile"
 cat >"$work/resolvectl" <<'EOF'
 #!/bin/sh
 echo "$@" >>"$DNS_LOG"
+printf 'AXP-PRIVATE-RESOLVER-OUTPUT %s\n' "$*"
+printf 'AXP-PRIVATE-RESOLVER-ERROR %s\n' "$*" >&2
 test "$1" != "${FAIL_STEP:-}"
 EOF
 chmod +x "$work/resolvectl"
@@ -799,8 +801,9 @@ check_dns_setup_failure() {
     local step=$1
     shift
     : >"$DNS_LOG"
-    if FAIL_STEP="$step" ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/invalid.log"; then exit 1; fi
+    if FAIL_STEP="$step" ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" >"$work/invalid.log" 2>&1; then exit 1; fi
     grep -F "resolvectl $step failed" "$work/invalid.log"
+    if grep -E 'AXP-PRIVATE-RESOLVER|resolver\.test|internal\.example' "$work/invalid.log"; then exit 1; fi
     printf '%s\n' "$@" | diff -u - <(cut -d' ' -f1 "$DNS_LOG")
     if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
     test "$(ip -n "$client" route show)" = "$before"

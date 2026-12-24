@@ -142,7 +142,7 @@ pub fn read_der(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{name} must be a regular file of 1..={MAX_DER_BYTES} bytes"),
+            format!("certificate or key must be a regular file of 1..={MAX_DER_BYTES} bytes"),
         )
     };
     if !path.metadata()?.is_file() {

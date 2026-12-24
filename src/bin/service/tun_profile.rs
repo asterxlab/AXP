@@ -129,7 +129,7 @@ impl Ipv6Profile {
 
     pub(crate) fn configure(&self, interface: &str) -> Result<()> {
         let run = |args: &[&str]| -> Result<()> {
-            if !std::process::Command::new("ip")
+            if !axp_lab::cli::quiet_network_command("ip")
                 .arg("-6")
                 .args(args)
                 .status()?
@@ -271,8 +271,8 @@ impl Resolver {
             .trim()
             .parse::<u32>()?
             .to_string();
-        let set = |key: &str, values: &[&str]| -> Result<()> {
-            if !std::process::Command::new("resolvectl")
+        let set = |key: &'static str, values: &[&str]| -> Result<()> {
+            if !axp_lab::cli::quiet_network_command("resolvectl")
                 .args([key, &index])
                 .args(values)
                 .status()?
@@ -504,7 +504,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     profile.configure(interface)?;
                 }
                 for route in networks {
-                    if !std::process::Command::new("ip")
+                    if !axp_lab::cli::quiet_network_command("ip")
                         .args(["route", "add", route, "dev", interface])
                         .status()?
                         .success()

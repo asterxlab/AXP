@@ -207,7 +207,7 @@ impl Guard {
     }
 
     fn apply(script: &str) -> Result<()> {
-        let mut child = Command::new("nft")
+        let mut child = axp_lab::cli::quiet_network_command("nft")
             .args(["-f", "-"])
             .stdin(Stdio::piped())
             .spawn()?;
