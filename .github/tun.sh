@@ -560,13 +560,22 @@ cp "$work/profile" "$work/dual-to-ipv4"
 cat >>"$work/dual-to-ipv4" <<'EOF'
 address6=fd94::1/128
 routes6=fd94::2/128
+reconnect=off
 EOF
 before6=$(ip -n "$client" -6 route show)
-if ip netns exec "$client" timeout 8 "$bin/axp" connect "$work/dual-to-ipv4" 2>"$work/dual-to-ipv4.log"; then
+protocol_errors=$(grep -c '^AXP-IP server session ended: protocol$' "$work/server.log" || true)
+exit_code=0
+ip netns exec "$client" timeout 8 "$bin/axp" connect "$work/dual-to-ipv4" 2>"$work/dual-to-ipv4.log" || exit_code=$?
+if [[ "$exit_code" != 1 ]]; then
     cat "$work/dual-to-ipv4.log"
     exit 1
 fi
-if ! grep -Ei "NoApplicationProtocol|no application protocol|peer doesn't support any known protocol" "$work/dual-to-ipv4.log"; then
+# The client may see EOF before receiving the peer's TLS alert.
+for i in {1..20}; do
+    if [[ $(grep -c '^AXP-IP server session ended: protocol$' "$work/server.log" || true) -gt $protocol_errors ]]; then break; fi
+    sleep .05
+done
+if [[ $(grep -c '^AXP-IP server session ended: protocol$' "$work/server.log" || true) != "$((protocol_errors + 1))" ]]; then
     cat "$work/dual-to-ipv4.log" "$work/server.log"
     exit 1
 fi
