@@ -18,12 +18,12 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 26 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 26 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 27 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 25 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–30, 40 | 06, 31–33, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
-| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24 | 25–26, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–24, 26 | 25, 34–35 | Hoàn thiện tách quyền 25 trước khi nghiệm thu 34. |
 | Đo lường, phục hồi và phát hành | 13–14, 51 | 15–17, 36–37, 39, 41–50, 52 | Dùng bộ đo 13 cho các so sánh transport, kiểm tra số liệu phiên ở 36, kiểm tra bản dựng và chữ ký ở 52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
 
 ## Thứ tự triển khai
@@ -148,10 +148,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Phạm vi nghiệm thu là manifest của dịch vụ nhiều peer trên Linux. Tại `fa56a0f`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51538660705/job/159281974154) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51538660705/job/159281974235) xác nhận batch lỗi hoặc trùng IP giữ nguyên manifest và lưu lượng, batch hợp lệ cập nhật cả hai peer đang online, và hai lệnh điều chỉnh đồng thời được áp dụng tuần tự.
 - [ ] **AXP-25 · Tách quyền hệ điều hành** — Xác định thao tác nào thực sự cần đặc quyền trên Linux. Kiểm thử bộ phân tích bản tin và tác vụ truyền dữ liệu không cần quyền root sau khởi tạo. Xác nhận lỗi thiếu quyền không để lại thay đổi mạng. Phụ thuộc AXP-02, AXP-08.
   - 23/12/2026 · Thử TCP/TLS trong `sudo bash .github/tun.sh` với hai UID không đặc quyền. Tiến trình quản lý tạo và gán quyền TUN, địa chỉ, MTU và tuyến. Worker chỉ mở thiết bị được giao. Kiểm tra từ chối tạo TUN mới, trạng thái mạng và ping hai chiều. Chưa áp dụng cho dịch vụ nhiều peer.
-- [ ] **AXP-26 · Chẩn đoán bảo vệ dữ liệu riêng tư** — Kiểm thử nhật ký mặc định với dữ liệu giả có dấu nhận biết. Không xuất khóa, nội dung gói, truy vấn DNS hay thông tin nhận dạng thiết bị ngoài danh sách cho phép. Mã lỗi vẫn phải phân biệt được các nhóm sự cố. Phụ thuộc AXP-19.
-  - Nhật ký tunnel mặc định giới hạn lỗi TLS/QUIC do peer gây ra theo nhóm lỗi cố định, bỏ tên tệp chứng chỉ và không chuyển tiếp đầu ra của `ip`, `nft`, `resolvectl` hoặc `netsh` khi cấu hình mạng. Giữ tên thao tác bị lỗi, bộ đếm phiên và dòng `READY` chứa địa chỉ lắng nghe cục bộ. Lệnh quản trị được gọi trực tiếp vẫn trả dữ liệu cần thiết cho thao tác đó.
-  - [Bài kiểm thử TUN](.github/tun.sh) thử payload tổng hợp trên TCP/TLS và QUIC ở lần ghi lỗi và sau phục hồi. Kiểm tra log mặc định hai đầu không chứa payload thô hoặc dạng hex. Còn truy vấn DNS, định danh và ma trận Windows.
-  - Log thử lại và chuyển máy chủ dùng nhãn lỗi cố định cho timeout, peer đóng và lỗi mạng. Đã thêm ca kiểm thử với hostname giả. Còn rà các log khác theo danh sách dữ liệu của task.
+- [x] **AXP-26 · Chẩn đoán bảo vệ dữ liệu riêng tư** — Kiểm thử nhật ký mặc định với dữ liệu giả có dấu nhận biết. Không xuất khóa, nội dung gói, truy vấn DNS hay thông tin nhận dạng thiết bị ngoài danh sách cho phép. Mã lỗi vẫn phải phân biệt được các nhóm sự cố. Phụ thuộc AXP-19.
+  - Nhật ký mặc định của tunnel, `axp-client` và `axp-server` dùng nhóm lỗi cố định cho lỗi TLS/QUIC từ peer. Nhật ký tunnel bỏ tên tệp chứng chỉ và không chuyển tiếp đầu ra của `ip`, `nft`, `resolvectl` hoặc `netsh` khi cấu hình mạng. Giữ tên thao tác bị lỗi, bộ đếm phiên và dòng `READY` chứa địa chỉ lắng nghe cục bộ. Lệnh quản trị được gọi trực tiếp vẫn trả dữ liệu cần thiết cho thao tác đó.
+  - [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51550091274/job/159319744060) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51550091274/job/159319743898) kiểm tra payload thô và hex, đầu ra DNS giả lập và từ chối chứng chỉ không tin cậy qua QUIC. Ubuntu x64 kiểm tra thêm truy vấn DNS thật trong mạng cô lập. [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51550091274/job/159319744014) kiểm tra tên tệp định danh và dòng cài bộ chặn Wintun. Bộ kiểm thử workspace xác nhận lý do đóng QUIC không xuất hiện trong chẩn đoán và cấu hình TLS mặc định tắt ghi khóa.
 
 ## P1 · Phục hồi và đo chất lượng
 
