@@ -8,6 +8,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[path = "quality_history.rs"]
+mod quality_history;
+pub use quality_history::QualityHistory;
 
 pub struct Target {
     pub address: SocketAddr,
@@ -382,6 +385,7 @@ impl<'a> SessionHeartbeat<'a> {
 struct History {
     score: Option<u64>,
     failures: u32,
+    updated: Option<u64>,
 }
 impl History {
     fn record(&mut self, sample: Option<u64>) {
@@ -437,13 +441,28 @@ pub fn run_selected<T>(
     selection: Selection,
     reconnect: bool,
     stop: impl Fn() -> Result<bool>,
+    session: impl FnMut(&T, Option<&Observation>) -> Result<()>,
+) -> Result<()> {
+    run_selected_with_history(targets, selection, reconnect, stop, None, session)
+}
+
+pub fn run_selected_with_history<T>(
+    targets: &[T],
+    selection: Selection,
+    reconnect: bool,
+    stop: impl Fn() -> Result<bool>,
+    store: Option<&QualityHistory>,
     mut session: impl FnMut(&T, Option<&Observation>) -> Result<()>,
 ) -> Result<()> {
     if targets.is_empty() {
         return Err("missing server".into());
     }
     let mut delay = 1000;
-    let mut history = vec![History::default(); targets.len()];
+    let store = store.filter(|_| selection == Selection::Adaptive);
+    let mut history = store.map_or_else(
+        || vec![History::default(); targets.len()],
+        |store| store.load(targets.len()),
+    );
     let mut order: Vec<_> = (0..targets.len()).collect();
     let mut preference_changes = 0u64;
     let mut recovery_started = None;
@@ -469,6 +488,13 @@ pub fn run_selected<T>(
                 observation
             });
             let Err(error) = session(target, observation.as_ref()) else {
+                if let (Some(store), Some(cost)) =
+                    (store, observation.and_then(|sample| sample.cost.get()))
+                {
+                    history[index].record(Some(cost));
+                    history[index].updated = quality_history::now_seconds();
+                    store.persist(&history);
+                }
                 return Ok(());
             };
             if error.is::<crate::transport::IncompleteShutdown>() {
@@ -489,6 +515,10 @@ pub fn run_selected<T>(
                     recovery_started = Some(Instant::now());
                 }
                 history[index].record(cost);
+                if let Some(store) = store {
+                    history[index].updated = quality_history::now_seconds();
+                    store.persist(&history);
+                }
                 eprintln!(
                     "AXP health server={} consecutive_setup_failures={}",
                     index + 1,

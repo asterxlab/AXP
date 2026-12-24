@@ -71,7 +71,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     if let [command, path] = args.as_slice()
-        && matches!(command.as_str(), "connect" | "check-profile" | "disconnect")
+        && matches!(
+            command.as_str(),
+            "connect" | "check-profile" | "disconnect" | "clear-quality-history"
+        )
     {
         return profile::run(command, path.as_ref());
     }

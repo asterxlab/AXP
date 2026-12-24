@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                     unavailable.bind(("127.0.0.1", 0))
                     configure(f"127.0.0.1:{unavailable.getsockname()[1]}", name)
                     with profile.open("a", encoding="utf-8") as f:
-                        f.write("server_selection=adaptive\n")
+                        f.write("server_selection=adaptive\nquality_history=on\n")
                         f.write(f"backup_servers={endpoint}@server.cert\n")
                 else:
                     configure(endpoint, name)
@@ -278,8 +278,14 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         managed, packets = tunnel("AXPManaged", 1, 30)
         duplicate = subprocess.run(connect, capture_output=True, timeout=5)
         assert duplicate.returncode and b"already active" in duplicate.stderr
+        clear_history = [BIN / "axp.exe", "clear-quality-history", profile]
+        history = profile.with_name(profile.name + ".axp-history")
+        assert subprocess.run(clear_history, capture_output=True, timeout=5).returncode
+        assert history.read_text().startswith("AXP-QUALITY-1 ")
         ping(1, packets, True)
         stop(managed)
+        subprocess.run(clear_history, check=True, timeout=5)
+        assert not history.exists()
         time.sleep(2)
         ping(5, backup, False)
         managed, packets = tunnel("AXPManaged2", 1, 30)

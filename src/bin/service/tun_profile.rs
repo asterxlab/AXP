@@ -310,6 +310,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let address =
         SocketAddr::from_abstract_name(format!("axp.profile.{}.{}", meta.dev(), meta.ino()))?;
     let guard = guard::Guard::new(meta.dev(), meta.ino());
+    if command == "clear-quality-history" {
+        let _exclusive = UnixListener::bind_addr(&address)?;
+        failover::QualityHistory::clear(&path)?;
+        return Ok(());
+    }
     if command == "release-guard" {
         let _exclusive = UnixListener::bind_addr(&address)?;
         return guard.release();
@@ -351,6 +356,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let independent = requirement == Some("independent");
     let transport = Transport::profile(fields.remove("transport"), requirement)?;
     let selection = failover::Selection::parse(fields.remove("server_selection"))?;
+    let history = failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
     let backups = fields.remove("backup_servers");
     let reconnect = match fields.remove("reconnect") {
         Some("off") => false,
@@ -467,6 +473,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     }
     let control = UnixListener::bind_addr(&address)?;
     control.set_nonblocking(true)?;
+    let history = history.then(|| failover::QualityHistory::new(&path, &text));
     let name = name.to_owned();
     let interface = interface.to_owned();
     let cidr = cidr.to_owned();
@@ -519,11 +526,12 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 Ok(device)
             })
         };
-        failover::run_selected(
+        failover::run_selected_with_history(
             &targets,
             selection,
             reconnect,
             stop,
+            history.as_ref(),
             |target, observation| {
                 let tcp = || {
                     super::linux::client_once(

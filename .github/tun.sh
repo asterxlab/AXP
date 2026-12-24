@@ -435,6 +435,7 @@ wait "$dual_server" || true
 cp "$work/client/client.cert" "$work/backup/"
 cp "$work/backup/server.cert" "$work/client/backup.cert"
 echo 'server_selection=adaptive' >>"$work/dual"
+echo 'quality_history=on' >>"$work/dual"
 echo 'backup_servers=10.93.0.2:9383@backup.cert' >>"$work/dual"
 sed -i 's/:9381/:9382/' "$work/dual"
 printf 'transport=quic\nrequired_delivery=independent\nreconnect=on\n' >>"$work/dual"
@@ -487,8 +488,14 @@ grep -E 'AXP health server=2 setup_recovery_ms=[0-9]+$' "$work/client.log"
 test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
+if ip netns exec "$client" "$bin/axp" clear-quality-history "$work/dual"; then exit 1; fi
 ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
 wait "$managed"
+grep -Eq '^AXP-QUALITY-1 [0-9a-f]{16}$' "$work/dual.axp-history"
+test "$(stat -c '%a' "$work/dual.axp-history")" = 600
+test "$(grep -cE '^[0-9]+ [0-9]+ [0-9]+$' "$work/dual.axp-history")" = 2
+ip netns exec "$client" "$bin/axp" clear-quality-history "$work/dual"
+test ! -e "$work/dual.axp-history"
 ip -n "$client" -6 route get fd94::2 | grep 'dev underlay'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 kill "$qs"

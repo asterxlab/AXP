@@ -69,6 +69,7 @@ struct Profile {
     next_server_cert: Option<String>,
     server_ca: Option<String>,
     selection: failover::Selection,
+    quality_history: bool,
     identity: PathBuf,
     name: String,
     interface: String,
@@ -109,6 +110,8 @@ impl Profile {
         let transport = axp_lab::quic::Transport::profile(fields.remove("transport"), requirement)?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
+        let quality_history =
+            failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
         let server_ca = fields.remove("server_ca").map(str::to_owned);
         let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
         let backups = fields.remove("backup_servers").map(str::to_owned);
@@ -131,6 +134,7 @@ impl Profile {
             next_server_cert,
             server_ca,
             selection,
+            quality_history,
             identity,
             name,
             interface,
@@ -150,6 +154,11 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     let id = hasher.finish();
+    if command == "clear-quality-history" {
+        let _exclusive = Event::open(id, "done", true)?;
+        failover::QualityHistory::clear(&path)?;
+        return Ok(());
+    }
     if command == "disconnect" {
         let stop = Event::open(id, "stop", false)?;
         let done = Event::open(id, "done", false)?;
@@ -162,7 +171,8 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    let profile = Profile::parse(&path, &axp_lab::config::read_tunnel_profile(&path)?)?;
+    let text = axp_lab::config::read_tunnel_profile(&path)?;
+    let profile = Profile::parse(&path, &text)?;
     let (local, mask) =
         Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
     let targets = failover::profile_targets(
@@ -197,6 +207,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
     let done = Event::open(id, "done", true)?;
+    let history = profile
+        .quality_history
+        .then(|| failover::QualityHistory::new(&path, &text));
     let failed = Event::open(id, "failed", true)?;
     let stop = Event::open(id, "stop", true)?;
     let guard = profile
@@ -216,11 +229,12 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             )
         })
     };
-    let result = failover::run_selected(
+    let result = failover::run_selected_with_history(
         &targets,
         profile.selection,
         profile.reconnect,
         || stop.wait(0),
+        history.as_ref(),
         |target, observation| {
             let session = || -> Result<()> {
                 use axp_lab::transport::tcp::{self, Mode};
