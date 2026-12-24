@@ -581,6 +581,44 @@ rm "$work/route-loop" "$work/route-loop.log"
 sed 's|routes=.*|routes=192.168.74.1/32,192.168.74.1/32|' "$work/profile" >"$work/duplicate"
 if "$bin/axp" check-profile "$work/duplicate" >"$work/duplicate.log" 2>&1; then exit 1; fi
 grep -F 'duplicate IPv4 route' "$work/duplicate.log"
+# An existing TUN with the requested name belongs to another process.
+ip netns exec "$client" ip tuntap add dev axp1 mode tun
+ip -n "$client" addr add 198.51.100.1/30 dev axp1
+tun_before=$(ip -n "$client" -o -4 addr show dev axp1)
+routes_before=$(ip -n "$client" -4 route show)
+if ip netns exec "$client" timeout 5 "$bin/axp" connect "$work/profile" 2>"$work/setup-error.log"; then exit 1; fi
+grep -F 'os error 16' "$work/setup-error.log"
+test "$(ip -n "$client" -o -4 addr show dev axp1)" = "$tun_before"
+test "$(ip -n "$client" -4 route show)" = "$routes_before"
+ip netns exec "$client" ip tuntap del dev axp1 mode tun
+test "$(ip -n "$client" route show)" = "$before"
+
+# Reject an actual nftables transaction after TUN creation. Keep other tables.
+mkdir "$work/guard-failure"
+export AXP_TEST_NFT=$(command -v nft)
+cat >"$work/guard-failure/nft" <<'EOF'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -f ] && [ "$2" = - ]; then
+    { cat; printf '%s\n' 'add chain inet axp_missing_table rollback_test'; } | "$AXP_TEST_NFT" "$@"
+else
+    exec "$AXP_TEST_NFT" "$@"
+fi
+EOF
+chmod +x "$work/guard-failure/nft"
+ip netns exec "$client" nft add table inet axp_independent_test
+firewall_before=$(ip netns exec "$client" nft list ruleset)
+cp "$work/profile" "$work/guard-profile"
+echo 'kill_switch=on' >>"$work/guard-profile"
+if ip netns exec "$client" env PATH="$work/guard-failure:$PATH" timeout 5 "$bin/axp" connect "$work/guard-profile" 2>"$work/setup-error.log"; then exit 1; fi
+grep -F 'could not update kill switch' "$work/setup-error.log"
+if ip -n "$client" link show axp1 2>/dev/null; then exit 1; fi
+test "$(ip -n "$client" route show)" = "$before"
+test "$(ip netns exec "$client" nft list ruleset)" = "$firewall_before"
+ip netns exec "$client" nft delete table inet axp_independent_test
+rm "$work/guard-failure/nft" "$work/guard-profile" "$work/setup-error.log"
+rmdir "$work/guard-failure"
+unset AXP_TEST_NFT
+
 # Fail on the second route after creating the interface and installing the first.
 ip -n "$client" route add blackhole 192.168.75.0/24
 with_conflict=$(ip -n "$client" route show)
