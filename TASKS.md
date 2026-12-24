@@ -1,6 +1,6 @@
 # AXP · Kế hoạch phát triển giao thức
 
-Mốc rà soát 22/12/2026 · AXP Lab 0.21.0 · Core 0.6.1 · Linux x64, Linux ARM64 và Windows x64.
+Mốc rà soát mã `9946c3e` · AXP Lab 0.21.0 · Core 0.6.1 · Linux x64, Linux ARM64 và Windows x64.
 
 Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ công việc chưa nghiệm thu đủ, kể cả phần đã có mã. Chỉ đánh dấu hoàn thành sau khi có mã, kiểm thử và kết quả tái lập được. Các mục nghiên cứu cần ghi quyết định tiếp tục hoặc dừng trước khi bổ sung thư viện.
 
@@ -16,13 +16,23 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 - AXP-03 và AXP-18 đạt phạm vi phiên bản và hợp đồng truyền tải hiện tại. Trên Windows x64, AXP Lab 0.21.0, Core 0.6.1, `cargo run --offline --locked --bin axp-lab -- compat` đạt 25 cặp ALPN TCP, 20 tổ hợp required_delivery, mẫu TCP 0.1–0.5 và QUIC 0.1. `cargo test --offline --locked --workspace` đạt 142 ca, bỏ qua 5 theo cấu hình. [Kiểm thử QUIC](tests/quic.rs) kiểm tra ALPN hai đầu và quyền mở 0, 1, 2 luồng. Cấu hình mâu thuẫn bị từ chối trước khi tạo adapter. Quyền mở luồng của peer được xác minh sau bắt tay, trước khi đọc adapter.
 - AXP-04 đã đạt phạm vi kiểm thử tài nguyên của lõi. AXP-19 đã đạt kiểm thử vòng đời phiên. AXP-20 đạt kiểm thử chung. AXP-21 đã đạt kiểm thử TCP/TLS ở hai vai trò. AXP-01 đã đạt kiểm thử xác thực trên Linux x64, ARM64 và Windows x64. AXP-05 đạt trên Linux x64 và ARM64. AXP-06 còn fuzz theo độ phủ mã.
 
-## Thứ tự triển khai đề xuất
+## Phân công 52 hạng mục
 
-1. Mục tiêu production đầu tiên đề xuất là AXP Core và CLI trên Linux x64 qua TCP/TLS. Ưu tiên tách quyền và fuzz bộ giải mã. QUIC, Windows và sản phẩm Aster VPN tiếp tục thử nghiệm riêng.
-2. Xác minh vòng đời chứng chỉ, khôi phục mạng và tách quyền trước khi thử tải dài hạn.
-3. Đo trên nhiều máy, đánh giá độc lập và áp dụng điều kiện phát hành.
+Có 13 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 39 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
-P0 là nền tảng cần kiểm chứng trước khi mở rộng. P1 hoàn thiện chức năng và độ tin cậy. P2 là thử nghiệm có thể dừng nếu kết quả không đủ thuyết phục. Mã số dùng để tham chiếu, thứ tự thực hiện theo các phụ thuộc.
+| Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
+| --- | --- | --- | --- |
+| Lõi giao thức, tương thích và TLS | 01, 03–05, 18–21, 27–30 | 06, 12, 31–33, 38, 40 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Thực hiện 31 trước 32–33 và chỉ đánh giá 38 sau khi có bộ đo 13. |
+| Mạng riêng, hồ sơ và hệ điều hành | 02 | 07–11, 22–26, 34–35 | Kiểm tra hồ sơ ngoại tuyến và số liệu lúc dừng phiên. Đối chiếu 07–08 với split DNS 09 và tách quyền 25 trước khi nghiệm thu 34. |
+| Đo lường, phục hồi và phát hành | | 13–17, 36–37, 39, 41–52 | Lấy TCP/TLS làm mốc cho 13, kiểm tra số liệu phiên ở 36, kiểm tra điều kiện phát hành và bản dựng ở 51–52. Chạy 37 sau khi có số liệu dừng phiên và rà soát nhật ký. |
+
+## Thứ tự triển khai
+
+1. Chạy ba nhóm song song với các việc ít phụ thuộc. Mục tiêu phát hành đầu tiên là AXP Core và CLI trên Linux x64 qua TCP/TLS. Duy trì kiểm thử tương thích Linux ARM64, Windows x64 và QUIC theo phạm vi từng mục.
+2. Ghép các thay đổi mạng theo phụ thuộc 07 → 08 → 09 và 25. Nghiệm thu 09 bằng resolver thật trong môi trường cô lập, với A, AAAA, NXDOMAIN, timeout và hai hồ sơ đồng thời. Ghi riêng kết quả khi kết nối, ngắt và khôi phục. Sau đó đối chiếu 10 và 34 trên từng hệ điều hành được hỗ trợ.
+3. Chốt bộ đo 13 và kịch bản sự cố 48 trước các phép so sánh transport. Dùng số liệu từ 22, 26, 36 và bộ đo 13 để đặt ngưỡng cho 37, 39, 47 và 49. Xử lý các phát hiện từ 50 và xác minh 51–52 trước khi công bố bản phát hành.
+
+P0 là nền tảng cần kiểm chứng trước khi mở rộng. P1 hoàn thiện chức năng và độ tin cậy. P2 là thử nghiệm có thể dừng sau khi ghi kết quả và quyết định. Thứ tự thực hiện theo các phụ thuộc của từng mục.
 
 ## P0 · Đặc tả và kiểm chứng
 
@@ -102,6 +112,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-07 · Routing Engine** — Mở rộng bộ lọc đích thành chính sách định tuyến theo CIDR có quy tắc ưu tiên rõ ràng. Kiểm tra mạng chồng lấn, xung đột và vòng lặp. Quyền phía server luôn giới hạn lựa chọn của client. Phụ thuộc AXP-02.
 - [ ] **AXP-08 · Hoàn tác cấu hình mạng** — Ghi nhận thay đổi thuộc phiên. Thử lỗi giữa từng bước, dừng đột ngột và khởi động lại. Khôi phục tuyến và DNS do AXP quản lý, giữ nguyên thay đổi độc lập của hệ điều hành. Phụ thuộc AXP-07.
 - [ ] **AXP-09 · DNS tích hợp** — Hỗ trợ split DNS cho miền nội bộ. Kiểm tra A, AAAA, NXDOMAIN, timeout và hai hồ sơ đồng thời. Khi DNS riêng lỗi, tên nội bộ không được gửi sang DNS công cộng. Phụ thuộc AXP-08. [systemd-resolved](https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html)
+  - Đến `9946c3e`, hồ sơ Linux hỗ trợ nhiều miền chỉ dùng để định tuyến DNS. AXP thiết lập các miền này trước khi đăng ký resolver. [Kiểm thử hồ sơ](tests/profiles.rs) bao phủ miền trùng và cấu hình sai. [Kiểm thử TUN](.github/tun.sh) dùng `resolvectl` giả để kiểm tra thứ tự lệnh, dọn TUN và giữ bảo vệ khi cài miền thất bại. [CI của 9946c3e](https://github.com/asterxlab/AXP/actions/runs/51474218319) chạy các bài kiểm thử này. Còn cần kiểm thử đầu cuối với resolver thật, gồm trường hợp timeout và hai hồ sơ cùng hoạt động.
+  - Qua rà soát mã, `guard_dns` của mỗi hồ sơ Linux chặn lưu lượng DNS đi qua các giao diện ngoài TUN của hồ sơ đó và loopback. Hai hồ sơ cùng bật bảo vệ có thể chặn DNS qua TUN của nhau. Cần xác định chính sách cho DNS ngoài các miền nội bộ và kiểm tra cách ly giữa hai hồ sơ trước khi nghiệm thu. [Quy tắc bảo vệ Linux](src/bin/service/tun_guard.rs)
+  - Bước kiểm thử tiếp theo là chạy `systemd-resolved` và hai máy chủ DNS thử nghiệm trong môi trường Linux cô lập. Dùng miền `.test` và đếm truy vấn ở cả hai máy chủ. Xác minh máy chủ đối chứng nhận được truy vấn kiểm tra khi egress được phép và không nhận tên nội bộ khi máy chủ riêng hết thời gian chờ. Chạy ca một hồ sơ trước, sau đó thêm ca hai hồ sơ với chính sách bảo vệ đã thống nhất.
 - [ ] **AXP-10 · IPv6 Tunnel** — Xác định định dạng gói, chính sách và khả năng tương thích hai ngăn xếp. Kiểm tra IPv6 hai chiều, ICMPv6, gói sai chiều dài và peer chỉ hỗ trợ IPv4. Phụ thuộc AXP-03, AXP-07.
 - [ ] **AXP-11 · Path MTU** — Phân biệt MTU giao diện với kích thước dữ liệu truyền được. Kiểm tra đường truyền có MTU giảm và thông báo Packet Too Big, ghi nhận nguyên nhân mất gói. Phụ thuộc AXP-02. [RFC 8201](https://www.rfc-editor.org/rfc/rfc8201) · [RFC 8899](https://www.rfc-editor.org/rfc/rfc8899)
 - [ ] **AXP-12 · Multiplexing** — Xác định cách mở, hủy, đóng từng luồng và chia ngân sách công bằng. Đo tác động khi một luồng bị nghẽn. Phân biệt giới hạn của TCP với lỗi điều phối AXP, tránh ghép kênh hai lần khi transport đã hỗ trợ. Phụ thuộc AXP-03, AXP-04.
@@ -156,6 +169,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-50 · Đánh giá độc lập** — Ghi phạm vi, kết quả và bằng chứng xử lý phát hiện.
 - [ ] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
   - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
+  - Tại `9946c3e`, `python -B -m unittest discover -s .github -p test_release_gate.py` đạt 6/6 trên Windows. Bước nghiệm thu còn lại là đối chiếu quy trình phát hành với một lần chạy trên GitHub có đủ job, artifact và bằng chứng chặn phát hành khi điều kiện chưa đạt.
 - [ ] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
   - 23/12/2026 · Linux x64 chạy `bash .github/repro.sh` để so sánh từng byte và SHA-256 của hai gói Lab cùng môi trường. CI dùng `--verify-existing` để tận dụng bản dựng đầu. Còn chữ ký và xác minh trên máy độc lập.
 
