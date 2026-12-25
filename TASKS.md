@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 38 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 14 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 39 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 13 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 40 | 06, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
-| Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 45, 51 | 15–17, 37, 39, 44, 46–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–43, 45, 51 | 15–16, 37, 39, 44, 46–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
 
@@ -187,9 +187,10 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Client và server nhận cùng tùy chọn `--path=/gateway/axp`. Đường dẫn mặc định là `/axp`. Phiên WSS khai báo ALPN `http/1.1` và kiểm tra đường dẫn cùng subprotocol khi nâng cấp. Còn xác minh với dịch vụ WebSocket được quản lý.
   - Một lượt release trên Windows x64 GNU tại `dd1e208` đo 200 lượt echo 512 byte sau 20 lượt khởi động trên mỗi transport. Các phân vị p50, p95 và p99 lần lượt là 111, 214 và 265 µs với TCP/TLS, và 69, 82 và 136 µs với WSS. Phạm vi là loopback sau bắt tay TLS. CI chạy cùng phép đo trên Linux x64, Linux ARM64 và Windows x64. [Bài đo](src/websocket.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51623419144)
 - [ ] **AXP-16 · gRPC Transport** — Đánh giá streaming hai chiều trên HTTP/2. Kiểm tra hủy luồng, deadline, điều tiết lưu lượng, đầu đọc chậm và tài nguyên sau hủy. Phụ thuộc AXP-12, AXP-13. [gRPC Flow Control](https://grpc.io/docs/guides/flow-control/) · [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113)
-- [ ] **AXP-17 · Chuyển mạng và phục hồi phiên** — Thử đổi địa chỉ, mất mạng ngắn và hết hạn phiên trong mạng thử nghiệm. Đo thời gian phục hồi, số gói mất hoặc trùng và xác nhận quyền của thiết bị bị thu hồi không được khôi phục. Phụ thuộc AXP-05, AXP-08, AXP-13.
+- [x] **AXP-17 · Chuyển mạng và phục hồi phiên** — Thử đổi địa chỉ, mất mạng ngắn và hết hạn phiên trong mạng thử nghiệm. Đo thời gian phục hồi, số gói mất hoặc trùng và xác nhận quyền của thiết bị bị thu hồi không được khôi phục. Phụ thuộc AXP-05, AXP-08, AXP-13.
   - Tại `379e8c2`, hồ sơ QUIC và Auto nhận `quic_idle_timeout` từ 5 đến 30 giây. Client điều chỉnh keepalive theo giới hạn này. Lỗi địa chỉ tạm thời không khả dụng thuộc nhóm lỗi có thể kết nối lại. [Cấu hình QUIC](src/quic.rs) · [Phân loại lỗi](src/transport.rs)
-  - [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51709313255/job/159849410257) và [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51709313255/job/159849410216) xác nhận phiên QUIC hết thời gian chờ khi bỏ địa chỉ IPv4 của client, rồi kết nối với máy dự phòng từ địa chỉ mới. Bài thử giữ nguyên adapter và khôi phục được ping IPv6. Nhật ký ghi thời gian từ lúc phát hiện gián đoạn đến khi thiết lập xong phiên dự phòng. Còn đo số gói mất và trùng xuyên suốt lần chuyển mạng, cùng ca chuyển mạng của thiết bị đã bị thu hồi.
+  - Tại `7387971`, phiên QUIC hết hạn, client đổi IPv4 và bắt tay lại với máy dự phòng trên cùng adapter. Chuỗi ICMPv6 cách nhau 200 ms nhận 11/35 phản hồi, mất 24 và trùng 0 trên cả hai runner. Từ lúc ngắt đến phản hồi đầu tiên là 6.013 ms trên x64 và 6.017 ms trên ARM64. Từ lúc phát hiện hết hạn đến khi thiết lập phiên là 1.004 ms và 1.005 ms. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51720650494/job/159886264269) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51720650494/job/159886264391)
+  - Thiết bị dùng chứng chỉ đã bị thu hồi vẫn nhận lỗi xác thực từ địa chỉ mới, dừng thử lại, dọn adapter cục bộ và không khôi phục truy cập. Phạm vi đo là một lần hết hạn và kết nối lại trên mạng Linux cô lập. Di chuyển một phiên đang hoạt động thuộc AXP-44. [Ca thu hồi](.github/tun-peers.sh)
 
 ## P2 · Nghiên cứu có đối chứng
 
