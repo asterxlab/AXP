@@ -442,7 +442,7 @@ echo 'server_selection=adaptive' >>"$work/dual"
 echo 'quality_history=on' >>"$work/dual"
 echo 'backup_servers=10.93.0.2:9383@backup.cert' >>"$work/dual"
 sed -i 's/:9381/:9382/' "$work/dual"
-printf 'transport=quic\nquic_congestion=newreno\nrequired_delivery=independent\nreconnect=on\n' >>"$work/dual"
+printf 'transport=quic\nquic_congestion=newreno\nquic_idle_timeout=5\nrequired_delivery=independent\nreconnect=on\n' >>"$work/dual"
 start_quic() {
     ip netns exec "$server" "$bin/axp-tun" quic-server "$work/$1" "10.93.0.2:$2" axp0 >"$work/server.log" 2>&1 &
     qs=$!
@@ -482,6 +482,18 @@ kill -KILL "$qs"
 wait "$qs" || true
 if ip netns exec "$client" "$bin/axp" release-guard "$work/dual"; then exit 1; fi
 if ip netns exec "$client" ping -6 -c 1 -W 1 fd94::2; then exit 1; fi
+# Keep the client off the IPv4 underlay until the old QUIC session expires.
+ip -n "$client" -4 addr del 10.93.0.1/30 dev underlay
+for i in {1..120}; do
+    if grep -q 'AXP transport interrupted: timeout. Trying server 2 of 2' "$work/client.log"; then break; fi
+    kill -0 "$managed" || { cat "$work/client.log"; exit 1; }
+    sleep .1
+done
+grep -F 'AXP transport interrupted: timeout. Trying server 2 of 2' "$work/client.log"
+ip -n "$server" -4 route add 10.93.0.5/32 dev other
+ip -n "$client" -4 addr add 10.93.0.5/32 dev underlay
+ip -n "$client" -4 route add 10.93.0.2/32 dev underlay src 10.93.0.5
+ip -n "$client" -4 route get 10.93.0.2 | grep -F 'src 10.93.0.5'
 start_quic backup 9383
 for i in {1..450}; do
     if [[ $(grep -c 'QUIC adapter ready' "$work/client.log") -ge 2 ]]; then break; fi
@@ -499,6 +511,10 @@ ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
 if ip netns exec "$client" "$bin/axp" clear-quality-history "$work/dual"; then exit 1; fi
 ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
 wait "$managed"
+ip -n "$client" -4 addr add 10.93.0.1/30 dev underlay
+ip -n "$client" -4 route del 10.93.0.2/32 dev underlay
+ip -n "$client" -4 addr del 10.93.0.5/32 dev underlay
+ip -n "$server" -4 route del 10.93.0.5/32 dev other
 grep -Eq '^AXP-QUALITY-1 [0-9a-f]{16}$' "$work/dual.axp-history"
 test "$(stat -c '%a' "$work/dual.axp-history")" = 600
 test "$(grep -cE '^[0-9]+ [0-9]+ [0-9]+$' "$work/dual.axp-history")" = 2

@@ -599,6 +599,7 @@ mod tests {
             (io::ErrorKind::TimedOut, "timeout"),
             (io::ErrorKind::ConnectionReset, "peer_closed"),
             (io::ErrorKind::ConnectionRefused, "network"),
+            (io::ErrorKind::AddrNotAvailable, "network"),
             (io::ErrorKind::InvalidData, "protocol"),
         ] {
             let error = io::Error::new(kind, "synthetic-device.example:7443");

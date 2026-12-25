@@ -361,8 +361,8 @@ pub fn classify(error: &(dyn Error + 'static)) -> Failure {
         return match e.kind() {
             TimedOut | WouldBlock => Failure::Timeout,
             UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted => Failure::PeerClosed,
-            NetworkUnreachable | HostUnreachable | NetworkDown | ConnectionRefused
-            | NotConnected | Interrupted | WriteZero => Failure::Network,
+            NetworkUnreachable | HostUnreachable | NetworkDown | AddrNotAvailable
+            | ConnectionRefused | NotConnected | Interrupted | WriteZero => Failure::Network,
             InvalidData => Failure::Protocol,
             _ => Failure::Other,
         };

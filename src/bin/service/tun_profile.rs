@@ -355,8 +355,11 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let requirement = fields.remove("required_delivery");
     let independent = requirement == Some("independent");
     let transport = Transport::profile(fields.remove("transport"), requirement)?;
-    let congestion =
-        axp_lab::quic::CongestionControl::profile(fields.remove("quic_congestion"), transport)?;
+    let quic_options = axp_lab::quic::ProfileOptions::parse(
+        fields.remove("quic_congestion"),
+        fields.remove("quic_idle_timeout"),
+        transport,
+    )?;
     let selection = failover::Selection::parse(fields.remove("server_selection"))?;
     let history = failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
     let backups = fields.remove("backup_servers");
@@ -579,7 +582,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     }
                     Ok(())
                 };
-                managed.drive_authenticated_with_congestion(
+                managed.drive_authenticated_with_options(
                     read,
                     write,
                     stop,
@@ -587,7 +590,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     observation,
                     independent,
                     || activate().map(|_| ()),
-                    congestion,
+                    quic_options,
                 )
             },
         )

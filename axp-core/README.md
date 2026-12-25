@@ -115,6 +115,12 @@ rounds restart at the primary after a delay that doubles from 1 to 30 seconds.
 A healthy backup remains active. Switching creates a new session and packets in
 flight may be lost.
 
+For `transport=quic` or `transport=auto`, set `quic_idle_timeout` to 5–30 seconds
+to advertise the maximum QUIC inactivity period. The default is 30 seconds.
+Quinn uses the shorter advertised limit, and the client sends keepalives at
+roughly one third of its configured limit. A shorter limit detects a quiet
+broken path sooner and leaves less time for a temporary outage to clear.
+
 ### Adaptive server selection
 
 Set `server_selection=adaptive` with `reconnect=on` to rank endpoints after

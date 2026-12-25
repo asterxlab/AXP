@@ -210,6 +210,21 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("quic_congestion"));
         }
     }
+    for (transport, idle, valid) in [
+        ("quic", "5", true),
+        ("auto", "30", true),
+        ("quic", "4", false),
+        ("quic", "31", false),
+        ("quic", "fast", false),
+        ("tcp", "5", false),
+    ] {
+        let settings = format!("transport={transport}\nquic_idle_timeout={idle}\n");
+        let result = check("10.0.0.1/30", &settings);
+        assert_eq!(result.status.success(), valid, "{settings}: {result:?}");
+        if !valid {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("quic_idle_timeout"));
+        }
+    }
     let dual = if cfg!(target_os = "linux") {
         "address6=fd72::1/128\nroutes6=fd73::/64\n"
     } else {

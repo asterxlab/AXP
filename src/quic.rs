@@ -81,10 +81,50 @@ impl CongestionControl {
     }
 }
 
-fn transport(congestion: CongestionControl) -> Arc<TransportConfig> {
+#[derive(Clone, Copy)]
+pub struct ProfileOptions {
+    congestion: CongestionControl,
+    idle_seconds: u32,
+}
+
+impl ProfileOptions {
+    pub fn parse(
+        congestion: Option<&str>,
+        idle: Option<&str>,
+        transport: Transport,
+    ) -> Result<Self> {
+        let congestion = CongestionControl::profile(congestion, transport)?;
+        if idle.is_some() && transport == Transport::Tcp {
+            return Err("quic_idle_timeout requires transport=quic or auto".into());
+        }
+        let idle_seconds = match idle {
+            None => 30,
+            Some(value) => value
+                .parse()
+                .ok()
+                .filter(|seconds| (5..=30).contains(seconds))
+                .ok_or("quic_idle_timeout must be 5..=30 seconds")?,
+        };
+        Ok(Self {
+            congestion,
+            idle_seconds,
+        })
+    }
+}
+
+impl From<CongestionControl> for ProfileOptions {
+    fn from(congestion: CongestionControl) -> Self {
+        Self {
+            congestion,
+            idle_seconds: 30,
+        }
+    }
+}
+
+fn transport(options: ProfileOptions) -> Arc<TransportConfig> {
     use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
     let mut t = TransportConfig::default();
-    t.congestion_controller_factory(match congestion {
+    t.congestion_controller_factory(match options.congestion {
         CongestionControl::Cubic => Arc::new(CubicConfig::default()),
         CongestionControl::NewReno => Arc::new(NewRenoConfig::default()),
         CongestionControl::Bbr => Arc::new(BbrConfig::default()),
@@ -96,14 +136,19 @@ fn transport(congestion: CongestionControl) -> Arc<TransportConfig> {
         .send_window(QUIC_WINDOW.into())
         .datagram_receive_buffer_size(Some(QUIC_DATAGRAM_QUEUE))
         .datagram_send_buffer_size(QUIC_DATAGRAM_QUEUE)
-        .keep_alive_interval(Some(Duration::from_secs(10)));
+        .max_idle_timeout(Some(
+            quinn::VarInt::from_u32(options.idle_seconds * 1000).into(),
+        ))
+        .keep_alive_interval(Some(Duration::from_secs(
+            u64::from(options.idle_seconds) / 3,
+        )));
     Arc::new(t)
 }
 
 pub fn server_config(mut tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport(CongestionControl::default()));
+    config.transport_config(transport(CongestionControl::default().into()));
     Ok(config)
 }
 
@@ -117,12 +162,20 @@ pub fn client(addr: SocketAddr, tls: Arc<rustls::ClientConfig>) -> Result<Endpoi
 
 pub fn client_with_congestion(
     addr: SocketAddr,
-    mut tls: Arc<rustls::ClientConfig>,
+    tls: Arc<rustls::ClientConfig>,
     congestion: CongestionControl,
+) -> Result<Endpoint> {
+    client_with_options(addr, tls, congestion.into())
+}
+
+fn client_with_options(
+    addr: SocketAddr,
+    mut tls: Arc<rustls::ClientConfig>,
+    options: ProfileOptions,
 ) -> Result<Endpoint> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(transport(congestion));
+    config.transport_config(transport(options));
     let mut endpoint = Endpoint::client(addr)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
@@ -408,6 +461,29 @@ impl Managed {
 
     pub fn drive_authenticated_with_congestion(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+        independent: bool,
+        activate: impl Fn() -> Result<()>,
+        congestion: CongestionControl,
+    ) -> Result<()> {
+        self.drive_authenticated_with_options(
+            read,
+            write,
+            stop,
+            tcp,
+            observation,
+            independent,
+            activate,
+            congestion.into(),
+        )
+    }
+
+    pub fn drive_authenticated_with_options(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
@@ -415,7 +491,7 @@ impl Managed {
         observation: Option<&crate::failover::Observation>,
         independent: bool,
         activate: impl Fn() -> Result<()>,
-        congestion: CongestionControl,
+        options: ProfileOptions,
     ) -> Result<()> {
         if independent && tcp.is_some() {
             return Err("independent delivery cannot fall back to TCP".into());
@@ -432,7 +508,7 @@ impl Managed {
                 observation,
                 independent,
                 &activate,
-                congestion,
+                options,
             ) {
                 Ok(Outcome::Stopped) => break,
                 Ok(Outcome::TryTcp) => {
@@ -479,7 +555,7 @@ impl Managed {
         observation: Option<&crate::failover::Observation>,
         independent: bool,
         activate: impl Fn() -> Result<()>,
-        congestion: CongestionControl,
+        options: ProfileOptions,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -490,7 +566,7 @@ impl Managed {
                 } else {
                     "[::]:0"
                 };
-                let endpoint = client_with_congestion(bind.parse()?, self.tls.clone(), congestion)?;
+                let endpoint = client_with_options(bind.parse()?, self.tls.clone(), options)?;
                 let clock = crate::transport::SessionClock::default();
                 let mut receive = |buf: &mut [u8; MTU]| {
                     clock.check()?;

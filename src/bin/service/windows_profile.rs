@@ -79,7 +79,7 @@ struct Profile {
     reconnect: bool,
     independent: bool,
     transport: axp_lab::quic::Transport,
-    congestion: axp_lab::quic::CongestionControl,
+    quic_options: axp_lab::quic::ProfileOptions,
     address6: Option<std::net::Ipv6Addr>,
     mtu: Option<usize>,
 }
@@ -110,8 +110,11 @@ impl Profile {
         let requirement = fields.remove("required_delivery");
         let independent = requirement == Some("independent");
         let transport = axp_lab::quic::Transport::profile(fields.remove("transport"), requirement)?;
-        let congestion =
-            axp_lab::quic::CongestionControl::profile(fields.remove("quic_congestion"), transport)?;
+        let quic_options = axp_lab::quic::ProfileOptions::parse(
+            fields.remove("quic_congestion"),
+            fields.remove("quic_idle_timeout"),
+            transport,
+        )?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let quality_history =
@@ -149,7 +152,7 @@ impl Profile {
             reconnect,
             independent,
             transport,
-            congestion,
+            quic_options,
             address6,
             mtu,
         })
@@ -289,7 +292,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 };
                 let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read(buf);
                 let write = |packet: &[u8]| device.active()?.write(packet);
-                managed.drive_authenticated_with_congestion(
+                managed.drive_authenticated_with_options(
                     read,
                     write,
                     || stop.wait(0),
@@ -297,7 +300,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     observation,
                     profile.independent,
                     || activate().map(|_| ()),
-                    profile.congestion,
+                    profile.quic_options,
                 )?;
             } else {
                 session()?;
