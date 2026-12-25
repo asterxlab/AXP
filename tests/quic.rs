@@ -1133,9 +1133,20 @@ async fn stalled_receive_deadline_stops_only_its_stream() -> Result<()> {
         stalled.write_all(&data[..17]).await?;
         assert_eq!(stalled.stopped().await?, Some(0u32.into()));
         let mut next = c.open_uni().await?;
-        next.write_all(&data).await?;
+        next.write_all(&data[..17]).await?;
+        assert!(
+            timeout(Duration::from_millis(100), rx.recv())
+                .await
+                .is_err()
+        );
+        next.write_all(&data[17..]).await?;
         next.finish()?;
         assert_eq!(rx.recv().await, Some(data));
+        let whole = packet(96, false);
+        let mut next = c.open_uni().await?;
+        next.write_all(&whole).await?;
+        next.finish()?;
+        assert_eq!(rx.recv().await, Some(whole));
         c.close(0u32.into(), b"done");
         assert!(pump.await?.is_err());
         assert_eq!(reported.await?, quic::ShutdownReport::default());
