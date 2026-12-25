@@ -1147,10 +1147,7 @@ async fn stalled_receive_deadline_stops_only_its_stream() -> Result<()> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn peer_stopping_one_send_does_not_stop_the_connection() -> Result<()> {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::Arc;
 
     timeout(Duration::from_secs(10), async {
         let (cc, sc) = tls::configs(false, false)?;
@@ -1168,26 +1165,15 @@ async fn peer_stopping_one_send_does_not_stop_the_connection() -> Result<()> {
         })?;
 
         let discarded = packet(ip::MTU, false);
-        let delivered = packet(96, true);
-        let next_allowed = Arc::new(AtomicBool::new(false));
-        let gate = next_allowed.clone();
-        let first = discarded.clone();
-        let next = delivered.clone();
-        let mut sent_first = false;
-        let mut sent_next = false;
+        let (packets, mut adapter) = tokio::sync::mpsc::channel(1);
+        packets.send(discarded.clone()).await?;
         let pump = tokio::spawn(quic::pump(
             c,
             move |bytes| {
-                let data = if !sent_first {
-                    sent_first = true;
-                    &first
-                } else if gate.load(Ordering::Acquire) && !sent_next {
-                    sent_next = true;
-                    &next
-                } else {
+                let Ok(data) = adapter.try_recv() else {
                     return Ok(0);
                 };
-                bytes[..data.len()].copy_from_slice(data);
+                bytes[..data.len()].copy_from_slice(&data);
                 Ok(data.len())
             },
             |_| panic!("unexpected inbound packet"),
@@ -1198,9 +1184,17 @@ async fn peer_stopping_one_send_does_not_stop_the_connection() -> Result<()> {
         stopped.read_exact(&mut prefix).await?;
         assert_eq!(prefix, discarded[..8]);
         stopped.stop(1u32.into())?;
-        next_allowed.store(true, Ordering::Release);
-        let mut stream = s.accept_uni().await?;
-        assert_eq!(stream.read_to_end(ip::MTU).await?, delivered);
+        for index in 0..12 {
+            let mut expected = if index % 2 == 0 {
+                packet(96, true)
+            } else {
+                packet(ip::MTU, false)
+            };
+            expected[40..].fill(index);
+            packets.send(expected.clone()).await?;
+            let mut stream = s.accept_uni().await?;
+            assert_eq!(stream.read_to_end(ip::MTU).await?, expected);
+        }
         s.close(0u32.into(), b"done");
         let error = pump.await?.unwrap_err();
         assert!(matches!(

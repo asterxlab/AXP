@@ -21,6 +21,8 @@ use std::{
 };
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
+const IDLE_SEND_BUFFERS: usize = 4;
+
 /// Application-level stream work left at shutdown. Excludes datagrams,
 /// transport buffers and streams already handed off to Quinn with FIN.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -355,7 +357,8 @@ async fn pump_reserved(
     let pending = Arc::new(pending);
     let mut inbound = JoinSet::new();
     let mut outbound = JoinSet::new();
-    let mut buf = [0; MTU];
+    let mut spare_send_buffers = Vec::new();
+    let mut buf = Box::new([0; MTU]);
     let mut tick = tokio::time::interval(Duration::from_millis(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     eprintln!("AXP QUIC adapter ready");
@@ -379,7 +382,12 @@ async fn pump_reserved(
                     pending.inbound_bytes.fetch_sub(data.bytes().len(),Relaxed);
                 }
             }
-            Some(result)=outbound.join_next(),if !outbound.is_empty()=>{result??;}
+            Some(result)=outbound.join_next(),if !outbound.is_empty()=>{
+                let buffer = result??;
+                if spare_send_buffers.len() < IDLE_SEND_BUFFERS {
+                    spare_send_buffers.push(buffer);
+                }
+            }
             _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
                 for _ in 0..QUIC_STREAMS as usize-outbound.len(){
                     let n=match read(&mut buf){
@@ -391,7 +399,9 @@ async fn pump_reserved(
                     let Some(bytes)=buf.get(..n) else {continue};
                     let Ok(packet)=Payload::parse(bytes) else {continue};
                     if try_datagram(&conn,packet)? {continue;}
-                    let owned=bytes.to_vec();
+                    // A stream owns the adapter buffer until its write completes.
+                    let next = spare_send_buffers.pop().unwrap_or_else(|| Box::new([0; MTU]));
+                    let owned = std::mem::replace(&mut buf, next);
                     let connection=conn.clone();
                     let stream=reserved.pop();
                     pending.outbound_packets.fetch_add(1,Relaxed);
@@ -400,8 +410,8 @@ async fn pump_reserved(
                     outbound.spawn(async move {
                         let outcome=timeout(Duration::from_secs(5),async {
                             match stream {
-                                Some(stream)=>write_stream(stream,&owned).await,
-                                None=>send_stream(&connection,&owned).await,
+                                Some(stream)=>write_stream(stream,&owned[..n]).await,
+                                None=>send_stream(&connection,&owned[..n]).await,
                             }
                         }).await?;
                         if let Err(error)=outcome {
@@ -411,7 +421,7 @@ async fn pump_reserved(
                         }
                         work.outbound_packets.fetch_sub(1,Relaxed);
                         work.outbound_bytes.fetch_sub(n,Relaxed);
-                        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(owned)
                     });
                 }
             }
