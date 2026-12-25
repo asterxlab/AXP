@@ -44,10 +44,17 @@ printf 'idle_ms=100\n' > "$keys/server.cfg"
 ./axp-server serve "$keys" 0 --config "$keys/server.cfg" > "$keys/status"
 grep -q '^DRAINING reason=idle active=0' "$keys/status"
 cat "$keys/status"
-./axp-lab soak 5 2 --csv "$keys/resources.csv"
-awk -F, 'NR == 1 { if ($2 != "cpu_pct" || $3 != "rss_kib") exit 1; next }
-  NF != 9 || $3 <= 0 || $4 <= 0 || $6 != 0 { exit 1 }
-  END { if (NR < 3 || $5 <= 0 || $7 != 32*$5 || $8 != 1200*$7) exit 1 }' "$keys/resources.csv"
+./axp-lab soak 7 2 --csv "$keys/resources.csv"
+awk -F, '
+  NR == 1 { if ($2 != "cpu_pct" || $3 != "rss_kib" || $10 != "phase" || $11 != "fds") exit 1; next }
+  NF != 11 || $3 <= 0 || $4 <= 0 || $6 != 0 || $11 !~ /^[0-9]+$/ || $11 <= 0 { exit 1 }
+  NR == 2 { if ($10 != "baseline") exit 1; baseline_fds = $11 }
+  $10 == "warm" { warm++ }
+  END {
+      if (NR < 4 || warm != 1 || $10 != "idle" || $11 > baseline_fds ||
+          $5 <= 0 || $7 != 32*$5 || $8 != 1200*$7) exit 1
+  }
+' "$keys/resources.csv"
 cat "$keys/resources.csv"
 cleanup
 trap - EXIT
