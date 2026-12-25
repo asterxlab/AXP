@@ -201,10 +201,12 @@ ip -n "${spaces[3]}" -4 addr add 10.98.3.5/32 dev eth0
 ip -n "${spaces[3]}" -4 route add 10.98.3.2/32 dev eth0
 ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10.98.3.5
 ip -n "${spaces[3]}" -4 route get 10.97.0.1 | grep -F 'src 10.98.3.5'
-cp "$work/server/server.cert" "$work/replacement/server.cert"
+install -d -m 700 "$work/revoked-identity"
+install -m 600 "$work/replacement/client.cert" "$work/replacement/client.key" "$work/revoked-identity/"
+install -m 600 "$work/server/server.cert" "$work/revoked-identity/server.cert"
 cat >"$work/revoked.conf" <<'EOF'
 interface=axp-revoked
-identity=replacement
+identity=revoked-identity
 server=10.97.0.1:9381
 server_name=axp.test
 address=10.99.3.1/30
