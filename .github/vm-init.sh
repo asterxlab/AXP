@@ -46,11 +46,15 @@ EOF
     test "$start" = failover
     axp-tun connect /profile &
     pid=$!
+    route_ready() {
+        ip -4 route get 10.73.1.2 2>/dev/null | grep -q 'dev axp0 '
+    }
     for i in $(seq 1 100); do
         kill -0 "$pid"
-        if ip -o link show axp0 >/dev/null 2>&1; then break; fi
+        if route_ready; then break; fi
         sleep .1
     done
+    route_ready
     index=$(ip -o link show axp0 | cut -d: -f1)
     ping -n -i 0.2 -w 35 -s 128 10.73.1.2 &
     probe=$!
