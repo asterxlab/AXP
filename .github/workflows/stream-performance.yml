@@ -53,9 +53,14 @@ jobs:
               awk -v variant="$variant" -v commit="${!variant}" '{ print variant, commit, $1, $2 }' \
               >> target/stream-performance/binaries.txt
           done
-          for binary in axp axp-tun; do
-            test "$(awk -v binary="$binary" '$4 == binary { print $3 }' target/stream-performance/binaries.txt | sort -u | wc -l)" -eq 3
-          done
+          # On Linux, axp connect dispatches to axp-tun. The wrapper itself
+          # can be identical across these transport-only revisions.
+          cat target/stream-performance/binaries.txt
+          distinct=$(awk '$4 == "axp-tun" { print $3 }' target/stream-performance/binaries.txt | sort -u | wc -l)
+          if [[ "$distinct" -ne 3 ]]; then
+            echo '::error::Expected three distinct axp-tun binaries'
+            exit 1
+          fi
       - name: Run each revision on the same private link workload
         run: |
           variants=(BASELINE SEND_REUSE RECEIVE_REUSE)
