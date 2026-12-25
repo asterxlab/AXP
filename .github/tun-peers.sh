@@ -22,7 +22,9 @@ spaces+=("$server")
 ip -n "$server" link set lo up
 ip -n "$server" addr add 10.97.0.1/32 dev lo
 "$bin/axp-server" init-peer "$work/server"
-for i in 1 2 3; do
+clients=(1 2 3)
+if [[ ${1:-} == --soak-seconds ]]; then clients=(1); fi
+for i in "${clients[@]}"; do
     ns=ax$i-${work##*.}
     ip netns add "$ns"
     spaces+=("$ns")
@@ -34,21 +36,22 @@ for i in 1 2 3; do
     ip -n "$ns" link set eth0 up
     ip -n "$server" link set "port$i" up
     ip -n "$ns" route add 10.97.0.1/32 via "10.98.$i.2"
+    "$bin/axp-client" init-peer "$work/client$i"
+    cp "$work/server/server.cert" "$work/client$i/"
+    if [[ ${1:-} == --soak-seconds ]]; then continue; fi
     ip netns exec "$server" ip tuntap add dev "tun$i" mode tun user 60002
     ip -n "$server" addr add "10.99.$i.2/30" dev "tun$i"
     ip -n "$server" link set "tun$i" mtu 1400 up
     ip netns exec "$ns" "$bin/axp" tun setup axp0 "10.99.$i.1/30"
-    "$bin/axp-client" init-peer "$work/client$i"
-    cp "$work/server/server.cert" "$work/client$i/"
     echo "10.99.$i.1 tun$i client$i/client.cert" >>"$work/peers"
 done
-cp "$work/peers" "$work/all"
 
 if [[ ${1:-} == --soak-seconds ]]; then
     python3 -B .github/tun-peer-soak.py "$bin" "$work" "$server" "${spaces[1]}" "$2"
     exit
 fi
 
+cp "$work/peers" "$work/all"
 # Provision TUNs as root, then serve two peers with no privilege in the worker.
 chmod 711 "$work"
 attached="$work/attached"

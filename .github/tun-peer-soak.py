@@ -54,7 +54,7 @@ def main():
     duration = int(seconds)
     axp = binary / "axp"
     manifest = work / "peers"
-    manifest.write_text(f"{CLIENT_IP} tun1 client1/client.cert\n")
+    manifest.write_text(f"{CLIENT_IP} soak-peer client1/client.cert {SERVER_IP}/30\n")
     profile = work / "soak.conf"
     profile.write_text(
         f"interface=soak0\nidentity=client1\nserver={ENDPOINT}\n"
@@ -72,7 +72,7 @@ def main():
 
     def peer_state(state):
         listing = admin("list", manifest)
-        return f"{CLIENT_IP} tun1 {state}" in listing
+        return f"{CLIENT_IP} soak-peer {state}" in listing
 
     def no_adapter():
         return sp.run(["ip", "-n", client, "link", "show", "soak0"], capture_output=True,
@@ -114,7 +114,7 @@ def main():
         while cycle == 0 or time.monotonic() - started < duration:
             cycle += 1
             if cycle > 1:
-                admin("add", manifest, CLIENT_IP, "tun1", "client1/client.cert", f"{SERVER_IP}/30")
+                admin("add", manifest, CLIENT_IP, "soak-peer", "client1/client.cert", f"{SERVER_IP}/30")
             with connect(start, log) as child:
                 record("active", cycle)
                 sp.run(ns(client, axp, "disconnect", profile), check=True, timeout=8)
