@@ -265,6 +265,8 @@ The CSV covers the whole Lab process, including client workers, the server and m
 | `completed`, `failed` | Cumulative client session counts |
 | `probes`, `payload_bytes` | Cumulative acknowledged probes and bytes from successful sessions |
 | `growth_warning` | 1 after at least five consecutive increases totaling at least 8 MiB, otherwise 0 |
+| `phase` | `baseline` before load, `warm` at the first active sample at or after five seconds, `active` for other load samples, or `idle` after shutdown |
+| `fds` | Linux process file descriptors, excluding the descriptor used to enumerate them. Blank on Windows. |
 
 A flat or declining memory sample resets the growth streak. A warning is a reason to inspect the workload. It cannot establish a leak. Short spikes can occur between samples. The final `RESOURCES` line reports sampled peaks and whether the warning fired at any point. CPU peak calculations skip intervals shorter than 100 ms.
 

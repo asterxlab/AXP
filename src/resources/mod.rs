@@ -25,6 +25,7 @@ struct Sample {
     cpu: Duration,
     rss: u64,
     threads: u64,
+    fds: Option<usize>,
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -56,10 +57,9 @@ impl IdleBudget {
 
 #[cfg(target_os = "linux")]
 fn checkpoint(phase: &str, sample: &Sample) -> io::Result<usize> {
-    let count = std::fs::read_dir("/proc/self/fd")?
-        .try_fold(0usize, |count, entry| entry.map(|_| count + 1))?;
-    // Exclude the descriptor opened by read_dir itself.
-    let fds = count.saturating_sub(1);
+    let fds = sample
+        .fds
+        .ok_or_else(|| io::Error::other("missing Linux descriptor count"))?;
     println!(
         "SOAK_CHECKPOINT phase={phase} rss_kib={} threads={} fds={fds}",
         sample.rss, sample.threads
@@ -101,14 +101,23 @@ pub(crate) struct Monitor {
 }
 impl Monitor {
     pub fn create(path: &str) -> io::Result<Self> {
+        let mut file = File::create_new(path)?;
         let previous = sample()?;
         let started = Instant::now();
-        let mut file = File::create_new(path)?;
         writeln!(
             file,
-            "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning"
+            "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning,phase,fds"
         )?;
-        writeln!(file, "0,,{},{},0,0,0,0,0", previous.rss, previous.threads)?;
+        writeln!(
+            file,
+            "0,,{},{},0,0,0,0,0,baseline,{}",
+            previous.rss,
+            previous.threads,
+            previous
+                .fds
+                .map(|count| count.to_string())
+                .unwrap_or_default(),
+        )?;
         Ok(Self {
             #[cfg(target_os = "linux")]
             budget: IdleBudget {
@@ -140,6 +149,14 @@ impl Monitor {
     ) -> io::Result<()> {
         let current = sample()?;
         let now = Instant::now();
+        let warm_after = self.started + Duration::from_secs(5);
+        let phase = if final_row {
+            "idle"
+        } else if self.previous_at < warm_after && now >= warm_after {
+            "warm"
+        } else {
+            "active"
+        };
         let elapsed = now - self.previous_at;
         let cpu = current.cpu.saturating_sub(self.previous.cpu).as_secs_f64() * 100.0
             / elapsed.as_secs_f64().max(1e-9);
@@ -158,16 +175,20 @@ impl Monitor {
         }
         writeln!(
             self.file,
-            "{},{cpu:.2},{},{},{completed},{failed},{probes},{bytes},{}",
+            "{},{cpu:.2},{},{},{completed},{failed},{probes},{bytes},{},{phase},{}",
             (now - self.started).as_millis(),
             current.rss,
             current.threads,
-            u8::from(warning)
+            u8::from(warning),
+            current
+                .fds
+                .map(|count| count.to_string())
+                .unwrap_or_default(),
         )?;
         self.previous = current;
         self.previous_at = now;
         #[cfg(target_os = "linux")]
-        if !final_row && self.budget.warm_rss.is_none() && (now - self.started).as_secs() >= 5 {
+        if phase == "warm" {
             checkpoint("warm", &self.previous)?;
             self.budget.warm_rss = Some(self.previous.rss);
         }
@@ -198,6 +219,7 @@ mod tests {
             cpu: Duration::ZERO,
             rss: 4096 + 8192,
             threads: 1,
+            fds: Some(4),
         };
         assert!(budget.check(&idle, 4).is_ok());
         assert!(budget.check(&idle, 5).is_err());

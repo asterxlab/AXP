@@ -97,5 +97,6 @@ pub(super) fn sample() -> io::Result<Sample> {
         cpu: Duration::from_nanos((kernel + user) * 100),
         rss: (memory.working_set / 1024) as u64,
         threads: threads()?,
+        fds: None,
     })
 }

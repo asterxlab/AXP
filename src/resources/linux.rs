@@ -24,9 +24,13 @@ pub(super) fn sample() -> io::Result<Sample> {
     let ticks = unsafe { clock() };
     let micros =
         u64::try_from(ticks).map_err(|_| io::Error::other("process CPU clock unavailable"))?;
+    let fds =
+        fs::read_dir("/proc/self/fd")?.try_fold(0usize, |count, entry| entry.map(|_| count + 1))?;
     Ok(Sample {
         cpu: Duration::from_micros(micros),
         rss: field(&status, "VmRSS:")?,
         threads: field(&status, "Threads:")?,
+        // Exclude the descriptor opened by read_dir itself.
+        fds: Some(fds.saturating_sub(1)),
     })
 }

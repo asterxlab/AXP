@@ -172,6 +172,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Tại `a6af802`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365555) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365219) xác nhận hồ sơ thực phát số liệu PONG trên TCP và ghi mẫu QUIC khi ngắt trong bài TUN có độ trễ, jitter và mất gói mô phỏng. Kết quả trong `transport-link-metrics.jsonl` giữ riêng số liệu probe ICMP và bộ đếm QUIC. [Dữ liệu x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/artifacts/17755014988) · [Dữ liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51554828178/artifacts/17755048130). [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51554828178/job/159335365064) đạt kiểm thử workspace và Wintun.
 - [ ] **AXP-37 · Kiểm tra rò rỉ tài nguyên dài hạn** — Mở rộng bài soak hiện có với chu kỳ mở, hủy, kết nối lại và thu hồi thiết bị. Ghi bộ nhớ, số luồng và mô tả tệp trước tải, sau khởi động nóng và sau khi nghỉ. Chốt ngưỡng trước khi chạy 24 giờ và lưu chuỗi đo nếu vượt ngưỡng. Phụ thuộc AXP-04, AXP-22, AXP-26.
   - 23/12/2026 · Trên Linux, `target/release/axp-lab soak 60 4 --csv target/soak.csv` kiểm tra RSS, luồng và descriptor. Bài ngắn chưa thay thế thử tải 24 giờ.
+  - CSV lưu pha đo và số descriptor Linux theo từng mẫu, dùng cùng phép đo cho mốc trước tải, làm nóng và sau khi nghỉ. Các cột mới nằm cuối dòng. [Theo dõi tài nguyên](src/resources/mod.rs)
 
 ## P2 · Đánh giá transport trước khi chọn
 

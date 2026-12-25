@@ -21,20 +21,34 @@ fn resource_csv_tracks_completed_work_and_preserves_existing_files() {
     let mut lines = data.lines();
     assert_eq!(
         lines.next().unwrap(),
-        "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning"
+        "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning,phase,fds"
     );
     let rows: Vec<_> = lines
         .map(|line| line.split(',').collect::<Vec<_>>())
         .collect();
     assert!(rows.len() >= 3);
     assert_eq!(rows[0][1], "");
+    assert_eq!(rows[0][9], "baseline");
+    for row in &rows {
+        assert_eq!(row.len(), 11);
+        if cfg!(target_os = "linux") {
+            assert!(row[10].parse::<usize>().unwrap() > 0);
+        } else {
+            assert!(row[10].is_empty());
+        }
+    }
     for row in &rows[1..] {
-        assert_eq!(row.len(), 9);
         assert!(row[1].parse::<f64>().unwrap() >= 0.0);
         assert!(row[2].parse::<usize>().unwrap() > 0);
         assert!(row[3].parse::<usize>().unwrap() > 0);
     }
     let last = rows.last().unwrap();
+    assert_eq!(last[9], "idle");
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(rows.iter().filter(|row| row[9] == "warm").count(), 1);
+        assert!(last[10].parse::<usize>().unwrap() <= rows[0][10].parse::<usize>().unwrap());
+    }
     let completed = last[4].parse::<usize>().unwrap();
     assert!(completed > 0);
     assert_eq!(last[5], "0");
