@@ -292,6 +292,13 @@ impl Session {
             settings,
         })
     }
+
+    /// Request a TLS 1.3 traffic key update on the current authenticated session.
+    /// The next writable pass sends the request through the existing TLS socket.
+    pub fn refresh_traffic_keys(&mut self) -> Result<()> {
+        self.tls.refresh_traffic_keys()?;
+        Ok(())
+    }
 }
 #[cfg(unix)]
 impl std::os::fd::AsRawFd for Session {
@@ -325,6 +332,10 @@ impl super::DuplexIo for Session {
             Ok(0) => Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
             Ok(_) => {
                 self.tls.process_new_packets()?;
+                // rustls stages a KeyUpdate reply until the plaintext writer is
+                // entered. An empty write makes the reply visible to wants_write
+                // even when the tunnel has no application data to send.
+                let _ = self.tls.writer().write(&[])?;
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
@@ -453,6 +464,91 @@ mod tests {
     use super::*;
     use crate::transport::{Failure, classify};
     use std::cell::Cell;
+
+    fn duplex_pair() -> Result<(Session, Session)> {
+        let (client, server) = tls::configs(false, false)?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let worker = std::thread::spawn(move || {
+            let (conn, socket) = accept(Mode::Ipv4Settings.server(server), listener.accept()?.0)?;
+            Session::new(conn, socket, ip::MTU)
+        });
+        let (conn, socket) = dial(client, address, "axp.test".try_into()?, Mode::Ipv4Settings)?;
+        Ok((
+            Session::new(conn, socket, ip::MTU)?,
+            worker.join().unwrap()?,
+        ))
+    }
+
+    #[test]
+    fn duplex_key_updates_preserve_order_and_flush_idle_replies() -> Result<()> {
+        use crate::transport::DuplexIo;
+
+        fn receive(session: &mut Session) -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !session.receive_ready()? {
+                assert!(Instant::now() < deadline, "TLS input timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+
+        fn flush(session: &mut Session) -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while session.wants_write() && Instant::now() < deadline {
+                if !session.send_ready()? {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert!(!session.wants_write(), "TLS output timed out");
+            Ok(())
+        }
+
+        let (mut client, mut server) = duplex_pair()?;
+        assert!(!server.wants_write());
+        client.refresh_traffic_keys()?;
+        assert!(client.wants_write());
+        flush(&mut client)?;
+        while !server.wants_write() {
+            receive(&mut server)?;
+        }
+        flush(&mut server)?;
+        receive(&mut client)?;
+        assert_eq!(
+            client.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        for (sender, prefix) in [
+            (&mut client, b"client".as_slice()),
+            (&mut server, b"server".as_slice()),
+        ] {
+            sender.queue(prefix)?;
+            sender.refresh_traffic_keys()?;
+            sender.queue(b" after")?;
+            sender.finish(&[], None)?;
+        }
+
+        for (receiver, expected) in [
+            (&mut client, b"server after"),
+            (&mut server, b"client after"),
+        ] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut received = Vec::new();
+            loop {
+                match receiver.read_to_end(&mut received) {
+                    Ok(_) => break,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "TLS close timed out");
+                        receive(receiver)?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            assert_eq!(received, expected);
+        }
+        Ok(())
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn pending_connect_is_dropped_on_cancellation_and_timeout() {

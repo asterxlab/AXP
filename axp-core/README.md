@@ -96,6 +96,11 @@ to require one TLS 1.3 key exchange group for TCP, QUIC and automatic fallback
 across all endpoints in the profile. Each server must support the selected
 group. Omit the setting to use the provider's default group list.
 
+The TCP duplex session API can request a TLS 1.3 KeyUpdate on an open session.
+The session sends TLS replies even while the tunnel has no packets to send.
+KeyUpdate keeps the authenticated peer identity and the AXP-IP session. Device
+certificate rotation takes effect on a new authenticated connection.
+
 A transient transport failure advances to the next endpoint while retaining the
 adapter and configured guard. Certificate validation failures stop selection.
 With reconnect off, selection ends after one pass. With reconnect on, exhausted
