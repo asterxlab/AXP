@@ -270,15 +270,21 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     mode,
                     || stop.wait(0),
                 )?;
-                if let Some(sample) = observation {
-                    sample.connected();
-                }
                 if profile.address6.is_some() || profile.mtu.is_some() {
                     let stream =
                         tcp::Session::new(conn, socket, profile.mtu.unwrap_or(axp_core::ip::MTU))?;
-                    super::dual::pump(activate()?, stream, || stop.wait(0), observation)
+                    let adapter = activate()?;
+                    if let Some(sample) = observation {
+                        sample.connected();
+                    }
+                    super::dual::pump(adapter, stream, || stop.wait(0), observation)
                 } else {
-                    activate()?.pump(tcp::LegacySession::new(conn, socket)?, || stop.wait(0))
+                    let stream = tcp::LegacySession::new(conn, socket)?;
+                    let adapter = activate()?;
+                    if let Some(sample) = observation {
+                        sample.connected();
+                    }
+                    adapter.pump(stream, || stop.wait(0))
                 }
             };
             use axp_lab::quic::{Managed, Transport};

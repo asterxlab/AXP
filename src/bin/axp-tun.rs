@@ -250,9 +250,6 @@ mod linux {
         let (conn, socket) = tcp::dial_until(cfg, address, server_name, mode, || {
             Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed))
         })?;
-        if let Some(sample) = observation {
-            sample.connected();
-        }
         if let Some(mtu) = mtu {
             let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
             eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
@@ -327,6 +324,9 @@ mod linux {
         stream: tcp::Session,
         observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
+        if let Some(sample) = observation {
+            sample.connected();
+        }
         super::duplex::run(
             tunnel,
             stream,
@@ -349,6 +349,9 @@ mod linux {
             return run_duplex(tunnel, duplex_session(conn, socket)?, observation);
         }
         let mut exchange = tcp::LegacySession::new(conn, socket)?;
+        if let Some(sample) = observation {
+            sample.connected();
+        }
         let mut buffer = [0u8; ip::MTU + 1];
         let mut storage = [0; ip::MTU];
         let client_clock = exchange

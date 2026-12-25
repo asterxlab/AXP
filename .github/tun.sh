@@ -478,6 +478,16 @@ grep 'QUIC adapter ready' "$work/client.log"
 ip -n "$client" -6 route get fd94::2 | grep 'dev axp6'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 idx=$(ip -n "$client" -o link show axp6 | cut -d: -f1)
+trace="$work/recovery-ping.log"
+LC_ALL=C ip netns exec "$client" ping -6 -D -n -i .2 -w 60 fd94::2 >"$trace" 2>&1 &
+probe=$!
+pids+=("$probe")
+for i in {1..30}; do
+    if grep -q 'icmp_seq=.*time[=<]' "$trace"; then break; fi
+    sleep .1
+done
+grep -m1 'icmp_seq=.*time[=<]' "$trace"
+outage_ms=$(date +%s%3N)
 kill -KILL "$qs"
 wait "$qs" || true
 if ip netns exec "$client" "$bin/axp" release-guard "$work/dual"; then exit 1; fi
@@ -494,6 +504,7 @@ ip -n "$server" -4 route add 10.93.0.5/32 dev other
 ip -n "$client" -4 addr add 10.93.0.5/32 dev underlay
 ip -n "$client" -4 route add 10.93.0.2/32 dev underlay src 10.93.0.5
 ip -n "$client" -4 route get 10.93.0.2 | grep -F 'src 10.93.0.5'
+restored_ms=$(date +%s%3N)
 start_quic backup 9383
 for i in {1..450}; do
     if [[ $(grep -c 'QUIC adapter ready' "$work/client.log") -ge 2 ]]; then break; fi
@@ -508,6 +519,31 @@ grep -E 'AXP health server=2 setup_recovery_ms=[0-9]+$' "$work/client.log"
 test "$(grep -c 'QUIC adapter ready' "$work/client.log")" -ge 2
 test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
+kill -INT "$probe"
+wait "$probe"
+python3 -B - "$trace" "$work/client.log" "$outage_ms" "$restored_ms" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+trace, client_log, outage, restored = sys.argv[1:]
+text = Path(trace).read_text()
+sent, received, duplicates = re.search(
+    r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates?)?", text
+).groups()
+replies = [int(seconds) * 1000 + int(micros) // 1000 for seconds, micros in
+           re.findall(r"^\[(\d+)\.(\d{6})\].*icmp_seq=\d+.*time[=<]", text, re.MULTILINE)]
+first = next(at for at in replies if at >= int(restored))
+setup_ms = re.search(r"server=2 setup_recovery_ms=(\d+)", Path(client_log).read_text())[1]
+sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
+lost = sent - received
+print(json.dumps(dict(scenario="quic_underlay_change", interval_ms=200, sent=sent,
+                      received=received, lost=lost, duplicates=duplicates,
+                      outage_to_echo_ms=first - int(outage), setup_recovery_ms=int(setup_ms))))
+assert replies[0] <= int(outage) and 0 < lost < sent and duplicates == 0, text
+PY
+rm "$trace"
 if ip netns exec "$client" "$bin/axp" clear-quality-history "$work/dual"; then exit 1; fi
 ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
 wait "$managed"

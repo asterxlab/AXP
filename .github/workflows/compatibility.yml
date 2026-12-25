@@ -109,6 +109,9 @@ jobs:
           if sudo bash .github/tun.sh > "$log" 2>&1; then
             cat "$log"
             grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" > target/transport-link-metrics.jsonl
+            recovery=$(grep -F '{"scenario": "quic_underlay_change"' "$log")
+            printf '%s\n' "$recovery" > target/network-recovery.jsonl
+            printf '::notice title=QUIC underlay recovery::%s\n' "$recovery"
           else
             cat "$log"
             details=$(tail -c 3000 "$log")
@@ -176,6 +179,7 @@ jobs:
           name: transport-link-metrics-${{ matrix.runner }}
           path: |
             target/transport-link-metrics.jsonl
+            target/network-recovery.jsonl
             target/transport-setup-metrics.txt
             target/quic-delivery-metrics.txt
           if-no-files-found: error

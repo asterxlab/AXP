@@ -194,6 +194,38 @@ echo 'QUIC live client and server certificate rotation passed'
 quic_admin revoke 10.99.3.1
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 test "$(quic_admin list | grep -c ' online ')" = 2
+# Retry with the revoked certificate after moving it to a different underlay address.
+ip -n "$server" -4 route add 10.98.3.5/32 dev port3
+ip -n "${spaces[3]}" -4 addr del 10.98.3.1/30 dev eth0
+ip -n "${spaces[3]}" -4 addr add 10.98.3.5/32 dev eth0
+ip -n "${spaces[3]}" -4 route add 10.98.3.2/32 dev eth0
+ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10.98.3.5
+ip -n "${spaces[3]}" -4 route get 10.97.0.1 | grep -F 'src 10.98.3.5'
+cp "$work/server/server.cert" "$work/replacement/server.cert"
+cat >"$work/revoked.conf" <<'EOF'
+interface=axp-revoked
+identity=replacement
+server=10.97.0.1:9381
+server_name=axp.test
+address=10.99.3.1/30
+routes=10.99.3.2/32
+transport=quic
+quic_idle_timeout=5
+reconnect=on
+EOF
+status=0
+ip netns exec "${spaces[3]}" timeout 12 "$bin/axp" connect "$work/revoked.conf" >"$work/revoked.log" 2>&1 || status=$?
+cat "$work/revoked.log"
+test "$status" -eq 1
+grep -F 'authentication failed' "$work/revoked.log"
+if grep -E 'adapter ready|Reconnecting in' "$work/revoked.log"; then exit 1; fi
+if ip -n "${spaces[3]}" link show axp-revoked; then exit 1; fi
+test "$(quic_admin list | grep -c ' online ')" = 2
+ip -n "${spaces[3]}" -4 addr add 10.98.3.1/30 dev eth0
+ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10.98.3.1
+ip -n "${spaces[3]}" -4 route del 10.98.3.2/32 dev eth0
+ip -n "${spaces[3]}" -4 addr del 10.98.3.5/32 dev eth0
+ip -n "$server" -4 route del 10.98.3.5/32 dev port3
 if ip netns exec "${spaces[3]}" timeout 5 "$bin/axp-tun" quic-client "$work/client1" 10.97.0.1:9381 axp0; then exit 1; fi
 grep -Fx 'AXP QUIC peer unavailable' "$work/quic.log"
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2
