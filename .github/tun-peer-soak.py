@@ -53,8 +53,14 @@ def main():
     binary, work = Path(binary), Path(work)
     duration = int(seconds)
     axp = binary / "axp"
+    sp.run([binary / "axp-client", "init-peer", work / "anchor"], check=True, timeout=10)
     manifest = work / "peers"
-    manifest.write_text(f"{CLIENT_IP} soak-peer client1/client.cert {SERVER_IP}/30\n")
+    # Keep a separate authorized identity so revoking the subject still
+    # exercises certificate rejection on a live listener.
+    manifest.write_text(
+        f"{CLIENT_IP} soak-peer client1/client.cert {SERVER_IP}/30\n"
+        "10.99.2.1 soak-anchor anchor/client.cert 10.99.2.2/30\n"
+    )
     profile = work / "soak.conf"
     profile.write_text(
         f"interface=soak0\nidentity=client1\nserver={ENDPOINT}\n"
