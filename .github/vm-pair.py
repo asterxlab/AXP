@@ -76,7 +76,7 @@ def failover():
 
             def replies(log):
                 return [int(seq) for seq in re.findall(
-                    r"^\d+ bytes from 10\.73\.1\.2: icmp_seq=(\d+)", log, re.MULTILINE
+                    r"^\d+ bytes from 10\.73\.1\.2: (?:icmp_)?seq=(\d+)", log, re.MULTILINE
                 )]
 
             def ready_on_primary():
