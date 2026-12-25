@@ -36,6 +36,10 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
             conn.close(2u32.into(), b"peer unavailable");
             return Err("peer revoked or already connected".into());
         }
+        if let Err(error) = access.prepare(&mut *peer.tunnel.lock().unwrap()) {
+            conn.close(3u32.into(), b"tunnel unavailable");
+            return Err(error.into());
+        }
         access.quic = Some(conn.clone());
     }
     let _session = SessionGuard(&peer.access);

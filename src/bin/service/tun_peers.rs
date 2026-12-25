@@ -42,6 +42,7 @@ struct Generation {
 #[derive(Default)]
 struct Access {
     revoked: bool,
+    drain_on_connect: bool,
     socket: Option<TcpStream>,
     quic: Option<quinn::Connection>,
 }
@@ -52,6 +53,32 @@ impl Access {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
+    }
+
+    fn prepare(&mut self, tunnel: &mut impl Read) -> io::Result<()> {
+        self.check()?;
+        if !self.drain_on_connect {
+            return Ok(());
+        }
+        // A reused device may still have packets queued for its previous owner.
+        let mut packet = [0; ip::MTU + 1];
+        for _ in 0..1024 {
+            match tunnel.read(&mut packet) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.drain_on_connect = false;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        // Leave the next admission responsible for finishing a busy queue.
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "TUN queue is busy",
+        ))
     }
 }
 
@@ -133,13 +160,13 @@ fn exchange(
     if conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
         return Err("peer has no IPv6 assignment".into());
     }
-    let file = peer
+    let mut file = peer
         .tunnel
         .try_lock()
         .map_err(|_| "peer already connected")?;
     {
         let mut access = peer.access.lock().unwrap();
-        access.check()?;
+        access.prepare(&mut *file)?;
         access.socket = Some(socket.try_clone()?);
     }
     let mut tunnel = AuthorizedTunnel {
@@ -406,9 +433,9 @@ fn load_generation(
         }) {
             peer.clone()
         } else {
-            let tunnel =
+            let (tunnel, drain_on_connect) =
                 if let Some(peer) = previous.values().find(|peer| peer.interface == interface) {
-                    peer.tunnel.clone()
+                    (peer.tunnel.clone(), true)
                 } else {
                     let tun = if let Some(cidr) = &cidr {
                         super::linux::configured(&interface, cidr)?
@@ -418,7 +445,7 @@ fn load_generation(
                     if let Some(server) = server6 {
                         server.configure(&interface)?;
                     }
-                    Arc::new(Mutex::new(tun))
+                    (Arc::new(Mutex::new(tun)), false)
                 };
             Arc::new(Peer {
                 ipv6,
@@ -427,7 +454,10 @@ fn load_generation(
                 cidr,
                 interface,
                 tunnel,
-                access: Mutex::default(),
+                access: Mutex::new(Access {
+                    drain_on_connect,
+                    ..Access::default()
+                }),
             })
         };
         peers.insert(cert, peer);
@@ -632,6 +662,38 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_peer_discards_queued_packets_before_admission() -> io::Result<()> {
+        use std::os::unix::net::UnixDatagram;
+
+        let mut access = Access {
+            drain_on_connect: true,
+            ..Access::default()
+        };
+        assert_eq!(
+            access.prepare(&mut io::repeat(1)).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(access.drain_on_connect);
+
+        let (device, kernel) = UnixDatagram::pair()?;
+        device.set_nonblocking(true)?;
+        let mut file = File::from(std::os::fd::OwnedFd::from(device));
+        kernel.send(b"previous identity")?;
+        access.prepare(&mut file)?;
+        let mut packet = [0; 32];
+        assert_eq!(
+            file.read(&mut packet).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        kernel.send(b"current identity")?;
+        access.prepare(&mut file)?;
+        let size = file.read(&mut packet)?;
+        assert_eq!(&packet[..size], b"current identity");
+        Ok(())
+    }
 
     #[test]
     fn revoked_tunnel_disallows_buffered_io_without_affecting_another_peer() -> io::Result<()> {
