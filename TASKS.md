@@ -18,11 +18,11 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 37 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 15 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 38 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 14 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
-| Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–32, 40 | 06, 33, 38 | Hoàn thiện kiểm thử bộ giải mã, đối chiếu mẫu giao thức và kiểm tra hành vi phát lại trong phiên và sau kết nối lại. Chỉ đánh giá 38 sau khi có bộ đo 13. |
+| Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 40 | 06, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
 | Đo lường, phục hồi và phát hành | 13–14, 36, 41–43, 45, 51 | 15–17, 37, 39, 44, 46–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
@@ -110,8 +110,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-32 · Cập nhật khóa lưu lượng trong phiên** — Phân biệt cập nhật khóa TLS với thay chứng chỉ thiết bị. Kiểm thử cơ chế do thư viện TLS hỗ trợ khi hai đầu cùng cập nhật, khi dữ liệu đang truyền và khi đóng phiên. Đối chiếu dữ liệu hai đầu và kiểm tra nhật ký không có khóa. Phụ thuộc AXP-05, AXP-31.
   - [Kiểm thử TLS 1.3 trong bộ nhớ](tests/tls_key_update.rs) dùng API rustls cho client, server và hai đầu cập nhật, xác nhận dữ liệu theo thứ tự, danh tính peer giữ nguyên và đóng bằng `close_notify`. Cấu hình mặc định tắt ghi khóa TLS.
   - Tại `8ba0235`, phiên TCP duplex đưa yêu cầu cập nhật vào socket qua API rustls và gửi phản hồi khi tunnel rảnh. Ca loopback dùng phiên AXP-IP/0.4 qua socket TCP thật, xác nhận phản hồi không cần dữ liệu ứng dụng, hai đầu cập nhật khi có dữ liệu chờ và dữ liệu đến đủ, đúng thứ tự trước EOF. Phạm vi nghiệm thu là TLS 1.3 qua TCP duplex. [Triển khai](src/transport_tcp.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51700286905)
-- [ ] **AXP-33 · Kiểm tra phát lại và bí mật chuyển tiếp** — Xác định thao tác nào được phép lặp và thao tác nào chỉ được áp dụng một lần. Kiểm thử bản tin trùng trong cùng phiên và sau kết nối lại bằng dữ liệu giả. Ghi bằng chứng về chế độ bắt tay, chính sách khôi phục phiên và các giới hạn chưa kiểm chứng. Phụ thuộc AXP-28, AXP-31.
-  - [Kiểm thử cấu hình mTLS](src/tls.rs) xác nhận client tắt early data và server đặt giới hạn early data bằng 0. TCP và QUIC dùng các bộ dựng TLS chung. Còn kiểm thử chức năng qua phiên kết nối lại và xác định thao tác nào được phép lặp ở tầng ứng dụng.
+- [x] **AXP-33 · Kiểm tra phát lại và bí mật chuyển tiếp** — Xác định thao tác nào được phép lặp và thao tác nào chỉ được áp dụng một lần. Kiểm thử bản tin trùng trong cùng phiên và sau kết nối lại bằng dữ liệu giả. Ghi bằng chứng về chế độ bắt tay, chính sách khôi phục phiên và các giới hạn chưa kiểm chứng. Phụ thuộc AXP-28, AXP-31.
+  - Cấu hình peer dùng chứng chỉ yêu cầu bắt tay mTLS 1.3 đầy đủ cho từng kết nối, tắt ticket và 0-RTT. Phép đo Lab với danh tính tự tạo vẫn có thể dùng ticket. [Cấu hình TLS](src/tls.rs)
+  - Tại `8aa6c8a`, hai lượt TCP dùng cùng cấu hình báo bắt tay đầy đủ ở cả hai đầu. Hai lượt QUIC dùng lại endpoint và kiểm tra client trình chứng chỉ ở mỗi lượt. Các ca điều khiển xác nhận bỏ PONG trùng hoặc không có yêu cầu đang chờ và giới hạn một phản hồi CLOSED cho mỗi phiên. Gói IP được xử lý riêng từng gói. Phạm vi nghiệm thu là chính sách bắt tay và trạng thái điều khiển của AXP. [Kiểm thử danh tính](tests/pki.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51702547808)
 
 ## P1 · Chức năng mạng riêng
 
