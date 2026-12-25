@@ -41,13 +41,20 @@ jobs:
           mkdir -p target/stream-performance
           for variant in BASELINE SEND_REUSE RECEIVE_REUSE; do
             source_dir="$RUNNER_TEMP/axp-source-$variant"
+            build_dir="$RUNNER_TEMP/axp-stream-build-$variant"
+            bin_dir="$RUNNER_TEMP/axp-binaries-$variant"
             mkdir "$source_dir"
             git archive "${!variant}" | tar -x -C "$source_dir"
             cargo +stable build --release --locked --manifest-path "$source_dir/Cargo.toml" \
-              --target-dir "$RUNNER_TEMP/axp-stream-build" \
+              --target-dir "$build_dir" \
               --bin axp --bin axp-tun --bin axp-client --bin axp-server
-            install -D -t "$RUNNER_TEMP/axp-binaries-$variant" \
-              "$RUNNER_TEMP/axp-stream-build/release/"{axp,axp-tun,axp-client,axp-server}
+            install -D -t "$bin_dir" "$build_dir/release/"{axp,axp-tun,axp-client,axp-server}
+            (cd "$bin_dir"; sha256sum axp axp-tun) |
+              awk -v variant="$variant" -v commit="${!variant}" '{ print variant, commit, $1, $2 }' \
+              >> target/stream-performance/binaries.txt
+          done
+          for binary in axp axp-tun; do
+            test "$(awk -v binary="$binary" '$4 == binary { print $3 }' target/stream-performance/binaries.txt | sort -u | wc -l)" -eq 3
           done
       - name: Run each revision on the same private link workload
         run: |
