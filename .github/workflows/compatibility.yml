@@ -128,20 +128,7 @@ jobs:
             while IFS= read -r row; do
               printf '::notice title=Transport resource comparison::%s\n' "$row"
             done < target/transport-resource-comparison.jsonl
-            jq -cs '
-              map(select(.workload == "stream-mtu" and .icmp_payload_bytes == 1372))
-              | group_by(.transport)
-              | select(length == 2 and all(.[]; length == 3))
-              | .[] | {
-                  transport: .[0].transport, inner_ip_bytes: 1400, underlay_mtu: 1280,
-                  cycles: length, sent: (map(.sent) | add), received: (map(.received) | add),
-                  median_cycle_p95_ms: (map(.p95_ms) | sort | .[1]),
-                  median_cycle_p99_ms: (map(.p99_ms) | sort | .[1]),
-                  cpu_ms_per_1000_replies: ((map(.client.cpu_ms + .server.cpu_ms) | add) * 1000 / (map(.received) | add)),
-                  client_peak_sampled_rss_kib: (map(.client.peak_sampled_rss_kib) | max),
-                  server_peak_sampled_rss_kib: (map(.server.peak_sampled_rss_kib) | max)
-                }
-            ' target/transport-link-metrics.jsonl > target/transport-stream-comparison.jsonl
+            jq -cs -f .github/stream-metrics.jq target/transport-link-metrics.jsonl > target/transport-stream-comparison.jsonl
             test "$(wc -l < target/transport-stream-comparison.jsonl)" -eq 2
             while IFS= read -r row; do
               printf '::notice title=Transport stream comparison::%s\n' "$row"

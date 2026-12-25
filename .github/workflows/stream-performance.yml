@@ -1,0 +1,82 @@
+name: AXP stream performance comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/stream-performance.yml'
+      - '.github/stream-metrics.jq'
+      - '.github/tun-load.py'
+      - '.github/tun.sh'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: Buffer changes / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      BASELINE: 8a0c3bc67b69baa1c88e9556239e0a06cb6cc98c
+      SEND_REUSE: 22da2304e75af6bb47440e4f49ea1a532ea14afa
+      RECEIVE_REUSE: 9fc4f5425080652876118c5ac3c66ecf6879d36a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build the three committed implementations
+        run: |
+          mkdir -p target/stream-performance
+          for variant in BASELINE SEND_REUSE RECEIVE_REUSE; do
+            source_dir="$RUNNER_TEMP/axp-source-$variant"
+            mkdir "$source_dir"
+            git archive "${!variant}" | tar -x -C "$source_dir"
+            cargo +stable build --release --locked --manifest-path "$source_dir/Cargo.toml" \
+              --target-dir "$RUNNER_TEMP/axp-stream-build" \
+              --bin axp --bin axp-tun --bin axp-client --bin axp-server
+            install -D -t "$RUNNER_TEMP/axp-binaries-$variant" \
+              "$RUNNER_TEMP/axp-stream-build/release/"{axp,axp-tun,axp-client,axp-server}
+          done
+      - name: Run each revision on the same private link workload
+        run: |
+          variants=(BASELINE SEND_REUSE RECEIVE_REUSE)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            variants=(RECEIVE_REUSE SEND_REUSE BASELINE)
+          fi
+          output=target/stream-performance
+          for variant in "${variants[@]}"; do
+            log="$output/$variant.log"
+            if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
+              bash .github/tun.sh --stream-workload-only > "$log" 2>&1; then
+              cat "$log"
+              exit 1
+            fi
+            grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
+              jq -c --arg variant "$variant" --arg commit "${!variant}" \
+                '. + {variant: $variant, commit: $commit}' >> "$output/cycles.jsonl"
+          done
+          jq -cs -f .github/stream-metrics.jq "$output/cycles.jsonl" > "$output/summary.jsonl"
+          test "$(wc -l < "$output/summary.jsonl")" -eq 6
+          while IFS= read -r row; do
+            printf '::notice title=Stream buffer comparison::%s\n' "$row"
+          done < "$output/summary.jsonl"
+      - name: Retain paired measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stream-performance-${{ matrix.runner }}
+          path: target/stream-performance/
+          if-no-files-found: warn
+          retention-days: 7

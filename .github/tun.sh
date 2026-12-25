@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only]" >&2
+    exit 2
+fi
 work=$(mktemp -d)
 client=axpc-${work##*.}
 server=axps-${work##*.}
@@ -12,6 +16,7 @@ cleanup() {
     wait || true
     for ns in "${spaces[@]}"; do ip netns del "$ns"; done
     rm -f "$work"/untrusted/* "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
+    rm -f "$work/load-profile" "$work/load.log"
     rmdir "$work"/{client,server,backup,untrusted} "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -30,6 +35,49 @@ ip -n "$server" link set other up
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
+load_profiles() {
+    local transport role load_pid i
+    for transport in tcp quic; do
+        role=server
+        if [[ "$transport" == quic ]]; then role=quic-server; fi
+        ip netns exec "$server" "$bin/axp-tun" "$role" "$work/server" 10.93.0.2:9392 load0 >"$work/load.log" 2>&1 &
+        load_pid=$!
+        pids+=("$load_pid")
+        for i in {1..60}; do grep -q '^READY' "$work/load.log" && break; sleep .05; done
+        grep '^READY' "$work/load.log"
+        cat >"$work/load-profile" <<EOF
+interface=load1
+identity=client
+address=10.98.0.1/32
+server=10.93.0.2:9392
+routes=10.98.0.2/32
+reconnect=off
+transport=$transport
+server_selection=adaptive
+EOF
+        if ! ip netns exec "$client" python3 .github/tun-load.py "$bin/axp" "$work/load-profile" "$load_pid" "$transport" "$@"; then
+            cat "$work/load.log"
+            exit 1
+        fi
+        kill "$load_pid"
+        wait "$load_pid" || true
+    done
+}
+stream_workload() {
+    # An inner IPv4 packet of 1,400 bytes exceeds the UDP payload ceiling on this
+    # private 1,280-byte underlay. Start fresh endpoints after changing both veths.
+    ip -n "$client" link set dev underlay mtu 1280
+    ip -n "$server" link set dev other mtu 1280
+    load_profiles --stream-workload
+    ip -n "$client" link set dev underlay mtu 1500
+    ip -n "$server" link set dev other mtu 1500
+}
+if [[ ${1:-} == --stream-workload-only ]]; then
+    ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
+    stream_workload
+    exit
+fi
+
 # The supervisor owns network setup. The TCP workers only own their TUN and keys.
 (
     sandbox=$(mktemp -d)
@@ -642,42 +690,8 @@ ip netns exec "$client" ping -c 1 -W 1 10.93.0.2
 ip netns exec "$client" ip tuntap del dev axp0 mode tun
 # Keep each server alive across repeated managed client sessions.
 ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
-load_profiles() {
-    local transport role load_pid
-    for transport in tcp quic; do
-        role=server
-        if [[ "$transport" == quic ]]; then role=quic-server; fi
-        ip netns exec "$server" "$bin/axp-tun" "$role" "$work/server" 10.93.0.2:9392 load0 >"$work/load.log" 2>&1 &
-        load_pid=$!
-        pids+=("$load_pid")
-        for i in {1..60}; do grep -q '^READY' "$work/load.log" && break; sleep .05; done
-        grep '^READY' "$work/load.log"
-        cat >"$work/load-profile" <<EOF
-interface=load1
-identity=client
-address=10.98.0.1/32
-server=10.93.0.2:9392
-routes=10.98.0.2/32
-reconnect=off
-transport=$transport
-server_selection=adaptive
-EOF
-        if ! ip netns exec "$client" python3 .github/tun-load.py "$bin/axp" "$work/load-profile" "$load_pid" "$transport" "$@"; then
-            cat "$work/load.log"
-            exit 1
-        fi
-        kill "$load_pid"
-        wait "$load_pid" || true
-    done
-}
 load_profiles
-# An inner IPv4 packet of 1,400 bytes exceeds the UDP payload ceiling on this
-# private 1,280-byte underlay. Start fresh endpoints after changing both veths.
-ip -n "$client" link set dev underlay mtu 1280
-ip -n "$server" link set dev other mtu 1280
-load_profiles --stream-workload
-ip -n "$client" link set dev underlay mtu 1500
-ip -n "$server" link set dev other mtu 1500
+stream_workload
 ip netns exec "$server" ip tuntap del dev load0 mode tun
 rm "$work/load-profile" "$work/load.log"
 ip -n "$server" addr add 192.168.74.1/32 dev lo
