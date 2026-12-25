@@ -158,6 +158,14 @@ jobs:
               tc -s qdisc show dev lo
             ' bash "$loss" "$binary" | tee -a target/transport-setup-metrics.txt
           done
+      - name: Replay a fixed network fault schedule
+        if: runner.os == 'Linux'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          sudo unshare --net python3 -B .github/network-faults.py --delay-ms 150 --gap 3 |
+            tee target/network-fault-replay.json
+          printf '::notice title=Network fault replay::%s\n' "$(cat target/network-fault-replay.json)"
       - name: Compare QUIC streams and DATAGRAM on a constrained link
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -192,7 +200,7 @@ jobs:
             done
           done
       - name: Retain TCP and QUIC link measurements
-        if: runner.os == 'Linux' && (success() || failure()) && hashFiles('target/quic-delivery-metrics.txt') != ''
+        if: runner.os == 'Linux' && (success() || failure()) && hashFiles('target/transport-link-metrics.jsonl', 'target/network-fault-replay.json', 'target/quic-delivery-metrics.txt') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: transport-link-metrics-${{ matrix.runner }}
@@ -200,6 +208,7 @@ jobs:
             target/transport-link-metrics.jsonl
             target/transport-resource-comparison.jsonl
             target/network-recovery.jsonl
+            target/network-fault-replay.json
             target/transport-setup-metrics.txt
             target/quic-delivery-metrics.txt
           if-no-files-found: error
