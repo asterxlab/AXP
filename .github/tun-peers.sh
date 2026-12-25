@@ -218,9 +218,12 @@ ip netns exec "${spaces[3]}" timeout 12 "$bin/axp" connect "$work/revoked.conf" 
 cat "$work/revoked.log"
 test "$status" -eq 1
 grep -F 'authentication failed' "$work/revoked.log"
-if grep -E 'adapter ready|Reconnecting in' "$work/revoked.log"; then exit 1; fi
+# The client can authenticate the server and open its local adapter before
+# receiving the server's rejection of the client certificate.
+if grep -F 'Reconnecting in' "$work/revoked.log"; then exit 1; fi
 if ip -n "${spaces[3]}" link show axp-revoked; then exit 1; fi
 test "$(quic_admin list | grep -c ' online ')" = 2
+if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
 ip -n "${spaces[3]}" -4 addr add 10.98.3.1/30 dev eth0
 ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10.98.3.1
 ip -n "${spaces[3]}" -4 route del 10.98.3.2/32 dev eth0
