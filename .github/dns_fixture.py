@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import errno
 import ipaddress
 import json
 import re
@@ -99,16 +100,26 @@ async def serve(host, port, fixture):
         finally:
             writer.close()
 
-    async with await asyncio.start_server(stream, host, port) as server:
-        bound_port = server.sockets[0].getsockname()[1]
-        udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-            Datagram, local_addr=(host, bound_port)
-        )
-        try:
-            print(json.dumps({"listen": host, "port": bound_port}), flush=True)
-            await server.serve_forever()
-        finally:
-            udp.close()
+    loop = asyncio.get_running_loop()
+    attempts = 1 if port else 8
+    address_in_use = {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)}
+    for attempt in range(attempts):
+        async with await asyncio.start_server(stream, host, port) as server:
+            bound_port = server.sockets[0].getsockname()[1]
+            try:
+                udp, _ = await loop.create_datagram_endpoint(Datagram, local_addr=(host, bound_port))
+            except OSError as error:
+                # TCP and UDP have separate port spaces. An automatically
+                # allocated TCP port may already be occupied on UDP.
+                if attempt + 1 == attempts or error.errno not in address_in_use:
+                    raise
+                continue
+            try:
+                print(json.dumps({"listen": host, "port": bound_port}), flush=True)
+                await server.serve_forever()
+            finally:
+                udp.close()
+            return
 
 
 def main():

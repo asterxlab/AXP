@@ -1,6 +1,20 @@
 name: AXP Lab endurance
+run-name: AXP Lab soak · ${{ inputs.duration_seconds }} seconds · ${{ inputs.clients }} clients
 on:
   workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: Loopback soak duration in seconds
+        type: choice
+        required: true
+        default: '7200'
+        options: ['60', '7200', '18000']
+      clients:
+        description: Concurrent clients
+        type: choice
+        required: true
+        default: '4'
+        options: ['1', '4', '8', '16']
 
 permissions:
   contents: read
@@ -13,7 +27,7 @@ jobs:
   soak:
     name: Loopback / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 145
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
@@ -24,14 +38,26 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable build --release --locked --bin axp-lab
-      - name: Run four clients against a local server for two hours
-        timeout-minutes: 125
-        run: cargo +stable run --release --locked --bin axp-lab -- soak 7200 4 --csv target/endurance.csv
+      - name: Run the selected loopback soak
+        timeout-minutes: 305
+        shell: bash
+        env:
+          AXP_SOAK_SECONDS: ${{ inputs.duration_seconds }}
+          AXP_SOAK_CLIENTS: ${{ inputs.clients }}
+        run: |
+          case "$AXP_SOAK_SECONDS" in 60|7200|18000) ;; *) exit 2 ;; esac
+          case "$AXP_SOAK_CLIENTS" in 1|4|8|16) ;; *) exit 2 ;; esac
+          printf 'commit=%s\nrunner=%s\nseconds=%s\nclients=%s\n' \
+            "$GITHUB_SHA" "$RUNNER_OS/$RUNNER_ARCH" "$AXP_SOAK_SECONDS" "$AXP_SOAK_CLIENTS" \
+            > target/endurance-config.txt
+          cargo +stable run --release --locked --bin axp-lab -- soak "$AXP_SOAK_SECONDS" "$AXP_SOAK_CLIENTS" --csv target/endurance.csv
       - name: Retain process samples
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: endurance-${{ matrix.runner }}
-          path: target/endurance.csv
+          path: |
+            target/endurance.csv
+            target/endurance-config.txt
           if-no-files-found: error
           retention-days: 7

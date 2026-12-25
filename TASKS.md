@@ -174,6 +174,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - 23/12/2026 · Trên Linux, `target/release/axp-lab soak 60 4 --csv target/soak.csv` kiểm tra RSS, luồng và descriptor. Bài ngắn chưa thay thế thử tải 24 giờ.
   - CSV lưu pha đo và số descriptor Linux theo từng mẫu, dùng cùng phép đo cho mốc trước tải, làm nóng và sau khi nghỉ. Các cột mới nằm cuối dòng. [Theo dõi tài nguyên](src/resources/mod.rs)
   - CSV cảnh báo khi RSS vượt mốc làm nóng trên 8 MiB trong năm mẫu liên tiếp, kể cả khi RSS đã đi ngang sau khi vượt ngưỡng. Cảnh báo cũ theo chuỗi tăng vẫn được ghi. [Theo dõi tài nguyên](src/resources/mod.rs)
+  - Workflow endurance cho chọn 1 phút, 2 giờ hoặc 5 giờ với 1, 4, 8 hoặc 16 client loopback. Artifact lưu CSV cùng commit, runner, thời lượng và số client. Bài có hủy phiên và thu hồi thiết bị trong 24 giờ vẫn còn mở. [Workflow](.github/workflows/endurance.yml)
 
 ## P2 · Đánh giá transport trước khi chọn
 

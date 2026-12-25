@@ -1,3 +1,5 @@
+import asyncio
+import errno
 import ipaddress
 import json
 from pathlib import Path
@@ -8,6 +10,9 @@ import subprocess
 import sys
 from threading import Thread
 import unittest
+from unittest.mock import patch
+
+from dns_fixture import Fixture, serve
 
 
 def query(name, kind):
@@ -95,6 +100,37 @@ class DnsFixtureTest(unittest.TestCase):
                 length, = struct.unpack("!H", stream.read(2))
                 self.assert_response_header(stream.read(length), 0, 1)
                 self.assert_query_log(name, kind, "tcp")
+
+
+class DnsFixturePortTest(unittest.IsolatedAsyncioTestCase):
+    async def test_automatic_port_retries_a_udp_collision(self):
+        loop = asyncio.get_running_loop()
+        bind = loop.create_datagram_endpoint
+        ready = loop.create_future()
+        attempts = 0
+
+        async def collide_once(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError(errno.EADDRINUSE, "UDP port already in use")
+            return await bind(*args, **kwargs)
+
+        def report(line, *, flush):
+            ready.set_result(json.loads(line))
+
+        fixture = Fixture("private.test", ipaddress.ip_address("192.0.2.53"),
+                          ipaddress.ip_address("2001:db8::53"))
+        with patch.object(loop, "create_datagram_endpoint", collide_once), patch("dns_fixture.print", report, create=True):
+            task = asyncio.create_task(serve("127.0.0.1", 0, fixture))
+            try:
+                endpoint = await asyncio.wait_for(ready, 3)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertEqual(attempts, 2)
+        self.assertGreater(endpoint["port"], 0)
 
 
 if __name__ == "__main__":
