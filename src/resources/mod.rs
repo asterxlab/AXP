@@ -4,6 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+const RSS_GROWTH_BUDGET_KIB: u64 = 8192;
+const SUSTAINED_SAMPLES: u32 = 5;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -32,12 +35,11 @@ struct Sample {
 struct IdleBudget {
     threads: u64,
     fds: usize,
-    warm_rss: Option<u64>,
 }
 
 #[cfg(any(test, target_os = "linux"))]
 impl IdleBudget {
-    fn check(&self, idle: &Sample, fds: usize) -> io::Result<()> {
+    fn check(&self, idle: &Sample, fds: usize, warm_rss: Option<u64>) -> io::Result<()> {
         if fds > self.fds {
             return Err(io::Error::other(
                 "soak retained file descriptors after idle",
@@ -46,8 +48,8 @@ impl IdleBudget {
         if idle.threads > self.threads {
             return Err(io::Error::other("soak retained threads after idle"));
         }
-        if let Some(warm) = self.warm_rss
-            && idle.rss.saturating_sub(warm) > 8192
+        if let Some(warm) = warm_rss
+            && idle.rss.saturating_sub(warm) > RSS_GROWTH_BUDGET_KIB
         {
             return Err(io::Error::other("idle RSS exceeds warm RSS by over 8 MiB"));
         }
@@ -71,18 +73,25 @@ fn checkpoint(phase: &str, sample: &Sample) -> io::Result<usize> {
 struct Growth {
     start: u64,
     steps: u32,
+    above_warm: u32,
 }
 impl Growth {
-    fn observe(&mut self, previous: u64, current: u64) -> bool {
+    fn observe(&mut self, previous: u64, current: u64, warm_rss: Option<u64>) -> bool {
+        if warm_rss.is_some_and(|warm| current.saturating_sub(warm) > RSS_GROWTH_BUDGET_KIB) {
+            self.above_warm += 1;
+        } else {
+            self.above_warm = 0;
+        }
         if current <= previous {
             self.steps = 0;
-            return false;
+        } else {
+            if self.steps == 0 {
+                self.start = previous;
+            }
+            self.steps += 1;
         }
-        if self.steps == 0 {
-            self.start = previous;
-        }
-        self.steps += 1;
-        self.steps >= 5 && current - self.start >= 8192
+        self.above_warm >= SUSTAINED_SAMPLES
+            || (self.steps >= SUSTAINED_SAMPLES && current - self.start >= RSS_GROWTH_BUDGET_KIB)
     }
 }
 
@@ -93,6 +102,7 @@ pub(crate) struct Monitor {
     started: Instant,
     previous_at: Instant,
     previous: Sample,
+    warm_rss: Option<u64>,
     peak_rss: u64,
     peak_threads: u64,
     peak_cpu: f64,
@@ -123,7 +133,6 @@ impl Monitor {
             budget: IdleBudget {
                 threads: previous.threads,
                 fds: checkpoint("baseline", &previous)?,
-                warm_rss: None,
             },
             file,
             started,
@@ -132,6 +141,7 @@ impl Monitor {
             peak_threads: previous.threads,
             peak_cpu: 0.0,
             previous,
+            warm_rss: None,
             growth: Growth::default(),
             warned: false,
         })
@@ -161,7 +171,9 @@ impl Monitor {
         let cpu = current.cpu.saturating_sub(self.previous.cpu).as_secs_f64() * 100.0
             / elapsed.as_secs_f64().max(1e-9);
         let warning = elapsed >= Duration::from_secs(1)
-            && self.growth.observe(self.previous.rss, current.rss);
+            && self
+                .growth
+                .observe(self.previous.rss, current.rss, self.warm_rss);
         if warning && !self.warned {
             eprintln!(
                 "WARN sustained resident memory growth; inspect the CSV for workload changes"
@@ -187,10 +199,10 @@ impl Monitor {
         )?;
         self.previous = current;
         self.previous_at = now;
-        #[cfg(target_os = "linux")]
         if phase == "warm" {
+            self.warm_rss = Some(self.previous.rss);
+            #[cfg(target_os = "linux")]
             checkpoint("warm", &self.previous)?;
-            self.budget.warm_rss = Some(self.previous.rss);
         }
         if final_row {
             self.file.flush()?;
@@ -199,8 +211,11 @@ impl Monitor {
                 self.peak_cpu, self.peak_rss, self.peak_threads, self.warned
             );
             #[cfg(target_os = "linux")]
-            self.budget
-                .check(&self.previous, checkpoint("idle", &self.previous)?)?;
+            self.budget.check(
+                &self.previous,
+                checkpoint("idle", &self.previous)?,
+                self.warm_rss,
+            )?;
         }
         Ok(())
     }
@@ -210,41 +225,49 @@ mod tests {
     use super::*;
     #[test]
     fn idle_budget_checks_each_resource_independently() {
-        let mut budget = IdleBudget {
-            threads: 1,
-            fds: 4,
-            warm_rss: Some(4096),
-        };
+        let budget = IdleBudget { threads: 1, fds: 4 };
+        let warm_rss = Some(4096);
         let mut idle = Sample {
             cpu: Duration::ZERO,
             rss: 4096 + 8192,
             threads: 1,
             fds: Some(4),
         };
-        assert!(budget.check(&idle, 4).is_ok());
-        assert!(budget.check(&idle, 5).is_err());
+        assert!(budget.check(&idle, 4, warm_rss).is_ok());
+        assert!(budget.check(&idle, 5, warm_rss).is_err());
         idle.threads = 2;
-        assert!(budget.check(&idle, 4).is_err());
+        assert!(budget.check(&idle, 4, warm_rss).is_err());
         idle.threads = 1;
         idle.rss += 1;
-        assert!(budget.check(&idle, 4).is_err());
-        budget.warm_rss = None;
-        assert!(budget.check(&idle, 4).is_ok());
+        assert!(budget.check(&idle, 4, warm_rss).is_err());
+        assert!(budget.check(&idle, 4, None).is_ok());
     }
 
     #[test]
     fn requires_sustained_growth() {
         let mut g = Growth::default();
         for i in 0..4 {
-            assert!(!g.observe(i * 2048, (i + 1) * 2048));
+            assert!(!g.observe(i * 2048, (i + 1) * 2048, None));
         }
-        assert!(g.observe(8192, 10240));
-        assert!(!g.observe(10240, 10240));
-        assert!(!g.observe(10240, 30000));
-        assert!(!g.observe(30000, 100));
+        assert!(g.observe(8192, 10240, None));
+        assert!(!g.observe(10240, 10240, None));
+        assert!(!g.observe(10240, 30000, None));
+        assert!(!g.observe(30000, 100, None));
         for i in 0..8 {
-            assert!(!g.observe(i, i + 1));
+            assert!(!g.observe(i, i + 1, None));
         }
+        let warm = 4096;
+        let at_budget = warm + RSS_GROWTH_BUDGET_KIB;
+        let above = at_budget + 1;
+        for _ in 1..SUSTAINED_SAMPLES {
+            assert!(!g.observe(above, above, Some(warm)));
+        }
+        assert!(!g.observe(above, at_budget, Some(warm)));
+        for _ in 1..SUSTAINED_SAMPLES {
+            assert!(!g.observe(above, above, Some(warm)));
+        }
+        assert!(g.observe(above, above, Some(warm)));
+        assert!(!g.observe(above, at_budget, Some(warm)));
     }
 }
 

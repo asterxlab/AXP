@@ -268,67 +268,23 @@ async fn write_stream(mut stream: quinn::SendStream, bytes: &[u8]) -> Result<Del
     Ok(Delivery::UniStream)
 }
 
-struct CollectedStream {
-    chunk: Option<quinn::Chunk>,
-    assembled: StreamPacket,
-}
-
-impl CollectedStream {
-    fn finish(&mut self) -> io::Result<Payload<'_>> {
-        match &self.chunk {
-            Some(chunk) => Payload::parse(&chunk.bytes),
-            None => self.assembled.finish(),
-        }
-    }
-}
-
 async fn collect(
     mut stream: quinn::RecvStream,
     pending: Arc<Pending>,
-) -> Result<Option<CollectedStream>> {
-    use std::task::{Context, Poll, Waker};
-
+) -> Result<Option<StreamPacket>> {
     let mut packet = StreamPacket::default();
     let mut buffered = 0;
     let result = timeout(Duration::from_secs(5), async {
-        let Some(first) = stream.read_chunk(MTU, true).await? else {
-            return Ok(None);
-        };
-        buffered = first.bytes.len();
-        pending.inbound_bytes.fetch_add(buffered, Relaxed);
-
-        // Borrow Quinn's storage only when FIN is already readable. A stream
-        // waiting for more data retains only the bounded reassembly buffer.
-        let second = {
-            let read = std::pin::pin!(stream.read_chunk(MTU, true));
-            match read.poll(&mut Context::from_waker(Waker::noop())) {
-                Poll::Ready(Ok(None)) => return Ok(Some(first)),
-                Poll::Ready(result) => result?,
-                Poll::Pending => None,
-            }
-        };
-        packet.push(&first.bytes)?;
-        drop(first);
-        let mut next = match second {
-            Some(chunk) => Some(chunk),
-            None => stream.read_chunk(MTU, true).await?,
-        };
-        while let Some(chunk) = next {
+        while let Some(chunk) = stream.read_chunk(MTU, true).await? {
             packet.push(&chunk.bytes)?;
             buffered += chunk.bytes.len();
             pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
-            next = stream.read_chunk(MTU, true).await?;
         }
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(None)
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .await;
     match result {
-        Ok(Ok(chunk)) => {
-            return Ok(Some(CollectedStream {
-                chunk,
-                assembled: packet,
-            }));
-        }
+        Ok(Ok(())) => return Ok(Some(packet)),
         Ok(Err(error)) => {
             if !matches!(
                 error.downcast_ref::<quinn::ReadError>(),

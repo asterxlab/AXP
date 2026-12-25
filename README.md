@@ -264,11 +264,11 @@ The CSV covers the whole Lab process, including client workers, the server and m
 | `threads` | Process threads observed at sample time |
 | `completed`, `failed` | Cumulative client session counts |
 | `probes`, `payload_bytes` | Cumulative acknowledged probes and bytes from successful sessions |
-| `growth_warning` | 1 after at least five consecutive increases totaling at least 8 MiB, otherwise 0 |
+| `growth_warning` | 1 after five consecutive increases totaling at least 8 MiB or five consecutive samples more than 8 MiB above the warm baseline. Otherwise 0. |
 | `phase` | `baseline` before load, `warm` at the first active sample at or after five seconds, `active` for other load samples, or `idle` after shutdown |
 | `fds` | Linux process file descriptors, excluding the descriptor used to enumerate them. Blank on Windows. |
 
-A flat or declining memory sample resets the growth streak. A warning is a reason to inspect the workload. It cannot establish a leak. Short spikes can occur between samples. The final `RESOURCES` line reports sampled peaks and whether the warning fired at any point. CPU peak calculations skip intervals shorter than 100 ms.
+A flat or declining memory sample resets the consecutive increase count. Returning within 8 MiB of the warm baseline resets the above-budget count. A warning is a reason to inspect the workload. Short spikes can occur between samples. The final `RESOURCES` line reports sampled peaks and whether the warning fired at any point. CPU peak calculations skip intervals shorter than 100 ms.
 
 The sampler uses [Windows process CPU times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) and [working set counters](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters) on Windows, and the [process clock](https://man7.org/linux/man-pages/man3/clock.3.html) and [proc status](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) on Linux.
 
