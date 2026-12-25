@@ -198,6 +198,12 @@ EOF
 ip netns exec "${spaces[3]}" "$bin/axp" connect "$work/migrate.conf" >"$work/migrate.log" 2>&1 &
 migrating=$!
 pids+=("$migrating")
+for i in {1..80}; do
+    if grep -q 'AXP QUIC adapter ready' "$work/migrate.log"; then break; fi
+    kill -0 "$migrating" || { cat "$work/migrate.log"; exit 1; }
+    sleep .1
+done
+grep -F 'AXP QUIC adapter ready' "$work/migrate.log" || { cat "$work/migrate.log"; exit 1; }
 ip netns exec "${spaces[3]}" ping -c 2 -w 5 10.99.3.2
 quic_admin list | grep '10.99.3.1 tun3 online'
 quic_admin rotate-server . axp.test "$original_pin"
