@@ -22,8 +22,9 @@ const HTTP_ALPN: &[u8] = b"http/1.1";
 const SUBPROTOCOL: &str = "axp-ip.0.1";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
-axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH]\n\
+axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
+Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
 
 fn path_option(options: &[OsString]) -> Result<(&str, &[OsString])> {
@@ -113,6 +114,20 @@ fn client_target(address: &str) -> Result<(Vec<SocketAddr>, &str)> {
     Ok((addresses, name))
 }
 
+fn client_ca_option(options: &[OsString]) -> Result<(Option<&str>, &[OsString])> {
+    let Some((last, rest)) = options.split_last() else {
+        return Ok((None, options));
+    };
+    match last
+        .to_str()
+        .and_then(|arg| arg.strip_prefix("--server-ca="))
+    {
+        Some("") => Err("expected a DER CA file after --server-ca=".into()),
+        Some(file) => Ok((Some(file), rest)),
+        None => Ok((None, options)),
+    }
+}
+
 fn connect(addresses: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
     let mut last_error = io::Error::new(io::ErrorKind::NotFound, "WebSocket host has no addresses");
     for (index, address) in addresses.iter().enumerate() {
@@ -158,7 +173,15 @@ fn dial(
         StreamOwned::new(tls, socket),
         Some(config()),
     )
-    .map_err(|_| "AXP WebSocket client upgrade failed")?;
+    .map_err(|error| match error {
+        tungstenite::HandshakeError::Failure(Error::Http(response)) => {
+            format!(
+                "AXP WebSocket client upgrade rejected (HTTP {})",
+                response.status().as_u16()
+            )
+        }
+        _ => "AXP WebSocket client upgrade failed".into(),
+    })?;
     Ok(wire)
 }
 
@@ -255,6 +278,11 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     };
     let identity = Path::new(identity);
     let address = address.to_str().ok_or("invalid endpoint")?;
+    let (server_ca, options) = if role == "client" {
+        client_ca_option(options)?
+    } else {
+        (None, options)
+    };
     let (path, options) = path_option(options)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -275,7 +303,12 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
                 }
                 None => default_name,
             };
-            let (tls, _) = tls::tunnel_client(identity, None, name)?;
+            let (tls, _) = match server_ca {
+                Some(file) => {
+                    tls::tunnel_client_ca(identity, name, tls::read_der(Path::new(""), file)?)?
+                }
+                None => tls::tunnel_client(identity, None, name)?,
+            };
             let wire = dial(&addresses, name, path, tls)?;
             bridge(wire, true, &mut input, &mut output)
         }
@@ -393,7 +426,13 @@ mod tests {
             assert!(accept(listener.accept()?.0, "/gateway/axp", server_tls).is_err());
             Ok(())
         });
-        assert!(dial(&[address], "axp.test", DEFAULT_PATH, client_tls).is_err());
+        let error = dial(&[address], "axp.test", DEFAULT_PATH, client_tls)
+            .err()
+            .expect("gateway accepted the wrong path");
+        assert_eq!(
+            error.to_string(),
+            "AXP WebSocket client upgrade rejected (HTTP 400)"
+        );
         server.join().unwrap()
     }
 

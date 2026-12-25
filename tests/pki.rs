@@ -153,6 +153,58 @@ fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
         assert_eq!(result.is_ok(), dns == "axp.test");
         assert_eq!(remote.is_ok(), dns == "axp.test");
     }
+    tls::initialize(&root.join("wss"))?;
+    fs::copy(root.join("s/server.cert"), root.join("wss/server.cert"))?;
+    fs::copy(root.join("s/server.key"), root.join("wss/server.key"))?;
+    let binary = env!("CARGO_BIN_EXE_axp");
+    let mut gateway = Command::new(binary)
+        .current_dir(&root)
+        .args([
+            "websocket",
+            "server",
+            "wss",
+            "127.0.0.1:0",
+            "--path=/gateway",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let outcome = (|| -> axp_lab::Result<()> {
+        use std::io::BufRead;
+
+        let mut ready = String::new();
+        let mut diagnostics = std::io::BufReader::new(gateway.stderr.take().unwrap());
+        diagnostics.read_line(&mut ready)?;
+        let address = ready
+            .trim_end()
+            .strip_prefix("READY ")
+            .ok_or("WSS gateway did not start")?;
+        let client = Command::new(binary)
+            .current_dir(&root)
+            .args([
+                "websocket",
+                "client",
+                "wss",
+                address,
+                "axp.test",
+                "--path=/gateway",
+                "--server-ca=ca/ca.cert",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !client.status.success() {
+            return Err(String::from_utf8_lossy(&client.stderr).into_owned().into());
+        }
+        if !gateway.wait()?.success() {
+            return Err("WSS gateway exited with an error".into());
+        }
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = gateway.kill();
+        let _ = gateway.wait();
+    }
+    outcome?;
     fs::remove_dir_all(root)?;
     Ok(())
 }
