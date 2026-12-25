@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 42 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 10 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 43 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 9 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 40 | 06, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
-| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–45, 47–48, 51 | 15–16, 37, 39, 46, 49–50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–45, 47–49, 51 | 15–16, 37, 39, 46, 50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
 ## Thứ tự triển khai
 
@@ -234,8 +234,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Với trễ một chiều 20 ± 5 ms và mức mất gói cấu hình 3%, lượng CPU cộng hai đầu của TCP và QUIC lần lượt là 117 và 345 ms trên 1.000 phản hồi ở x64, và 137 và 392 ms ở ARM64. RSS cao nhất quan sát được ở client/server là 5.040/4.640 KiB với TCP và 5.588/5.396 KiB với QUIC trên x64, và 4.180/3.868 KiB với TCP và 4.892/4.712 KiB với QUIC trên ARM64. Mỗi cấu hình có một lượt 512 gói ICMP 1.024 byte trên mạng Linux cô lập. Số liệu RSS chỉ bao gồm mẫu tiến trình và có thể bỏ qua đỉnh giữa các mẫu. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51729862311/job/159916116395) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51729862311/job/159916116435)
 - [x] **AXP-48 · Sự cố mạng** — Tái lập mất gói, trễ, đổi thứ tự và mất kết nối bằng cùng cấu hình thử.
   - Chạy `sudo unshare --net python3 -B .github/network-faults.py --delay-ms 150 --gap 3`. Mỗi lượt thực thi lịch hai lần trên loopback của namespace mới. Bài đo kiểm theo dõi ba gói bị loại, xác nhận thứ tự nhận `12, 15, 10, 11, 13, 14`, hạ liên kết và gửi lại sau khi khôi phục. Hai dấu vết gói phải giống nhau. Độ trễ đo được được lưu riêng trong `network-fault-replay.json`. Phạm vi là UDP qua netem. Phục hồi phiên AXP và di chuyển QUIC trên TUN được kiểm chứng riêng ở AXP-17 và AXP-44. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51733107275/job/159926467642) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51733107275/job/159926467685)
-- [ ] **AXP-49 · Thử nghiệm nhiều máy** — Ngắt máy chính và đo phục hồi trên máy dự phòng độc lập.
+- [x] **AXP-49 · Thử nghiệm nhiều máy** — Ngắt máy chính và đo phục hồi trên máy dự phòng độc lập.
   - Bài QEMU dùng ba kernel Linux độc lập trên một runner, với hai link socketpair riêng cho client. Bài đo tắt máy ảo chính khi đang ping, xác nhận QUIC kết nối lại qua máy dự phòng có chứng chỉ riêng và kiểm tra chỉ số TUN giữ nguyên. [Workflow](.github/workflows/compatibility.yml)
+  - Tại `5a99293`, lượt Ubuntu x64 gửi ICMP mỗi 200 ms. Runner ghi nhận phản hồi đầu tiên từ máy dự phòng sau 5.375 ms tính từ lệnh tắt máy chính, với 25 probe mất và 0 phản hồi trùng. AXP ghi 99 ms từ lúc phát hiện gián đoạn đến khi thiết lập phiên dự phòng. Chỉ số TUN giữ nguyên. Đây là một lượt đo trên ba máy ảo chia sẻ cùng máy chủ vật lý. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51779980347/job/160076920338)
 - [ ] **AXP-50 · Đánh giá độc lập** — Ghi phạm vi, kết quả và bằng chứng xử lý phát hiện.
 - [x] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
   - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
