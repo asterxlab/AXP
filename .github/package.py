@@ -22,7 +22,8 @@ NAMES.append(f"axp-tun{SUFFIX}")
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def linux_archive(stage, archive):
@@ -45,19 +46,38 @@ def verify_version(binary, target):
         raise ValueError(f"Unexpected binary version or architecture: {actual}")
 
 
-def package():
+def windows_archive(stage, archive):
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for path in sorted(stage.iterdir()):
+            entry = zipfile.ZipInfo(f"{stage.name}/{path.name}", (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 0
+            entry.external_attr = 0x20  # DOS archive attribute for an ordinary file.
+            bundle.writestr(entry, path.read_bytes(), zipfile.ZIP_DEFLATED, compresslevel=6)
+
+
+def archive_name():
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
     target = f"{platform.system().lower()}-{arch}"
     if target not in {"windows-x86_64", "linux-x86_64", "linux-aarch64"}:
         raise ValueError(f"Unsupported release target: {target}")
-    label = f"axp-lab-{VERSION}-{target}"
-    build = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    suffix = ".zip" if WINDOWS else ".tar.gz"
+    return f"axp-lab-{VERSION}-{target}{suffix}", target
+
+
+def build_directory():
+    return ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+
+
+def package(build=None):
+    name, target = archive_name()
+    label = name.removesuffix(".zip" if WINDOWS else ".tar.gz")
+    build = build if build is not None else build_directory()
     source = build / "release"
     verify_version(source / NAMES[0], target)
     output = build / "packages"
     output.mkdir(exist_ok=True)
-    archive = output / (label + (".zip" if WINDOWS else ".tar.gz"))
+    archive = output / name
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp) / label
         stage.mkdir()
@@ -71,9 +91,7 @@ def package():
         (stage / "SHA256SUMS").write_bytes(manifest.encode())
         unpacked = Path(temp) / "check"
         if WINDOWS:
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-                for path in sorted(stage.iterdir()):
-                    bundle.write(path, f"{label}/{path.name}")
+            windows_archive(stage, archive)
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(unpacked)
         else:
@@ -100,6 +118,7 @@ def package():
     archive.with_name(archive.name + ".sha256").write_bytes(
         f"{digest(archive)}  {archive.name}\n".encode()
     )
+    return archive
 
 
 if __name__ == "__main__":

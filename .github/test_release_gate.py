@@ -14,7 +14,7 @@ class ReleaseGateTest(unittest.TestCase):
         ]
 
     def test_complete(self):
-        self.assertEqual(len(self.jobs), 14)
+        self.assertEqual(len(self.jobs), 15)
         self.assertEqual(verify(self.run_data, "abc", self.jobs, []), 42)
 
     def test_wrong_build(self):
@@ -44,8 +44,8 @@ class ReleaseGateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify(self.run_data, "abc", jobs, [])
 
-    def test_requires_byte_comparison_on_both_linux_runners(self):
-        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm"):
+    def test_requires_byte_comparison_on_every_native_runner(self):
+        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"):
             name = f"AXP reproducibility / {runner}"
             with self.subTest(runner=runner), self.assertRaises(ValueError):
                 jobs = [dict(job, steps=[]) if job["name"] == name else job for job in self.jobs]

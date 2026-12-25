@@ -19,6 +19,7 @@ jobs:
         runner: [ubuntu-24.04, windows-2025, ubuntu-24.04-arm]
     env:
       CARGO_TERM_COLOR: always
+      RUSTFLAGS: ${{ matrix.runner == 'windows-2025' && '-C link-arg=/Brepro' || '' }}
       AXP_TEST_SEED: ${{ github.run_id }}
       AXP_PREVIOUS_BIN: target/previous/debug
     steps:
@@ -33,6 +34,9 @@ jobs:
       - name: Test release gate
         if: matrix.runner == 'ubuntu-24.04'
         run: python3 -m unittest discover -s .github -p test_release_gate.py
+      - name: Test reproducible package metadata
+        if: matrix.runner == 'windows-2025'
+        run: python -B -m unittest discover -s .github -p test_package.py
       - name: Test local DNS fixture
         run: python -B -m unittest discover -s .github -p test_dns_fixture.py
       - name: Test independent AXP-IP reference decoder
@@ -250,10 +254,12 @@ jobs:
     needs: verify
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
+    env:
+      RUSTFLAGS: ${{ matrix.runner == 'windows-2025' && '-C link-arg=/Brepro' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,13 +267,13 @@ jobs:
           persist-credentials: false
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Download the tested Linux archive and digest
+      - name: Download the tested archive and digest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-${{ matrix.runner }}
-          path: target/packages
+          path: tested-package
       - name: Compare the tested archive with a clean build
-        run: bash .github/repro.sh --verify-existing
+        run: python -B .github/repro.py --reference-dir tested-package
 
   tunnel-compatibility:
     name: AXP-IP / ${{ matrix.version }} / ${{ matrix.runner || 'ubuntu-24.04' }} / ${{ matrix.role || 'both roles' }}
