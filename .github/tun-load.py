@@ -1,20 +1,27 @@
 """Measure repeated AXP-IP sessions on the private Linux CI link."""
 from contextlib import contextmanager
+import argparse
 import json
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess as sp
-import sys
 import tempfile
 import time
 
-AXP, PROFILE, PID, TRANSPORT = sys.argv[1:]
-SERVER = int(PID)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("axp")
+parser.add_argument("profile")
+parser.add_argument("server", type=int)
+parser.add_argument("transport", choices=("tcp", "quic"))
+parser.add_argument("--stream-workload", action="store_true")
+args = parser.parse_args()
+AXP, PROFILE, SERVER, TRANSPORT = args.axp, args.profile, args.server, args.transport
 DEST = "10.98.0.2"
 COUNT = 64
-PAYLOAD_BYTES = 1024
+PAYLOAD_BYTES = 1372 if args.stream_workload else 1024
+WORKLOAD = "stream-mtu" if args.stream_workload else "standard"
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
@@ -59,7 +66,8 @@ def dropped_packets():
 
 
 def probe(stall, count, client):
-    args = ["ping", "-n", "-i", "0.01", "-s", str(PAYLOAD_BYTES), "-W", "1", "-c", str(count), DEST]
+    command = ["ping", "-n", "-i", "0.01", "-M", "do", "-s", str(PAYLOAD_BYTES),
+               "-W", "1", "-c", str(count), DEST]
     processes = {"client": client.pid, "server": SERVER}
     endpoints = {name: resources(pid) for name, pid in processes.items()}
     for sample in endpoints.values():
@@ -68,7 +76,7 @@ def probe(stall, count, client):
     started = time.perf_counter()
     deadline = started + count * 0.025 + 6
     rss_samples = 1
-    with sp.Popen(args, stdout=sp.PIPE, text=True) as ping:
+    with sp.Popen(command, stdout=sp.PIPE, text=True) as ping:
         try:
             if stall:
                 time.sleep(0.15)
@@ -123,7 +131,8 @@ def probe(stall, count, client):
                 if changes else None, **percentiles, **endpoints)
 
 
-def cycle(index, delay=0, variation=0, loss=0):
+def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
+    stall = index == 2 and not args.stream_workload
     with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
         try:
             for _ in range(100):
@@ -134,9 +143,10 @@ def cycle(index, delay=0, variation=0, loss=0):
                 time.sleep(0.05)
             else:
                 raise TimeoutError("missing load1 route")
-            sp.run(["ping", "-n", "-q", "-c", "1", "-w", "4", DEST], check=True, timeout=6)
+            sp.run(["ping", "-n", "-q", "-M", "do", "-s", str(PAYLOAD_BYTES), "-c", "1",
+                    "-w", "4", DEST], check=True, timeout=6)
             with impaired_link(delay, variation, loss):
-                metrics = probe(index == 2, 512 if variation else COUNT, client)
+                metrics = probe(stall, count, client)
                 drops = dropped_packets() if delay else 0
             if delay:
                 # The same authenticated session must recover after impairment.
@@ -164,7 +174,8 @@ def cycle(index, delay=0, variation=0, loss=0):
     assert not Path("/sys/class/net/load1").exists(), "adapter still present"
     time.sleep(0.35)
     closed = resources(SERVER)
-    print(json.dumps(dict(transport=TRANSPORT, cycle=index, stall_ms=150 if index == 2 else 0,
+    print(json.dumps(dict(transport=TRANSPORT, cycle=index, workload=WORKLOAD,
+                          icmp_payload_bytes=PAYLOAD_BYTES, stall_ms=150 if stall else 0,
                           delay_ms=delay, variation_ms=variation, loss_pct=loss, netem_drops=drops,
                           active_rss_kib=metrics["server"]["rss_kib"], closed_rss_kib=closed["rss_kib"],
                           closed_fds=closed["fds"], closed_threads=closed["threads"], **metrics)), flush=True)
@@ -176,14 +187,26 @@ def cycle(index, delay=0, variation=0, loss=0):
     return closed
 
 
-baseline = cycle(0)
-for index in range(1, 9):
-    if index == 6:
-        current = cycle(index, delay=20)
-    elif index in (7, 8):
-        current = cycle(index, delay=20, variation=5, loss=3 if index == 8 else 0)
-    else:
-        current = cycle(index)
-    assert current["rss_kib"] - baseline["rss_kib"] <= GROWTH_KIB, "post-session RSS growth exceeds CI budget"
-    assert current["fds"] <= baseline["fds"], "server retained descriptors after disconnect"
-    assert current["threads"] <= baseline["threads"] + 2, "server retained threads after disconnect"
+def main():
+    if args.stream_workload:
+        link, = json.loads(sp.check_output(["ip", "-j", "link", "show", "dev", "underlay"]))
+        assert link["mtu"] == 1280, "stream workload requires an underlay MTU of 1280"
+        for index in range(1, 4):
+            cycle(index, count=256)
+        return
+
+    baseline = cycle(0)
+    for index in range(1, 9):
+        if index == 6:
+            current = cycle(index, delay=20)
+        elif index in (7, 8):
+            current = cycle(index, delay=20, variation=5, loss=3 if index == 8 else 0, count=512)
+        else:
+            current = cycle(index)
+        assert current["rss_kib"] - baseline["rss_kib"] <= GROWTH_KIB, "post-session RSS growth exceeds CI budget"
+        assert current["fds"] <= baseline["fds"], "server retained descriptors after disconnect"
+        assert current["threads"] <= baseline["threads"] + 2, "server retained threads after disconnect"
+
+
+if __name__ == "__main__":
+    main()
