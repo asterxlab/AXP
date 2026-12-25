@@ -16,6 +16,7 @@ DEST = "10.98.0.2"
 COUNT = 64
 PAYLOAD_BYTES = 1024
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
+RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
 os.environ["LC_ALL"] = "C"
 
@@ -59,8 +60,14 @@ def dropped_packets():
 
 def probe(stall, count, client):
     args = ["ping", "-n", "-i", "0.01", "-s", str(PAYLOAD_BYTES), "-W", "1", "-c", str(count), DEST]
-    before = {"client": cpu_ticks(client.pid), "server": cpu_ticks(SERVER)}
+    processes = {"client": client.pid, "server": SERVER}
+    endpoints = {name: resources(pid) for name, pid in processes.items()}
+    for sample in endpoints.values():
+        sample["before_rss_kib"] = sample["peak_sampled_rss_kib"] = sample["rss_kib"]
+    before = {name: cpu_ticks(pid) for name, pid in processes.items()}
     started = time.perf_counter()
+    deadline = started + count * 0.025 + 6
+    rss_samples = 1
     with sp.Popen(args, stdout=sp.PIPE, text=True) as ping:
         try:
             if stall:
@@ -70,16 +77,30 @@ def probe(stall, count, client):
                     time.sleep(0.15)
                 finally:
                     os.kill(SERVER, signal.SIGCONT)
-            time.sleep(0.15)
-            assert client.poll() is None, "client exited under load"
-            endpoints = dict(client=resources(client.pid), server=resources(SERVER))
-            output, _ = ping.communicate(timeout=count * 0.025 + 6)
+            while True:
+                assert client.poll() is None, "client exited under load"
+                for name, pid in processes.items():
+                    rss = resources(pid)["rss_kib"]
+                    endpoints[name]["peak_sampled_rss_kib"] = max(
+                        endpoints[name]["peak_sampled_rss_kib"], rss
+                    )
+                rss_samples += 1
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("ICMP probe exceeded its deadline")
+                try:
+                    output, _ = ping.communicate(timeout=min(remaining, RSS_SAMPLE_SECONDS))
+                    break
+                except sp.TimeoutExpired:
+                    continue
         finally:
             if ping.poll() is None:
                 ping.kill()
     elapsed = time.perf_counter() - started
-    for name, pid in (("client", client.pid), ("server", SERVER)):
-        endpoints[name]["cpu_ms"] = round((cpu_ticks(pid) - before[name]) * 1000 / CPU_TICKS_PER_SECOND, 3)
+    for name, pid in processes.items():
+        ticks = cpu_ticks(pid) - before[name]
+        endpoints[name]["cpu_ticks"] = ticks
+        endpoints[name]["cpu_ms"] = round(ticks * 1000 / CPU_TICKS_PER_SECOND, 3)
     samples = {}
     for seq, ms in re.findall(r"icmp_seq=(\d+).*?time[=<]([0-9.]+) ms", output):
         seq = int(seq)
@@ -87,11 +108,15 @@ def probe(stall, count, client):
         assert seq not in samples, "duplicate ICMP response"
         samples[seq] = float(ms)
     assert ping.returncode == 0 and samples, output
+    for sample in endpoints.values():
+        sample["cpu_ms_per_1000_replies"] = round(sample["cpu_ms"] * 1000 / len(samples), 3)
     values = sorted(samples.values())
     # Mean absolute RTT change for adjacent probe numbers, excluding gaps.
     changes = [abs(ms - samples[n - 1]) for n, ms in samples.items() if n - 1 in samples]
     percentiles = {f"p{rank}_ms": values[(len(values) * rank + 99) // 100 - 1] for rank in (50, 95, 99)}
-    return dict(sent=count, lost=count - len(values), max_ms=values[-1],
+    return dict(sent=count, received=len(values), lost=count - len(values), max_ms=values[-1],
+                rss_samples=rss_samples, rss_sample_interval_ms=50,
+                cpu_tick_hz=CPU_TICKS_PER_SECOND,
                 probe_elapsed_ms=round(elapsed * 1000, 3),
                 acknowledged_payload_bytes_per_second=round(len(values) * PAYLOAD_BYTES / elapsed),
                 mean_rtt_delta_ms=round(sum(changes) / len(changes), 3)

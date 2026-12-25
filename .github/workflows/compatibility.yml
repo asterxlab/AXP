@@ -109,6 +109,25 @@ jobs:
           if sudo bash .github/tun.sh > "$log" 2>&1; then
             cat "$log"
             grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" > target/transport-link-metrics.jsonl
+            jq -cs '
+              map(select(.cycle > 0 and .stall_ms == 0))
+              | group_by([.delay_ms, .variation_ms, .loss_pct])
+              | .[] | group_by(.transport)
+              | select(length == 2 and (.[0] | length) == (.[1] | length))
+              | .[] | {
+                  transport: .[0].transport, delay_ms: .[0].delay_ms,
+                  variation_ms: .[0].variation_ms, loss_pct: .[0].loss_pct,
+                  cycles: length, received: (map(.received) | add),
+                  client_cpu_ms_per_1000_replies: ((map(.client.cpu_ms) | add) * 1000 / (map(.received) | add)),
+                  server_cpu_ms_per_1000_replies: ((map(.server.cpu_ms) | add) * 1000 / (map(.received) | add)),
+                  client_peak_sampled_rss_kib: (map(.client.peak_sampled_rss_kib) | max),
+                  server_peak_sampled_rss_kib: (map(.server.peak_sampled_rss_kib) | max)
+                }
+            ' target/transport-link-metrics.jsonl > target/transport-resource-comparison.jsonl
+            test "$(wc -l < target/transport-resource-comparison.jsonl)" -eq 8
+            while IFS= read -r row; do
+              printf '::notice title=Transport resource comparison::%s\n' "$row"
+            done < target/transport-resource-comparison.jsonl
             recovery=$(grep -F '{"scenario": "quic_underlay_change"' "$log")
             printf '%s\n' "$recovery" > target/network-recovery.jsonl
             printf '::notice title=QUIC underlay recovery::%s\n' "$recovery"
@@ -179,6 +198,7 @@ jobs:
           name: transport-link-metrics-${{ matrix.runner }}
           path: |
             target/transport-link-metrics.jsonl
+            target/transport-resource-comparison.jsonl
             target/network-recovery.jsonl
             target/transport-setup-metrics.txt
             target/quic-delivery-metrics.txt
