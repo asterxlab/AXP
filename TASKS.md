@@ -222,7 +222,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [ ] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
   - 23/12/2026 · Linux x64 chạy `bash .github/repro.sh` để so sánh từng byte và SHA-256 của hai gói Lab cùng môi trường. CI dùng `--verify-existing` để tận dụng bản dựng đầu. Còn chữ ký và xác minh trên máy độc lập.
   - Tại `fa24825`, hai runner riêng tải gói đã qua kiểm thử của cùng commit, dựng lại từ checkout sạch và xác nhận archive giống từng byte. Gate phát hành yêu cầu cả bước đối chiếu [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51704228905/job/159836755110) lẫn [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51704228905/job/159836755118). [Workflow CI](.github/workflows/compatibility.yml) · [Gate](.github/release_gate.py)
-  - [Workflow phát hành](.github/workflows/release.yml) ký `SHA256SUMS` bằng GitHub artifact attestation, xác minh repo, workflow, tag và commit, rồi đối chiếu lại ba gói trước khi phát hành. Kiểm thử mô phỏng dừng khi chữ ký bị từ chối hoặc khi gói bị sửa. Còn xác minh chữ ký trên bản phát hành thực tế và đối chiếu hai bản dựng Windows.
+  - Tại `3ce4e2e`, Windows x64 dùng MSVC với `/Brepro` và ghi metadata ZIP cố định. Runner Windows độc lập dựng lại từ checkout sạch, xác minh SHA-256 và đối chiếu ZIP khớp từng byte. Hai job Linux chạy lại thành công với cùng trình đối chiếu. Gate phát hành yêu cầu đủ ba job dựng lại. [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51705969528/job/159842577431) · [CI 15/15](https://github.com/asterxlab/AXP/actions/runs/51705969528)
+  - [Workflow phát hành](.github/workflows/release.yml) ký `SHA256SUMS` bằng GitHub artifact attestation, xác minh repo, workflow, tag và commit, rồi đối chiếu lại ba gói trước khi phát hành. Kiểm thử mô phỏng dừng khi chữ ký bị từ chối hoặc khi gói bị sửa. Còn xác minh chữ ký trên bản phát hành thực tế.
 
 ## Điều kiện nghiệm thu
 
