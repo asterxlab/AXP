@@ -331,7 +331,8 @@ async fn compare_quic_packet_delivery() -> Result<()> {
         );
     }
     assert_eq!(samples[1].len(), COUNT, "missing stream packets");
-    if std::env::var_os("AXP_QUIC_ALLOW_LOSS").is_none() {
+    let allow_loss = std::env::var_os("AXP_QUIC_ALLOW_LOSS").is_some();
+    if !allow_loss {
         assert_eq!(
             samples[0].len(),
             COUNT,
@@ -347,6 +348,11 @@ async fn compare_quic_packet_delivery() -> Result<()> {
         path.lost_packets
     );
     c.close(0u32.into(), b"done");
+    if allow_loss {
+        // The delivery sample is complete. A lost QUIC close packet must not
+        // leave the receiving task waiting for the idle timeout.
+        server.close(0u32.into(), b"measurement complete");
+    }
     assert!(timeout(Duration::from_secs(5), pump).await??.is_err());
     Ok(())
 }
