@@ -207,6 +207,8 @@ jobs:
           log="$RUNNER_TEMP/axp-tun-peers.log"
           if sudo bash .github/tun-peers.sh > "$log" 2>&1; then
             cat "$log"
+            migration=$(grep -F 'QUIC migration ICMP interval_ms=200 ' "$log")
+            printf '::notice title=QUIC active migration::%s\n' "${migration//%/%25}"
           else
             cat "$log"
             details=$(tail -c 2600 "$log")

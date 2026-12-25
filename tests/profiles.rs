@@ -225,6 +225,19 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("quic_idle_timeout"));
         }
     }
+    for (transport, migration, valid) in [
+        ("quic", "on", true),
+        ("auto", "on", true),
+        ("tcp", "on", false),
+        ("quic", "yes", false),
+    ] {
+        let settings = format!("transport={transport}\nquic_migration={migration}\n");
+        let result = check("10.0.0.1/30", &settings);
+        assert_eq!(result.status.success(), valid, "{settings}: {result:?}");
+        if !valid {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("quic_migration"));
+        }
+    }
     let dual = if cfg!(target_os = "linux") {
         "address6=fd72::1/128\nroutes6=fd73::/64\n"
     } else {

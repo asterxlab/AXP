@@ -113,6 +113,7 @@ impl Profile {
         let quic_options = axp_lab::quic::ProfileOptions::parse(
             fields.remove("quic_congestion"),
             fields.remove("quic_idle_timeout"),
+            fields.remove("quic_migration"),
             transport,
         )?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;

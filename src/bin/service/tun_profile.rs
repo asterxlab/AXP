@@ -358,6 +358,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let quic_options = axp_lab::quic::ProfileOptions::parse(
         fields.remove("quic_congestion"),
         fields.remove("quic_idle_timeout"),
+        fields.remove("quic_migration"),
         transport,
     )?;
     let selection = failover::Selection::parse(fields.remove("server_selection"))?;

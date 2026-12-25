@@ -12,7 +12,13 @@ use quinn::{
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{SocketAddr, UdpSocket},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
 /// Application-level stream work left at shutdown. Excludes datagrams,
@@ -85,12 +91,14 @@ impl CongestionControl {
 pub struct ProfileOptions {
     congestion: CongestionControl,
     idle_seconds: u32,
+    migration: bool,
 }
 
 impl ProfileOptions {
     pub fn parse(
         congestion: Option<&str>,
         idle: Option<&str>,
+        migration: Option<&str>,
         transport: Transport,
     ) -> Result<Self> {
         let congestion = CongestionControl::profile(congestion, transport)?;
@@ -105,9 +113,16 @@ impl ProfileOptions {
                 .filter(|seconds| (5..=30).contains(seconds))
                 .ok_or("quic_idle_timeout must be 5..=30 seconds")?,
         };
+        let migration = match migration {
+            None | Some("off") => false,
+            Some("on") if transport != Transport::Tcp => true,
+            Some("on") => return Err("quic_migration requires transport=quic or auto".into()),
+            Some(_) => return Err("quic_migration must be on or off".into()),
+        };
         Ok(Self {
             congestion,
             idle_seconds,
+            migration,
         })
     }
 }
@@ -117,6 +132,7 @@ impl From<CongestionControl> for ProfileOptions {
         Self {
             congestion,
             idle_seconds: 30,
+            migration: false,
         }
     }
 }
@@ -179,6 +195,41 @@ fn client_with_options(
     let mut endpoint = Endpoint::client(addr)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
+}
+
+fn route_source(bind: SocketAddr, peer: SocketAddr) -> io::Result<SocketAddr> {
+    // UDP connect selects the local route without sending a packet.
+    let probe = UdpSocket::bind(bind)?;
+    probe.connect(peer)?;
+    let mut source = probe.local_addr()?;
+    source.set_port(0);
+    Ok(source)
+}
+
+async fn follow_client_route(
+    endpoint: &Endpoint,
+    bind: SocketAddr,
+    peer: SocketAddr,
+    mut current: Option<SocketAddr>,
+    enabled: bool,
+) {
+    if !enabled {
+        std::future::pending::<()>().await;
+    }
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Ok(source) = route_source(bind, peer) else {
+            continue;
+        };
+        if current == Some(source) {
+            continue;
+        }
+        let result = UdpSocket::bind(source).and_then(|socket| endpoint.rebind(socket));
+        if result.is_ok() {
+            current = Some(source);
+            eprintln!("AXP QUIC local UDP socket changed");
+        }
+    }
 }
 
 fn try_datagram(conn: &Connection, payload: Payload<'_>) -> Result<bool> {
@@ -566,7 +617,12 @@ impl Managed {
                 } else {
                     "[::]:0"
                 };
-                let endpoint = client_with_options(bind.parse()?, self.tls.clone(), options)?;
+                let bind = bind.parse()?;
+                let endpoint = client_with_options(bind, self.tls.clone(), options)?;
+                let initial_source = options
+                    .migration
+                    .then(|| route_source(bind, self.endpoint).ok())
+                    .flatten();
                 let clock = crate::transport::SessionClock::default();
                 let mut receive = |buf: &mut [u8; MTU]| {
                     clock.check()?;
@@ -605,6 +661,7 @@ impl Managed {
                     };
                     clock.check()?;
                     activate()?;
+                    let transfer = async {
                     if let Some(sample) = observation {
                         sample.connected();
                         let connection = measured.get_or_init(|| conn.clone());
@@ -619,6 +676,12 @@ impl Managed {
                         }
                     } else {
                         pump_reserved(conn, &mut receive, &mut deliver, reserved, None).await?;
+                    }
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+                    };
+                    tokio::select! {
+                        result = transfer => result?,
+                        () = follow_client_route(&endpoint, bind, self.endpoint, initial_source, options.migration) => unreachable!(),
                     }
                     Ok(Outcome::Stopped)
                 };

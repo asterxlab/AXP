@@ -183,24 +183,60 @@ if grep -q '^server-renewal ' "$work/udp-peers"; then exit 1; fi
 quic_admin rotate-server next axp.test "$new_pin"
 ip netns exec "${spaces[2]}" ping -c 1 -W 2 10.99.2.2
 if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
-ip netns exec "${spaces[3]}" "$bin/axp-tun" quic-client "$work/replacement" 10.97.0.1:9381 axp0 &
-quic_clients+=($!)
-pids+=($!)
+ip netns exec "${spaces[3]}" ip tuntap del dev axp0 mode tun
+cat >"$work/migrate.conf" <<'EOF'
+interface=axp-migrate
+identity=replacement
+server=10.97.0.1:9381
+server_name=axp.test
+address=10.99.3.1/30
+routes=10.99.3.2/32
+transport=quic
+quic_migration=on
+reconnect=off
+EOF
+ip netns exec "${spaces[3]}" "$bin/axp" connect "$work/migrate.conf" >"$work/migrate.log" 2>&1 &
+migrating=$!
+pids+=("$migrating")
 ip netns exec "${spaces[3]}" ping -c 2 -w 5 10.99.3.2
 quic_admin list | grep '10.99.3.1 tun3 online'
 quic_admin rotate-server . axp.test "$original_pin"
 ip netns exec "${spaces[3]}" ping -c 1 -W 2 10.99.3.2
 echo 'QUIC live client and server certificate rotation passed'
-quic_admin revoke 10.99.3.1
-if ip netns exec "${spaces[3]}" ping -c 1 -W 1 10.99.3.2; then exit 1; fi
-test "$(quic_admin list | grep -c ' online ')" = 2
-# Retry with the revoked certificate after moving it to a different underlay address.
+trace="$work/migration-ping.log"
+LC_ALL=C ip netns exec "${spaces[3]}" ping -n -i .2 -w 12 10.99.3.2 >"$trace" 2>&1 &
+probe=$!
+pids+=("$probe")
+for i in {1..30}; do grep -q 'icmp_seq=.*time[=<]' "$trace" && break; sleep .1; done
+grep -m1 'icmp_seq=.*time[=<]' "$trace"
+# Keep the old connection and change the preferred underlay source.
 ip -n "$server" -4 route add 10.98.3.5/32 dev port3
-ip -n "${spaces[3]}" -4 addr del 10.98.3.1/30 dev eth0
 ip -n "${spaces[3]}" -4 addr add 10.98.3.5/32 dev eth0
-ip -n "${spaces[3]}" -4 route add 10.98.3.2/32 dev eth0
 ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10.98.3.5
 ip -n "${spaces[3]}" -4 route get 10.97.0.1 | grep -F 'src 10.98.3.5'
+for i in {1..40}; do grep -q 'AXP QUIC local UDP socket changed' "$work/migrate.log" && break; sleep .1; done
+grep -F 'AXP QUIC local UDP socket changed' "$work/migrate.log"
+ip -n "${spaces[3]}" -4 route add 10.98.3.2/32 dev eth0
+ip -n "${spaces[3]}" -4 addr del 10.98.3.1/30 dev eth0
+ip netns exec "${spaces[3]}" ping -c 2 -i .2 -w 4 10.99.3.2
+kill -INT "$probe"
+wait "$probe"
+stats=$(grep -E 'packets transmitted, .* received' "$trace")
+printf 'QUIC migration ICMP interval_ms=200 %s\n' "$stats"
+if grep -Eq '\+[0-9]+ duplicates?' "$trace"; then exit 1; fi
+test "$(grep -c 'AXP QUIC adapter ready' "$work/migrate.log")" = 1
+quic_admin list | grep '10.99.3.1 tun3 online'
+quic_admin revoke 10.99.3.1
+for i in {1..50}; do
+    if ! kill -0 "$migrating" 2>/dev/null; then break; fi
+    sleep .1
+done
+if kill -0 "$migrating" 2>/dev/null; then cat "$work/migrate.log"; exit 1; fi
+status=0
+wait "$migrating" || status=$?
+test "$status" -eq 1
+grep -F 'authentication failed' "$work/migrate.log"
+test "$(quic_admin list | grep -c ' online ')" = 2
 install -d -m 700 "$work/revoked-identity"
 install -m 600 "$work/replacement/client.cert" "$work/replacement/client.key" "$work/revoked-identity/"
 install -m 600 "$work/server/server.cert" "$work/revoked-identity/server.cert"
@@ -231,6 +267,7 @@ ip -n "${spaces[3]}" -4 route replace 10.97.0.1/32 via 10.98.3.2 dev eth0 src 10
 ip -n "${spaces[3]}" -4 route del 10.98.3.2/32 dev eth0
 ip -n "${spaces[3]}" -4 addr del 10.98.3.5/32 dev eth0
 ip -n "$server" -4 route del 10.98.3.5/32 dev port3
+ip netns exec "${spaces[3]}" "$bin/axp" tun setup axp0 10.99.3.1/30
 if ip netns exec "${spaces[3]}" timeout 5 "$bin/axp-tun" quic-client "$work/client1" 10.97.0.1:9381 axp0; then exit 1; fi
 grep -Fx 'AXP QUIC peer unavailable' "$work/quic.log"
 ip netns exec "${spaces[1]}" ping -c 1 -W 2 10.99.1.2

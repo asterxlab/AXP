@@ -121,6 +121,13 @@ Quinn uses the shorter advertised limit, and the client sends keepalives at
 roughly one third of its configured limit. A shorter limit detects a quiet
 broken path sooner and leaves less time for a temporary outage to clear.
 
+Set `quic_migration=on` in a QUIC or Auto client profile to follow changes in
+the operating system's preferred source address to the same server. AXP
+checks once per second during an active QUIC session and asks Quinn to switch
+UDP sockets when the source changes. The peer must support QUIC migration.
+The same authenticated session and adapter can continue across the switch.
+If that path fails, the existing timeout and reconnect policy still applies.
+
 ### Adaptive server selection
 
 Set `server_selection=adaptive` with `reconnect=on` to rank endpoints after
