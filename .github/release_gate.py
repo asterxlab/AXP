@@ -16,11 +16,11 @@ def required_steps():
                 "Verify concurrent authenticated tunnel clients",
                 "Verify AXP-IP with ping and HTTP through two TUN interfaces",
             })
+            jobs[f"AXP reproducibility / {runner}"] = {
+                "Compare the tested archive with a clean build",
+            }
         jobs[f"AXP / {runner}"] = steps
-    jobs["AXP / ubuntu-24.04"].update({
-        "Test release gate",
-        "Compare Linux x64 package with an independent build",
-    })
+    jobs["AXP / ubuntu-24.04"].add("Test release gate")
     for version in range(1, 6):
         jobs[f"AXP-IP / 0.{version} / ubuntu-24.04 / both roles"] = {
             "Verify authenticated tunnels and negotiated ALPN"
