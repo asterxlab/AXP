@@ -20,6 +20,8 @@ struct Meter;
 static ALLOCATOR: Meter = Meter;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+static OPERATIONS: AtomicUsize = AtomicUsize::new(0);
+static REQUESTED: AtomicUsize = AtomicUsize::new(0);
 
 fn allocated(bytes: usize) {
     let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
@@ -32,6 +34,8 @@ unsafe impl GlobalAlloc for Meter {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
+            OPERATIONS.fetch_add(1, Relaxed);
+            REQUESTED.fetch_add(layout.size(), Relaxed);
             allocated(layout.size());
         }
         p
@@ -43,6 +47,8 @@ unsafe impl GlobalAlloc for Meter {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let p = unsafe { System.realloc(ptr, layout, size) };
         if !p.is_null() {
+            OPERATIONS.fetch_add(1, Relaxed);
+            REQUESTED.fetch_add(size, Relaxed);
             if size >= layout.size() {
                 allocated(size - layout.size());
             } else {
@@ -51,6 +57,61 @@ unsafe impl GlobalAlloc for Meter {
         }
         p
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "isolated comparison of QUIC receive allocation traffic"]
+async fn quic_receive_allocations() -> Result<()> {
+    const PACKETS: usize = 400;
+    const SIZE: usize = 96;
+    let (client, server) = endpoints(false).await?;
+    let dial = client.connect(server.local_addr()?, "axp.test")?;
+    let (sender, receiver) =
+        tokio::try_join!(dial, async { server.accept().await.unwrap().await })?;
+    let (delivered, mut packets) = tokio::sync::mpsc::channel(1);
+    let pump = tokio::spawn(quic::pump(
+        receiver,
+        |_| Ok(0),
+        move |packet| {
+            let bytes: [u8; SIZE] = packet.try_into().map_err(std::io::Error::other)?;
+            delivered.try_send(bytes).map_err(std::io::Error::other)
+        },
+    ));
+    let exchange = async |packets: &mut tokio::sync::mpsc::Receiver<[u8; SIZE]>, count: usize| {
+        let mut data = [0x5a; SIZE];
+        data[0] = 0x45;
+        data[2..4].copy_from_slice(&(SIZE as u16).to_be_bytes());
+        data[6..8].fill(0);
+        for index in 0..count {
+            data[20..22].copy_from_slice(&(index as u16).to_be_bytes());
+            let mut stream = sender.open_uni().await?;
+            stream.write_all(&data).await?;
+            stream.finish()?;
+            assert_eq!(packets.recv().await, Some(data));
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        exchange(&mut packets, 40).await?;
+        for cycle in 1..=3 {
+            let calls = OPERATIONS.load(Relaxed);
+            let requested = REQUESTED.load(Relaxed);
+            let live = LIVE.load(Relaxed);
+            PEAK.store(live, Relaxed);
+            exchange(&mut packets, PACKETS).await?;
+            println!(
+                "QUIC_RECEIVE cycle={cycle} packets={PACKETS} bytes_per_packet={SIZE} operations={} requested_bytes={} peak_delta_bytes={}",
+                OPERATIONS.load(Relaxed) - calls,
+                REQUESTED.load(Relaxed) - requested,
+                PEAK.load(Relaxed).saturating_sub(live)
+            );
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    pump.abort();
+    assert!(pump.await.unwrap_err().is_cancelled());
+    Ok(())
 }
 
 fn tcp_cycle() -> Result<()> {

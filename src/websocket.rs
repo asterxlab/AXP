@@ -27,16 +27,7 @@ A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
 
-fn path_option(options: &[OsString]) -> Result<(&str, &[OsString])> {
-    let Some((last, rest)) = options.split_last() else {
-        return Ok((DEFAULT_PATH, options));
-    };
-    let Some(path) = last
-        .to_str()
-        .and_then(|option| option.strip_prefix("--path="))
-    else {
-        return Ok((DEFAULT_PATH, options));
-    };
+fn checked_path(path: &str) -> Result<&str> {
     let valid_segment = |segment: &str| {
         !matches!(segment, "" | "." | "..")
             && segment
@@ -50,7 +41,35 @@ fn path_option(options: &[OsString]) -> Result<(&str, &[OsString])> {
     {
         return Err("invalid WebSocket path".into());
     }
-    Ok((path, rest))
+    Ok(path)
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    path: Option<&'a str>,
+    server_ca: Option<&'a str>,
+    server_name: Option<&'a str>,
+}
+
+fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
+    let mut result = Options::default();
+    for option in options {
+        let option = option.to_str().ok_or(HELP)?;
+        if let Some(path) = option.strip_prefix("--path=") {
+            if result.path.replace(checked_path(path)?).is_some() {
+                return Err("duplicate --path".into());
+            }
+        } else if let Some(file) = option.strip_prefix("--server-ca=").filter(|_| client) {
+            if file.is_empty() || result.server_ca.replace(file).is_some() {
+                return Err("expected one DER CA file after --server-ca=".into());
+            }
+        } else if client && !option.starts_with('-') && result.server_name.is_none() {
+            result.server_name = Some(tls::profile_server_name(Some(option))?);
+        } else {
+            return Err(HELP.into());
+        }
+    }
+    Ok(result)
 }
 
 fn config() -> WebSocketConfig {
@@ -112,20 +131,6 @@ fn client_target(address: &str) -> Result<(Vec<SocketAddr>, &str)> {
     let port: u16 = port.parse()?;
     let addresses: Vec<_> = (name, port).to_socket_addrs()?.collect();
     Ok((addresses, name))
-}
-
-fn client_ca_option(options: &[OsString]) -> Result<(Option<&str>, &[OsString])> {
-    let Some((last, rest)) = options.split_last() else {
-        return Ok((None, options));
-    };
-    match last
-        .to_str()
-        .and_then(|arg| arg.strip_prefix("--server-ca="))
-    {
-        Some("") => Err("expected a DER CA file after --server-ca=".into()),
-        Some(file) => Ok((Some(file), rest)),
-        None => Ok((None, options)),
-    }
 }
 
 fn connect(addresses: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
@@ -278,16 +283,12 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     };
     let identity = Path::new(identity);
     let address = address.to_str().ok_or("invalid endpoint")?;
-    let (server_ca, options) = if role == "client" {
-        client_ca_option(options)?
-    } else {
-        (None, options)
-    };
-    let (path, options) = path_option(options)?;
+    let options = parse_options(options, role == "client")?;
+    let path = options.path.unwrap_or(DEFAULT_PATH);
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    match (role.to_str(), options) {
-        (Some("server"), []) => {
+    match role.to_str() {
+        Some("server") => {
             let endpoint: SocketAddr = address.parse()?;
             let tls = tls::server(identity)?;
             let listener = TcpListener::bind(endpoint)?;
@@ -295,15 +296,10 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
             let wire = accept(listener.accept()?.0, path, tls)?;
             bridge(wire, false, &mut input, &mut output)
         }
-        (Some("client"), [] | [_]) => {
+        Some("client") => {
             let (addresses, default_name) = client_target(address)?;
-            let name = match options.first() {
-                Some(name) => {
-                    tls::profile_server_name(Some(name.to_str().ok_or("invalid server name")?))?
-                }
-                None => default_name,
-            };
-            let (tls, _) = match server_ca {
+            let name = options.server_name.unwrap_or(default_name);
+            let (tls, _) = match options.server_ca {
                 Some(file) => {
                     tls::tunnel_client_ca(identity, name, tls::read_der(Path::new(""), file)?)?
                 }
@@ -447,13 +443,20 @@ mod tests {
             "/axp%2fvpn",
             "/axp\r\n",
         ] {
-            assert!(path_option(&[format!("--path={invalid}").into()]).is_err());
+            assert!(checked_path(invalid).is_err());
         }
-        let options = ["axp.test".into(), "--path=/gateway/v1.0".into()];
-        let (path, remaining) = path_option(&options)?;
-        assert_eq!(path, "/gateway/v1.0");
-        assert_eq!(remaining, &options[..1]);
-        assert_eq!(path_option(&[])?.0, DEFAULT_PATH);
+        let options = [
+            "--server-ca=ca.cert".into(),
+            "--path=/gateway/v1.0".into(),
+            "axp.test".into(),
+        ];
+        let parsed = parse_options(&options, true)?;
+        assert_eq!(parsed.path, Some("/gateway/v1.0"));
+        assert_eq!(parsed.server_ca, Some("ca.cert"));
+        assert_eq!(parsed.server_name, Some("axp.test"));
+        assert!(parse_options(&options, false).is_err());
+        assert!(parse_options(&["--path=/axp".into(), "--path=/gateway".into()], true).is_err());
+        assert_eq!(parse_options(&[], false)?.path, None);
         Ok(())
     }
 

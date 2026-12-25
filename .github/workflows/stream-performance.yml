@@ -8,6 +8,7 @@ on:
       - '.github/stream-metrics.jq'
       - '.github/tun-load.py'
       - '.github/tun.sh'
+      - 'tests/session_heap.rs'
 
 permissions:
   contents: read
@@ -61,6 +62,20 @@ jobs:
             echo '::error::Expected three distinct axp-tun binaries'
             exit 1
           fi
+      - name: Compare allocation traffic for QUIC stream receive
+        run: |
+          for variant in SEND_REUSE RECEIVE_REUSE; do
+            source_dir="$RUNNER_TEMP/axp-source-$variant"
+            cp tests/session_heap.rs "$source_dir/tests/"
+            cargo +stable test --release --locked --manifest-path "$source_dir/Cargo.toml" \
+              --target-dir "$RUNNER_TEMP/axp-stream-build-$variant" --test session_heap \
+              quic_receive_allocations -- --ignored --exact --nocapture |
+              tee "target/stream-performance/allocations-$variant.log"
+            test "$(grep -c '^QUIC_RECEIVE ' "target/stream-performance/allocations-$variant.log")" -eq 3
+            while IFS= read -r row; do
+              printf '::notice title=QUIC receive allocations::%s %s\n' "$variant" "$row"
+            done < <(grep '^QUIC_RECEIVE ' "target/stream-performance/allocations-$variant.log")
+          done
       - name: Run each revision on the same private link workload
         run: |
           variants=(BASELINE SEND_REUSE RECEIVE_REUSE)

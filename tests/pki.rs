@@ -170,7 +170,11 @@ fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
         .stderr(std::process::Stdio::piped())
         .spawn()?;
     let outcome = (|| -> axp_lab::Result<()> {
-        use std::io::BufRead;
+        use std::{
+            io::{self, BufRead},
+            net::{Shutdown, TcpListener, TcpStream},
+            time::{Duration, Instant},
+        };
 
         let mut ready = String::new();
         let mut diagnostics = std::io::BufReader::new(gateway.stderr.take().unwrap());
@@ -179,16 +183,52 @@ fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
             .trim_end()
             .strip_prefix("READY ")
             .ok_or("WSS gateway did not start")?;
+        let origin = address.parse()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let endpoint = listener.local_addr()?.to_string();
+        let relay = std::thread::spawn(move || -> axp_lab::Result<(u64, u64)> {
+            let limit = Duration::from_secs(5);
+            let deadline = Instant::now() + limit;
+            let downstream = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            downstream.set_nonblocking(false)?;
+            let upstream = TcpStream::connect_timeout(&origin, limit)?;
+            for socket in [&downstream, &upstream] {
+                socket.set_read_timeout(Some(limit))?;
+                socket.set_write_timeout(Some(limit))?;
+            }
+            let forward = |mut from: &TcpStream, mut to: &TcpStream| -> io::Result<u64> {
+                let result = io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Write);
+                result
+            };
+            std::thread::scope(|scope| {
+                let request = scope.spawn(|| forward(&downstream, &upstream));
+                let response = forward(&upstream, &downstream);
+                Ok((request.join().unwrap()?, response?))
+            })
+        });
         let client = Command::new(binary)
             .current_dir(&root)
             .args([
                 "websocket",
                 "client",
                 "wss",
-                address,
-                "axp.test",
-                "--path=/gateway",
+                &endpoint,
                 "--server-ca=ca/ca.cert",
+                "--path=/gateway",
+                "axp.test",
             ])
             .stdin(std::process::Stdio::null())
             .output()?;
@@ -198,6 +238,8 @@ fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
         if !gateway.wait()?.success() {
             return Err("WSS gateway exited with an error".into());
         }
+        let (forwarded, returned) = relay.join().unwrap()?;
+        assert!(forwarded > 0 && returned > 0);
         Ok(())
     })();
     if outcome.is_err() {
