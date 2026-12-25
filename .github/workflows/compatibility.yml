@@ -163,9 +163,16 @@ jobs:
         timeout-minutes: 1
         shell: bash
         run: |
-          sudo unshare --net python3 -B .github/network-faults.py --delay-ms 150 --gap 3 |
-            tee target/network-fault-replay.json
-          printf '::notice title=Network fault replay::%s\n' "$(cat target/network-fault-replay.json)"
+          if sudo unshare --net python3 -B .github/network-faults.py --delay-ms 150 --gap 3 > target/network-fault-replay.json 2>"$RUNNER_TEMP/network-fault-error.log"; then
+            printf '::notice title=Network fault replay::%s\n' "$(cat target/network-fault-replay.json)"
+          else
+            details=$(tail -c 2000 "$RUNNER_TEMP/network-fault-error.log")
+            details=${details//'%'/'%25'}
+            details=${details//$'\r'/'%0D'}
+            details=${details//$'\n'/'%0A'}
+            printf '::error file=.github/network-faults.py::%s\n' "$details"
+            exit 1
+          fi
       - name: Compare QUIC streams and DATAGRAM on a constrained link
         if: runner.os == 'Linux'
         timeout-minutes: 2

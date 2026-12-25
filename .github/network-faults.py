@@ -68,7 +68,7 @@ def replay(delay_ms, gap):
         after_loss = receive()
 
         sent = list(range(10, 10 + 2 * gap))
-        with netem("gap", str(gap), "delay", f"{delay_ms}ms"):
+        with netem("delay", f"{delay_ms}ms", "reorder", "100%", "gap", str(gap)):
             for seq in sent:
                 send(seq)
             reordered = [receive() for _ in sent]
