@@ -1,5 +1,6 @@
 """Pair historical and current Windows tunnel binaries on loopback."""
 from contextlib import ExitStack
+import ipaddress
 from pathlib import Path
 import shutil
 import socket
@@ -63,24 +64,30 @@ def adapter(index):
     return [f"AXPCompat{index}", f"10.241.{index}.1/30", f"fd71:{index}::{index}/64"]
 
 
-def wait_addresses(index, proc):
+def wait_adapter(index, proc):
     # The adapter can start exchanging TLS records while Windows is still
     # checking its IPv6 address. Wait for both configured source addresses.
     name, ipv4, ipv6 = adapter(index)
+    prefixes = [str(ipaddress.ip_interface(cidr).network) for cidr in (ipv4, ipv6)]
     command = f"""
     $ErrorActionPreference = 'Stop'
     $expected = @('{ipv4.split('/')[0]}', '{ipv6.split('/')[0]}')
+    $prefixes = @('{prefixes[0]}', '{prefixes[1]}')
     $end = [DateTime]::UtcNow.AddSeconds(25)
     do {{
-        $addresses = @(Get-NetIPAddress -InterfaceAlias '{name}' |
+        $addresses = @(Get-NetIPAddress -InterfaceAlias '{name}' -ErrorAction SilentlyContinue |
             Where-Object {{ $_.IPAddress -in $expected }})
-        if (@($addresses | Where-Object AddressState -eq Preferred).Count -eq 2) {{
+        $routes = @(Get-NetRoute -InterfaceAlias '{name}' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+            Where-Object {{ $_.DestinationPrefix -in $prefixes }})
+        if (@($addresses | Where-Object AddressState -eq Preferred).Count -eq 2 -and
+            @($routes.DestinationPrefix | Sort-Object -Unique).Count -eq 2) {{
             exit 0
         }}
         Start-Sleep -Milliseconds 200
     }} while ([DateTime]::UtcNow -lt $end)
     $addresses | Format-Table InterfaceAlias, IPAddress, AddressState
-    throw 'Adapter addresses did not become preferred'
+    $routes | Format-Table InterfaceAlias, DestinationPrefix, NextHop
+    throw 'Adapter addresses or on-link routes did not become ready'
     """
     try:
         subprocess.run(["powershell.exe", "-NoProfile", "-Command", command],
@@ -143,8 +150,8 @@ def run(version, role_filter):
                 else:
                     for proc in (client, server):
                         ready(proc, "AXP adapter ready (AXP-IP/0.5)")
-                    wait_addresses(left, client)
-                    wait_addresses(right, server)
+                    wait_adapter(left, client)
+                    wait_adapter(right, server)
                     try:
                         for ipv6 in (False, True):
                             verify_direction(left, right, ipv6)
