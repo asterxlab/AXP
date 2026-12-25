@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $# -ne 0 && ( $# -ne 2 || "${1:-}" != --soak-seconds || ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ ) ]]; then
+    echo "Usage: bash .github/tun-peers.sh [--soak-seconds 1..86400]" >&2
+    exit 2
+fi
+if (( ${2:-0} > 86400 )); then exit 2; fi
 work=$(mktemp -d)
 bin=$(realpath "${AXP_BIN_DIR:-target/release}")
 server=axs-${work##*.}
@@ -38,6 +43,12 @@ for i in 1 2 3; do
     echo "10.99.$i.1 tun$i client$i/client.cert" >>"$work/peers"
 done
 cp "$work/peers" "$work/all"
+
+if [[ ${1:-} == --soak-seconds ]]; then
+    python3 -B .github/tun-peer-soak.py "$bin" "$work" "$server" "${spaces[1]}" "$2"
+    exit
+fi
+
 # Provision TUNs as root, then serve two peers with no privilege in the worker.
 chmod 711 "$work"
 attached="$work/attached"

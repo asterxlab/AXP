@@ -175,6 +175,7 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - CSV lưu pha đo và số descriptor Linux theo từng mẫu, dùng cùng phép đo cho mốc trước tải, làm nóng và sau khi nghỉ. Các cột mới nằm cuối dòng. [Theo dõi tài nguyên](src/resources/mod.rs)
   - CSV cảnh báo khi RSS vượt mốc làm nóng trên 8 MiB trong năm mẫu liên tiếp, kể cả khi RSS đã đi ngang sau khi vượt ngưỡng. Cảnh báo cũ theo chuỗi tăng vẫn được ghi. [Theo dõi tài nguyên](src/resources/mod.rs)
   - Workflow endurance cho chọn 1 phút, 2 giờ hoặc 5 giờ với 1, 4, 8 hoặc 16 client loopback. Artifact lưu CSV cùng commit, runner, thời lượng và số client. Bài có hủy phiên và thu hồi thiết bị trong 24 giờ vẫn còn mở. [Workflow](.github/workflows/endurance.yml)
+  - Bài soak QUIC trên namespace thử riêng lặp chu kỳ kết nối, hủy từ client, kết nối lại, thu hồi và từ chối chứng chỉ đã thu hồi. JSONL lưu RSS, luồng và descriptor của cùng tiến trình server. Ngưỡng sau làm nóng là RSS tăng tối đa 8 MiB, luồng tăng tối đa 2 và descriptor không tăng. CI chạy lượt ngắn, còn lượt 24 giờ. [Bài đo](.github/tun-peer-soak.py)
 
 ## P2 · Đánh giá transport trước khi chọn
 

@@ -264,6 +264,33 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: python .github/multi_server.py --netns
+      - name: Sample a QUIC peer lifecycle under repeated revocation
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/axp-peer-soak.log"
+          if ! sudo bash .github/tun-peers.sh --soak-seconds 12 > "$log" 2>&1; then
+            cat "$log"
+            details=$(tail -c 2800 "$log")
+            details=${details//'%'/'%25'}
+            details=${details//$'\r'/'%0D'}
+            details=${details//$'\n'/'%0A'}
+            printf '::error title=QUIC peer lifecycle soak::%s\n' "$details"
+            exit 1
+          fi
+          cat "$log"
+          grep -F '{"scenario": "quic_peer_soak"' "$log" > target/quic-peer-soak.jsonl
+          result=$(grep -F '{"scenario": "quic_peer_soak_result"' "$log")
+          printf '::notice title=QUIC peer lifecycle soak::%s\n' "$result"
+      - name: Retain QUIC peer lifecycle samples
+        if: runner.os == 'Linux' && hashFiles('target/quic-peer-soak.jsonl') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quic-peer-soak-${{ matrix.runner }}
+          path: target/quic-peer-soak.jsonl
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify Windows TCP and QUIC over Wintun
         if: runner.os == 'Windows'
         timeout-minutes: 4
