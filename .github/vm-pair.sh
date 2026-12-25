@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Prepare two private initramfs images. QEMU itself runs without privileges.
+# Prepare private initramfs images. QEMU itself runs without privileges.
 set -euo pipefail
+mode=${1:-pair}
+case "$mode" in pair|failover) ;; *) exit 2 ;; esac
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -11,9 +13,17 @@ sudo cat "/boot/vmlinuz-$kernel" > "$work/kernel"
 "$bin/axp-server" init-peer "$work/server"
 cp "$work/server/server.cert" "$work/client/"
 cp "$work/client/client.cert" "$work/server/"
+roles=(client server)
+if [[ "$mode" == failover ]]; then
+    "$bin/axp-server" init-peer "$work/backup"
+    cp "$work/backup/server.cert" "$work/client/backup.cert"
+    cp "$work/client/client.cert" "$work/backup/"
+    roles+=(backup)
+fi
 root=$work/root
-mkdir -p "$root"/{bin,dev,sys,proc,tmp}
+mkdir -p "$root"/{bin,dev,sys,proc,run,tmp}
 install -m 755 .github/vm-init.sh "$root/init"
+if [[ "$mode" == failover ]]; then touch "$root/failover"; fi
 cp "$(command -v busybox)" "$root/bin/busybox"
 for command in "$bin/axp-tun" "$(command -v ip)" "$(command -v ping)"; do
     cp "$command" "$root/bin/"
@@ -36,10 +46,10 @@ for driver in virtio_pci virtio_net tun; do
         echo "insmod /$name" >> "$root/modules"
     done
 done
-for role in client server; do
+for role in "${roles[@]}"; do
     echo "$role" > "$root/role"
     mv "$work/$role" "$root/identity"
     (cd "$root"; find . -print0 | cpio --null -o -H newc --quiet) > "$work/$role.img"
     mv "$root/identity" "$work/$role"
 done
-python3 .github/vm-pair.py "$work"
+python3 -B .github/vm-pair.py "$work" "$mode"

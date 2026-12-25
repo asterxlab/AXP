@@ -1,5 +1,6 @@
-"""Boot independent Linux guests on one private Ethernet link without host ports."""
+"""Boot independent Linux guests on private Ethernet links without host ports."""
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import re
 import socket
@@ -16,26 +17,118 @@ def stop(proc):
     proc.wait(timeout=10)
 
 
-def boot(role, link, mac, stack):
+def boot(role, links, stack):
     log = stack.enter_context((work / f"{role}.log").open("wb"))
-    proc = sp.Popen([
+    command = [
         "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
         "-m", "512", "-nodefaults", "-display", "none", "-no-reboot",
         "-serial", "stdio", "-kernel", str(work / "kernel"),
         "-append", "console=ttyS0 quiet panic=1 net.ifnames=0 random.trust_cpu=on",
         "-initrd", str(work / f"{role}.img"),
-        "-netdev", f"socket,id=link,fd={link.fileno()}",
-        "-device", f"virtio-net-pci,netdev=link,mac=52:54:00:73:00:{mac}",
-    ], stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT, pass_fds=(link.fileno(),))
+    ]
+    for index, (link, mac) in enumerate(links):
+        command += [
+            "-netdev", f"socket,id=link{index},fd={link.fileno()}",
+            "-device", f"virtio-net-pci,netdev=link{index},addr={3 + index},mac=52:54:00:73:00:{mac}",
+        ]
+    proc = sp.Popen(command, stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT,
+                    pass_fds=tuple(link.fileno() for link, _ in links))
     stack.callback(stop, proc)
     return proc
+
+
+def serial(proc, text):
+    proc.stdin.write(f"{text}\n".encode())
+    proc.stdin.flush()
+
+
+def read_log(role):
+    return (work / f"{role}.log").read_text(errors="replace")
+
+
+def failover():
+    with ExitStack() as stack:
+        primary_link, client_primary = socket.socketpair()
+        backup_link, client_backup = socket.socketpair()
+        with primary_link, client_primary, backup_link, client_backup:
+            primary = boot("server", [(primary_link, "02")], stack)
+            backup = boot("backup", [(backup_link, "04")], stack)
+            client = boot("client", [(client_primary, "01"), (client_backup, "03")], stack)
+        try:
+            def wait_for(predicate, seconds):
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    if backup.poll() is not None or client.poll() is not None:
+                        raise RuntimeError("backup or client guest exited")
+                    result = predicate()
+                    if result:
+                        return result
+                    time.sleep(0.05)
+                raise TimeoutError("timed out waiting for VM failover evidence")
+
+            wait_for(lambda: ("WAIT failover" in read_log("client")
+                              and "READY 10.73.0.2:933" in read_log("server")
+                              and "READY 10.73.4.2:933" in read_log("backup")), 140)
+            boot_ids = {re.search(rf"BOOT {role} ([a-f0-9-]{{36}})", read_log(role))[1]
+                        for role in ("client", "server", "backup")}
+            if len(boot_ids) != 3:
+                raise RuntimeError("expected three independent kernel boot IDs")
+
+            def replies(log):
+                return [int(seq) for seq in re.findall(
+                    r"^\d+ bytes from 10\.73\.1\.2: icmp_seq=(\d+)", log, re.MULTILINE
+                )]
+
+            def ready_on_primary():
+                sequences = replies(read_log("client"))
+                return sequences if len(sequences) >= 3 else None
+
+            serial(client, "failover")
+            before = wait_for(ready_on_primary, 12)
+            if primary.poll() is not None or "Trying server 2 of 2" in read_log("client"):
+                raise RuntimeError("client did not establish the initial tunnel on the primary")
+            outage = time.monotonic()
+            stop(primary)
+
+            def recovered():
+                log = read_log("client")
+                before_switch, _, after_switch = log.partition("Trying server 2 of 2")
+                if "QUIC adapter ready" in before_switch:
+                    _, ready, backup_log = after_switch.partition("QUIC adapter ready")
+                    if ready and (sequences := replies(backup_log)):
+                        return sequences[0], replies(log)
+                return None
+
+            first, after = wait_for(recovered, 25)
+            restored = time.monotonic()
+            missed = sum(seq not in after for seq in range(before[-1] + 1, first))
+            setup = re.search(r"server=2 setup_recovery_ms=(\d+)", read_log("client"))
+            if missed == 0 or len(set(after)) != len(after) or setup is None:
+                raise RuntimeError("expected missed probes, no duplicates and measured recovery")
+            serial(client, "finish")
+            wait_for(lambda: "PASS client failover" in read_log("client"), 5)
+            print(json.dumps(dict(
+                scenario="quic_vm_power_loss", guests=len(boot_ids), interval_ms=200,
+                last_primary_sample=before[-1], first_backup_sample=first,
+                missed_between_samples=missed,
+                outage_to_observed_echo_ms=round((restored - outage) * 1000),
+                setup_recovery_ms=int(setup[1]), adapter_preserved=True, duplicates=0,
+            )), flush=True)
+        finally:
+            for role in ("server", "backup", "client"):
+                print(role, read_log(role)[-5000:])
+
+
+if len(sys.argv) > 2 and sys.argv[2] == "failover":
+    failover()
+    sys.exit(0)
 
 
 with ExitStack() as stack:
     left, right = socket.socketpair()
     with left, right:
-        server = boot("server", left, "02", stack)
-        client = boot("client", right, "01", stack)
+        server = boot("server", [(left, "02")], stack)
+        client = boot("client", [(right, "01")], stack)
     started = set()
     deadline = time.monotonic() + 180
     try:
@@ -47,8 +140,7 @@ with ExitStack() as stack:
             for transport, port in [("tcp", 931), ("quic", 932)]:
                 if (transport not in started and f"WAIT {transport}" in logs["client"]
                         and f"READY 10.73.0.2:{port}" in logs["server"]):
-                    client.stdin.write(f"{transport}\n".encode())
-                    client.stdin.flush()
+                    serial(client, transport)
                     started.add(transport)
             if all(f"PASS {role} {mode}" in log for role, log in logs.items()
                    for mode in ("tcp", "quic")):

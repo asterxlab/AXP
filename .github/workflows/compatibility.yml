@@ -403,3 +403,20 @@ jobs:
       - name: Verify TCP and QUIC between virtual machines
         timeout-minutes: 5
         run: bash .github/vm-pair.sh
+      - name: Measure QUIC failover after powering off the primary guest
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/axp-vm-failover.log"
+          if ! bash .github/vm-pair.sh failover > "$log" 2>&1; then
+            cat "$log"
+            details=$(tail -c 2800 "$log")
+            details=${details//'%'/'%25'}
+            details=${details//$'\r'/'%0D'}
+            details=${details//$'\n'/'%0A'}
+            printf '::error title=Virtual machine failover::%s\n' "$details"
+            exit 1
+          fi
+          cat "$log"
+          result=$(grep -F '{"scenario": "quic_vm_power_loss"' "$log")
+          printf '::notice title=Virtual machine failover::%s\n' "$result"

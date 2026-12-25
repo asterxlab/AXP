@@ -8,6 +8,60 @@ mount -t devtmpfs devtmpfs /dev
 trap 'echo GUEST_FAILED; poweroff -f' EXIT
 . /modules
 role=$(cat /role)
+if [ -f /failover ]; then
+    umask 077
+    ip link set lo up
+    case "$role" in
+        client)
+            ip addr add 10.73.0.1/30 dev eth0
+            ip addr add 10.73.4.1/30 dev eth1
+            ip link set eth1 up
+            ;;
+        server) ip addr add 10.73.0.2/30 dev eth0 ;;
+        backup) ip addr add 10.73.4.2/30 dev eth0 ;;
+    esac
+    ip link set eth0 up
+    echo "BOOT $role $(cat /proc/sys/kernel/random/boot_id)"
+    if [ "$role" != client ]; then
+        axp-tun setup axp0 10.73.1.2/30
+        endpoint=10.73.0.2:933
+        if [ "$role" = backup ]; then endpoint=10.73.4.2:933; fi
+        axp-tun quic-server /identity "$endpoint" axp0
+        exit 1
+    fi
+    cat >/profile <<'EOF'
+interface=axp0
+identity=identity
+address=10.73.1.1/32
+routes=10.73.1.2/32
+server=10.73.0.2:933
+backup_servers=10.73.4.2:933@backup.cert
+transport=quic
+server_selection=adaptive
+quic_idle_timeout=5
+reconnect=on
+EOF
+    echo "WAIT failover"
+    read -r start < /dev/ttyS0
+    test "$start" = failover
+    axp-tun connect /profile &
+    pid=$!
+    for i in $(seq 1 100); do
+        kill -0 "$pid"
+        if ip -o link show axp0 >/dev/null 2>&1; then break; fi
+        sleep .1
+    done
+    index=$(ip -o link show axp0 | cut -d: -f1)
+    ping -n -i 0.2 -w 35 -s 128 10.73.1.2 &
+    probe=$!
+    read -r finish < /dev/ttyS0
+    test "$finish" = finish
+    kill -0 "$pid" "$probe"
+    test "$index" = "$(ip -o link show axp0 | cut -d: -f1)"
+    echo "PASS client failover"
+    while :; do sleep 1; done
+fi
+
 local_ip=1
 remote_ip=2
 if [ "$role" = server ]; then local_ip=2; remote_ip=1; fi
