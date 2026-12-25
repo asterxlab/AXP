@@ -22,6 +22,7 @@ use std::{
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
 const IDLE_SEND_BUFFERS: usize = 4;
+const DATAGRAM_RECEIVE_BATCH: usize = 4;
 
 /// Application-level stream work left at shutdown. Excludes datagrams,
 /// transport buffers and streams already handed off to Quinn with FIN.
@@ -396,6 +397,8 @@ async fn pump_reserved(
     mut reserved: Vec<quinn::SendStream>,
     report: Option<oneshot::Sender<ShutdownReport>>,
 ) -> Result<()> {
+    use std::task::{Context, Poll, Waker};
+
     let mut pending = Pending::default();
     pending.report = report;
     let pending = Arc::new(pending);
@@ -411,6 +414,16 @@ async fn pump_reserved(
             data=conn.read_datagram()=>{
                 let data=data?;
                 write(Payload::parse(&data)?.bytes())?;
+                // Drain only ready packets, then let other branches compete
+                // again even when the DATAGRAM receive queue stays full.
+                for _ in 1..DATAGRAM_RECEIVE_BATCH {
+                    let next = std::pin::pin!(conn.read_datagram());
+                    let Poll::Ready(data) = next.poll(&mut Context::from_waker(Waker::noop())) else {
+                        break;
+                    };
+                    let data = data?;
+                    write(Payload::parse(&data)?.bytes())?;
+                }
             }
             stream=conn.accept_uni(),if inbound.len()<QUIC_STREAMS as usize=>{
                 let stream=stream?;

@@ -1245,7 +1245,9 @@ async fn shared_device_write_failure_does_not_replay_packets() -> Result<()> {
             let (_client, _server, c, s) = pair(false, false).await?;
             let (tx, rx) = tokio::sync::oneshot::channel();
             if datagram {
-                c.send_datagram(data.clone().into())?;
+                for _ in 0..4 {
+                    c.send_datagram(data.clone().into())?;
+                }
             } else {
                 let mut stream = c.open_uni().await?;
                 stream.write_all(&data).await?;
