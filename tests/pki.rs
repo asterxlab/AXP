@@ -5,6 +5,100 @@ use axp_lab::{
 use std::{fs, process::Command};
 
 #[test]
+fn provisioned_peers_authenticate_again_on_tcp_and_quic() -> axp_lab::Result<()> {
+    use axp_lab::quic;
+    use rustls::{HandshakeKind, SignatureScheme, client::ResolvesClientCert, sign::CertifiedKey};
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    #[derive(Debug)]
+    struct ClientIdentity {
+        inner: Arc<dyn ResolvesClientCert>,
+        calls: AtomicUsize,
+    }
+
+    impl ResolvesClientCert for ClientIdentity {
+        fn resolve(
+            &self,
+            roots: &[&[u8]],
+            schemes: &[SignatureScheme],
+        ) -> Option<Arc<CertifiedKey>> {
+            let identity = self.inner.resolve(roots, schemes);
+            if identity.is_some() {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+            }
+            identity
+        }
+
+        fn has_certs(&self) -> bool {
+            self.inner.has_certs()
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("axp-full-handshake-{}", std::process::id()));
+    tls::initialize(&dir)?;
+    let (mut client, name) = tls::tunnel_client(&dir, None, "axp.test")?;
+    let identity = Arc::new(ClientIdentity {
+        inner: client.client_auth_cert_resolver.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    Arc::make_mut(&mut client).client_auth_cert_resolver = identity.clone();
+    let server = tls::server_for_peers(&dir, std::iter::once(fs::read(dir.join("client.cert"))?))?;
+    assert!(!client.enable_early_data);
+    assert_eq!(server.max_early_data_size, 0);
+    assert_eq!(server.send_tls13_tickets, 0);
+    assert_eq!(server.max_tls13_tickets, 0);
+    assert!(!server.session_storage.can_cache());
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let tcp_server = Mode::Ipv4.server(server.clone());
+    for _ in 0..2 {
+        let incoming = listener.try_clone()?;
+        let config = tcp_server.clone();
+        let worker = std::thread::spawn(move || tcp::accept(config, incoming.accept()?.0));
+        let local = tcp::dial(client.clone(), addr, name.clone(), Mode::Ipv4);
+        let remote = worker.join().unwrap();
+        for (peer, _) in [local?, remote?] {
+            assert_eq!(peer.handshake_kind(), Some(HandshakeKind::Full));
+            assert!(peer.peer_certificates().is_some());
+        }
+    }
+    assert_eq!(identity.calls.load(Ordering::Relaxed), 2);
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let server = quic::server("127.0.0.1:0".parse()?, server)?;
+            let client = quic::client("127.0.0.1:0".parse()?, client)?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                for attempt in 1..=2 {
+                    let dial = client.connect(server.local_addr()?, "axp.test")?;
+                    let (local, remote) =
+                        tokio::try_join!(dial, async { server.accept().await.unwrap().await })?;
+                    assert!(local.peer_identity().is_some());
+                    assert!(remote.peer_identity().is_some());
+                    assert_eq!(identity.calls.load(Ordering::Relaxed), 2 + attempt);
+                    local.close(0u32.into(), b"done");
+                    let _ = remote.closed().await;
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })
+            .await??;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })?;
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn offline_issuance_and_mutual_tls() -> axp_lab::Result<()> {
     let root = std::env::temp_dir().join(format!("axp-pki-{}", std::process::id()));
     fs::create_dir(&root)?;

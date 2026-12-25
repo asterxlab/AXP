@@ -155,6 +155,15 @@ mod tests {
                 io::ErrorKind::TimedOut
             );
         }
+
+        let reconnect = start + 8 * s;
+        let mut successor = Heartbeat::new(reconnect, s, 3 * s).unwrap();
+        assert!(successor.received(reconnect, &Frame::Pong(2)).is_err());
+        assert_eq!(successor.remaining(reconnect), s);
+        assert!(matches!(
+            successor.tick(reconnect + s).unwrap(),
+            Some(Control::Ping(1))
+        ));
     }
 
     #[test]

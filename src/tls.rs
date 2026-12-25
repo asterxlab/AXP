@@ -84,6 +84,7 @@ fn configs_with_provider(
         (server_cert.clone(), server_key),
         trust(client_cert.clone())?,
         provider.clone(),
+        SessionPolicy::Lab,
     )?;
     let client = client_with_roots(
         if wrong_client {
@@ -97,6 +98,7 @@ fn configs_with_provider(
             server_cert
         })?,
         provider,
+        SessionPolicy::Lab,
     )?;
     Ok((client, server))
 }
@@ -240,7 +242,7 @@ pub(crate) fn tunnel_client_transition_with_provider(
         roots.add(bytes.into())?;
     }
     Ok((
-        client_with_roots(load(dir, "client")?, roots, provider)?,
+        client_with_roots(load(dir, "client")?, roots, provider, SessionPolicy::Full)?,
         name,
     ))
 }
@@ -262,7 +264,12 @@ pub(crate) fn tunnel_client_ca_with_provider(
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     Ok((
-        client_with_roots(load(dir, "client")?, trust(ca.into())?, provider)?,
+        client_with_roots(
+            load(dir, "client")?,
+            trust(ca.into())?,
+            provider,
+            SessionPolicy::Full,
+        )?,
         name,
     ))
 }
@@ -277,7 +284,12 @@ fn server_config(
     (server_cert, server_key): Identity,
     client_cert: CertificateDer<'static>,
 ) -> Result<Arc<ServerConfig>> {
-    server_with_roots((server_cert, server_key), trust(client_cert)?, provider())
+    server_with_roots(
+        (server_cert, server_key),
+        trust(client_cert)?,
+        provider(),
+        SessionPolicy::Full,
+    )
 }
 
 fn client_verifier(
@@ -447,19 +459,35 @@ pub fn peer_server_identity(
     }
     let identity = load(dir, "server")?;
     let leaf = identity.0.as_ref().to_vec();
-    Ok((server_with_roots(identity, roots, provider())?, leaf))
+    Ok((
+        server_with_roots(identity, roots, provider(), SessionPolicy::Full)?,
+        leaf,
+    ))
+}
+
+// Keep ticket-based resumption available to synthetic Lab measurements.
+enum SessionPolicy {
+    Full,
+    Lab,
 }
 
 fn server_with_roots(
     (server_cert, server_key): Identity,
     roots: RootCertStore,
     provider: Arc<CryptoProvider>,
+    policy: SessionPolicy,
 ) -> Result<Arc<ServerConfig>> {
     let verifier = client_verifier(roots, provider.clone())?;
-    let server = ServerConfig::builder_with_provider(provider)
+    let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![server_cert], server_key)?;
+    if matches!(policy, SessionPolicy::Full) {
+        server.send_tls13_tickets = 0;
+        server.max_tls13_tickets = 0;
+        server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        server.max_early_data_size = 0;
+    }
 
     Ok(Arc::new(server))
 }
@@ -467,18 +495,28 @@ fn client_config(
     (cert, key): Identity,
     server_cert: CertificateDer<'static>,
 ) -> Result<Arc<ClientConfig>> {
-    client_with_roots((cert, key), trust(server_cert)?, provider())
+    client_with_roots(
+        (cert, key),
+        trust(server_cert)?,
+        provider(),
+        SessionPolicy::Full,
+    )
 }
 
 fn client_with_roots(
     (cert, key): Identity,
     roots: RootCertStore,
     provider: Arc<CryptoProvider>,
+    policy: SessionPolicy,
 ) -> Result<Arc<ClientConfig>> {
-    let client = ClientConfig::builder_with_provider(provider)
+    let mut client = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
         .with_client_auth_cert(vec![cert], key)?;
+    if matches!(policy, SessionPolicy::Full) {
+        client.resumption = rustls::client::Resumption::disabled();
+        client.enable_early_data = false;
+    }
     Ok(Arc::new(client))
 }
 
@@ -498,6 +536,7 @@ mod tests {
             (client_cert.clone(), client_key),
             trust(server_cert.clone())?,
             ClientCrypto::profile(Some("secp256r1"))?.0,
+            SessionPolicy::Full,
         )?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -507,6 +546,7 @@ mod tests {
                 (server_cert.clone(), server_key.clone_key()),
                 trust(client_cert.clone())?,
                 required_kx_provider(server_group)?,
+                SessionPolicy::Full,
             )?;
             let matches = server_group == group;
             let listener = TcpListener::bind("127.0.0.1:0")?;

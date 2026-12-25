@@ -103,6 +103,12 @@ certificate rotation takes effect on a new authenticated connection.
 
 A transient transport failure advances to the next endpoint while retaining the
 adapter and configured guard. Certificate validation failures stop selection.
+Provisioned TCP and QUIC peers perform a full mutual TLS 1.3 handshake on each
+new connection. Their configurations disable session tickets and 0-RTT.
+An AXP-IP session answers each PING, accepts each outstanding PONG once and
+acknowledges a peer CLOSE once. A new connection starts with fresh control
+state. IP packets are delivered individually, with duplicate handling left to
+the protocols carried inside the tunnel.
 With reconnect off, selection ends after one pass. With reconnect on, exhausted
 rounds restart at the primary after a delay that doubles from 1 to 30 seconds.
 A healthy backup remains active. Switching creates a new session and packets in
