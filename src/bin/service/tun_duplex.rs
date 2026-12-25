@@ -3,8 +3,7 @@ use axp_core::ip::{self, Packet};
 use axp_lab::Result;
 use axp_lab::failover::{Observation, SessionHeartbeat};
 use axp_lab::transport::{DuplexIo, IncompleteShutdown, SessionClock};
-use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 
 #[repr(C)]
@@ -22,10 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-pub fn run(
-    tun: &mut File,
+pub fn run<Tun: Read + Write + AsRawFd>(
+    tun: &mut Tun,
     stream: impl DuplexIo + AsRawFd,
-    deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
+    deliver: impl FnMut(&mut Tun, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
     observation: Option<&Observation>,
@@ -46,10 +45,10 @@ pub fn run(
     result
 }
 
-fn drive(
-    tun: &mut File,
+fn drive<Tun: Read + Write + AsRawFd>(
+    tun: &mut Tun,
     mut stream: impl DuplexIo + AsRawFd,
-    mut deliver: impl FnMut(&mut File, Packet<'_>) -> io::Result<()>,
+    mut deliver: impl FnMut(&mut Tun, Packet<'_>) -> io::Result<()>,
     outgoing: impl Fn(Packet<'_>) -> bool,
     policy6: Option<&crate::profile::Ipv6Profile>,
     observation: Option<&Observation>,
@@ -286,9 +285,9 @@ fn drive(
     }
 }
 
-fn write_v6(tun: &mut File, bytes: &[u8]) -> io::Result<bool> {
+fn write_v6(tun: &mut impl Write, bytes: &[u8]) -> io::Result<bool> {
     loop {
-        match super::linux::deliver(tun, bytes) {
+        match super::linux::deliver(&mut *tun, bytes) {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
@@ -305,7 +304,7 @@ mod tests {
         transport::tcp::{self, Mode},
     };
     use rustls::Connection;
-    use std::{io::Write, net::TcpStream};
+    use std::{fs::File, net::TcpStream};
     use std::{
         net::TcpListener,
         os::{fd::OwnedFd, unix::net::UnixDatagram},

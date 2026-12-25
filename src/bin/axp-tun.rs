@@ -367,7 +367,7 @@ mod linux {
             if !exchange.is_client()
                 && let Some(packet) = exchange.receive(&mut storage)?
             {
-                deliver(tunnel, packet.bytes())?;
+                deliver(&mut *tunnel, packet.bytes())?;
             }
             let size = match tunnel.read(&mut buffer) {
                 Ok(n) => n,
@@ -385,7 +385,7 @@ mod linux {
             if exchange.is_client() {
                 if let Some(reply) = exchange.receive(&mut storage)? {
                     client_clock.as_ref().unwrap().check()?;
-                    deliver(tunnel, reply.bytes())?;
+                    deliver(&mut *tunnel, reply.bytes())?;
                 } else if outbound.is_empty() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -393,7 +393,7 @@ mod linux {
         }
     }
 
-    pub(super) fn deliver(mut tunnel: &File, packet: &[u8]) -> io::Result<()> {
+    pub(super) fn deliver(mut tunnel: impl Write, packet: &[u8]) -> io::Result<()> {
         if packet.is_empty() {
             return Ok(());
         }

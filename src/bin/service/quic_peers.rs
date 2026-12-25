@@ -43,9 +43,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         conn,
         |buf| {
             let access = peer.access.lock().unwrap();
-            if access.revoked {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+            access.check()?;
             let n = peer.tunnel.lock().unwrap().read(buf)?;
             let allowed = match Payload::parse(&buf[..n]) {
                 Ok(Payload::V4(p)) => p.destination() == peer.address,
@@ -59,9 +57,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         },
         |bytes| {
             let access = peer.access.lock().unwrap();
-            if access.revoked {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+            access.check()?;
             let allowed = match Payload::parse(bytes)? {
                 Payload::V4(p) => {
                     if p.source() != peer.address {
@@ -85,7 +81,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
                 }
             };
             if allowed {
-                crate::linux::deliver(&mut peer.tunnel.lock().unwrap(), bytes)?;
+                crate::linux::deliver(&mut *peer.tunnel.lock().unwrap(), bytes)?;
             }
             Ok(())
         },

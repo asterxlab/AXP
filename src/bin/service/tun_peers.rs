@@ -3,11 +3,12 @@ use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 static RELOAD: AtomicBool = AtomicBool::new(false);
@@ -43,6 +44,46 @@ struct Access {
     revoked: bool,
     socket: Option<TcpStream>,
     quic: Option<quinn::Connection>,
+}
+
+impl Access {
+    fn check(&self) -> io::Result<()> {
+        if self.revoked {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+}
+
+struct AuthorizedTunnel<'a> {
+    file: MutexGuard<'a, File>,
+    access: &'a Mutex<Access>,
+}
+
+impl Read for AuthorizedTunnel<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let access = self.access.lock().unwrap();
+        access.check()?;
+        self.file.read(buffer)
+    }
+}
+
+impl Write for AuthorizedTunnel<'_> {
+    fn write(&mut self, packet: &[u8]) -> io::Result<usize> {
+        let access = self.access.lock().unwrap();
+        access.check()?;
+        self.file.write(packet)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl AsRawFd for AuthorizedTunnel<'_> {
+    fn as_raw_fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
 }
 
 struct SessionGuard<'a>(&'a Mutex<Access>);
@@ -92,19 +133,21 @@ fn exchange(
     if conn.alpn_protocol() == Some(ip::duplex::DUAL_ALPN) && peer.ipv6.is_none() {
         return Err("peer has no IPv6 assignment".into());
     }
-    let mut tunnel = peer
+    let file = peer
         .tunnel
         .try_lock()
         .map_err(|_| "peer already connected")?;
     {
         let mut access = peer.access.lock().unwrap();
-        if access.revoked {
-            return Err("peer revoked".into());
-        }
+        access.check()?;
         access.socket = Some(socket.try_clone()?);
     }
+    let mut tunnel = AuthorizedTunnel {
+        file,
+        access: &peer.access,
+    };
     let _session = SessionGuard(&peer.access);
-    let deliver = |tun: &mut File, packet: ip::Packet<'_>| -> io::Result<()> {
+    let deliver = |tun: &mut AuthorizedTunnel<'_>, packet: ip::Packet<'_>| -> io::Result<()> {
         if packet.source() != peer.address {
             eprintln!("AXP-IP IPv4 source mismatch");
             return Err(io::ErrorKind::InvalidData.into());
@@ -589,6 +632,51 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoked_tunnel_disallows_buffered_io_without_affecting_another_peer() -> io::Result<()> {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+
+        let (device, remote) = UnixDatagram::pair()?;
+        let (other_device, other_remote) = UnixDatagram::pair()?;
+        for socket in [&device, &remote, &other_device, &other_remote] {
+            socket.set_nonblocking(true)?;
+        }
+        let file = Mutex::new(File::from(OwnedFd::from(device)));
+        let other_file = Mutex::new(File::from(OwnedFd::from(other_device)));
+        let access = Mutex::new(Access::default());
+        let other_access = Mutex::new(Access::default());
+        let mut tunnel = AuthorizedTunnel {
+            file: file.lock().unwrap(),
+            access: &access,
+        };
+        let mut other = AuthorizedTunnel {
+            file: other_file.lock().unwrap(),
+            access: &other_access,
+        };
+        remote.send(b"old")?;
+        access.lock().unwrap().revoked = true;
+        let mut data = [0; 3];
+        assert_eq!(
+            tunnel.read(&mut data).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            tunnel.write(b"old").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            remote.recv(&mut data).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        other_remote.send(b"new")?;
+        assert_eq!(other.read(&mut data)?, 3);
+        assert_eq!(&data, b"new");
+        assert_eq!(other.write(b"new")?, 3);
+        assert_eq!(other_remote.recv(&mut data)?, 3);
+        assert_eq!(&data, b"new");
+        Ok(())
+    }
 
     #[test]
     fn invalid_certificate_files_are_rejected_before_interface_setup() {
