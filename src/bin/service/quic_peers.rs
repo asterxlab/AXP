@@ -38,13 +38,13 @@ impl Access {
 
 struct SessionGuard<'a> {
     access: &'a Mutex<Access>,
-    id: usize,
+    connection: quinn::Connection,
 }
 
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
         let mut access = self.access.lock().unwrap();
-        if access.owns_quic(self.id)
+        if access.owns_quic(self.connection.stable_id())
             && let Some(conn) = access.quic.take()
         {
             // Stream tasks can still own clones while cancellation is being processed.
@@ -88,12 +88,12 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         }
         access.quic = Some(conn.clone());
     }
-    let _session = SessionGuard {
+    let session = SessionGuard {
         access: &peer.access,
-        id,
+        connection: conn,
     };
     quic::pump(
-        conn,
+        session.connection.clone(),
         |buf| {
             let access = peer.access.lock().unwrap();
             access.check_quic(id)?;
@@ -236,7 +236,7 @@ mod tests {
         });
         let old_guard = SessionGuard {
             access: &access,
-            id: old.stable_id(),
+            connection: old.clone(),
         };
         assert!(!access.lock().unwrap().quic_available());
 
@@ -247,11 +247,11 @@ mod tests {
             let mut state = access.lock().unwrap();
             assert!(state.quic_available());
             state.quic = Some(replacement.clone());
-            assert!(state.check_quic(old_guard.id).is_err());
+            assert!(state.check_quic(old.stable_id()).is_err());
         }
         let guard = SessionGuard {
             access: &access,
-            id,
+            connection: replacement.clone(),
         };
         drop(old_guard);
         assert!(access.lock().unwrap().check_quic(id).is_ok());
