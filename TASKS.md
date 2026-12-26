@@ -77,6 +77,10 @@ Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mứ
 
 **AXP-62 giới hạn 8 lượt bắt tay đang chờ cho mỗi listener nhiều peer trên Linux.** Tại `ec0f391`, TCP tách lượt bắt tay khỏi phiên đã xác thực và trả chỗ khi bước TLS kết thúc. Bài kiểm tra Linux x64 và ARM64 mở 8 kết nối TCP chờ TLS, xác nhận kết nối thứ 9 bị đóng, rồi xác nhận listener nhận lại kết nối và phục vụ IPv6 qua TUN sau khi có chỗ trống. Còn bài chạy tải 24 giờ và ngân sách CPU/RSS, mô tả tệp. [Triển khai](src/bin/service/tun_peers.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51935156812)
 
+Tại `07133be`, bài chạy ngắn 12 giây đã qua trên Linux x64 và ARM64. Bài chạy xác nhận mỗi phiên QUIC hợp lệ thương lượng X25519MLKEM768, ngắt rồi kết nối lại, thu hồi quyền đang dùng, từ chối chứng chỉ đã bị thu hồi và phục hồi sau khi cấp lại quyền. Tệp JSONL ghi CPU của tiến trình listener, RSS, số luồng, số mô tả tệp và thời gian từ lúc khởi chạy client đến ping đầu tiên. Bài chạy ngắn dùng giới hạn tạm khi nghỉ gồm tăng tối đa 8 MiB RSS, 2 luồng và 0 mô tả tệp so với vòng khởi động. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51972213610)
+
+Bài 24 giờ cần giữ một listener trên cùng máy Linux. Sau khi dựng `cargo build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server`, chạy `sudo bash .github/tun-peers.sh --soak-seconds 86400 --hybrid > hybrid-peer-soak.log 2>&1`. Hiện chưa có số đo 24 giờ để chốt ngân sách.
+
 ## Thứ tự triển khai
 
 1. Chạy ba nhóm song song với các việc ít phụ thuộc. Mục tiêu phát hành đầu tiên là AXP Core và CLI trên Linux x64 qua TCP/TLS. Duy trì kiểm thử tương thích Linux ARM64, Windows x64 và QUIC theo phạm vi từng mục.
