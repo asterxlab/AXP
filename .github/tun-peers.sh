@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -ne 0 && ( $# -ne 2 || "${1:-}" != --soak-seconds || ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ ) ]]; then
-    echo "Usage: bash .github/tun-peers.sh [--soak-seconds 1..86400]" >&2
+if [[ $# -ne 0 && ( ( $# -ne 2 && $# -ne 3 ) || "${1:-}" != --soak-seconds || ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ || ( $# -eq 3 && "$3" != --hybrid ) ) ]]; then
+    echo "Usage: bash .github/tun-peers.sh [--soak-seconds 1..86400 [--hybrid]]" >&2
     exit 2
 fi
 if (( ${2:-0} > 86400 )); then exit 2; fi
@@ -47,7 +47,7 @@ for i in "${clients[@]}"; do
 done
 
 if [[ ${1:-} == --soak-seconds ]]; then
-    python3 -B .github/tun-peer-soak.py "$bin" "$work" "$server" "${spaces[1]}" "$2"
+    python3 -B .github/tun-peer-soak.py "$bin" "$work" "$server" "${spaces[1]}" "$2" "${@:3}"
     exit
 fi
 

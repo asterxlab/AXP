@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import re
 import subprocess as sp
@@ -13,6 +14,7 @@ CLIENT_IP = "10.99.1.1"
 SERVER_IP = "10.99.1.2"
 ENDPOINT = "10.97.0.1:9381"
 RSS_GROWTH_KIB = 8192
+HYBRID_GROUP = "x25519mlkem768"
 
 
 def wait_for(predicate, description, timeout=8):
@@ -41,7 +43,12 @@ def process(command, log):
 def sample(pid):
     root = Path("/proc") / str(pid)
     status = (root / "status").read_text()
+    # The command name may contain spaces or parentheses. Fields after it start at state.
+    stat = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    ticks_per_second = os.sysconf("SC_CLK_TCK")
     return {
+        "cpu_user_ms": int(stat[11]) * 1000 // ticks_per_second,
+        "cpu_system_ms": int(stat[12]) * 1000 // ticks_per_second,
         "rss_kib": int(re.search(r"^VmRSS:\s+(\d+)", status, re.M)[1]),
         "threads": int(re.search(r"^Threads:\s+(\d+)", status, re.M)[1]),
         "fds": sum(1 for _ in (root / "fd").iterdir()),
@@ -49,7 +56,11 @@ def sample(pid):
 
 
 def main():
-    binary, work, server, client, seconds = sys.argv[1:]
+    binary, work, server, client, seconds, *options = sys.argv[1:]
+    if options not in ([], ["--hybrid"]):
+        raise ValueError("expected optional --hybrid")
+    hybrid = bool(options)
+    policy = HYBRID_GROUP if hybrid else "default"
     binary, work = Path(binary), Path(work)
     duration = int(seconds)
     axp = binary / "axp"
@@ -65,6 +76,7 @@ def main():
     profile.write_text(
         f"interface=soak0\nidentity=client1\nserver={ENDPOINT}\n"
         f"address={CLIENT_IP}/32\nroutes={SERVER_IP}/32\ntransport=quic\nreconnect=off\n"
+        + (f"tls_kx_group={HYBRID_GROUP}\nsecurity_report=on\n" if hybrid else "")
     )
 
     def ns(name, *args):
@@ -92,43 +104,66 @@ def main():
 
     @contextmanager
     def connect(command, log):
+        connecting = time.monotonic()
         with process(command, log) as child:
             wait_for(lambda: peer_state("online") or child.poll() is not None, "peer did not connect")
             if child.poll() is not None:
                 raise RuntimeError("authorized peer exited before probe")
             probe()
-            yield child
+            if hybrid and not re.search(
+                r"^AXP security server=1 transport=quic kx_group=X25519MLKEM768 "
+                r"kx_source=negotiated handshake=full(?:_with_retry)? ",
+                log.read_text(), re.M,
+            ):
+                raise RuntimeError("QUIC session did not report a negotiated hybrid group")
+            yield child, round((time.monotonic() - connecting) * 1000)
+
+    def enroll():
+        admin("add", manifest, CLIENT_IP, "soak-peer", "client1/client.cert", f"{SERVER_IP}/30")
+
+    def disconnect(child):
+        sp.run(ns(client, axp, "disconnect", profile), check=True, timeout=8)
+        if child.wait(timeout=6) != 0:
+            raise RuntimeError("managed cancellation failed")
+        wait_for(lambda: peer_state("offline") and no_adapter(), "cancelled peer retained its session")
 
     log = work / "soak-client.log"
     start = ns(client, axp, "connect", profile)
-    with process(ns(server, axp, "tun", "serve-peers-quic", work / "server", ENDPOINT, manifest),
-                 work / "soak-server.log") as service:
+    listen = ns(server, axp, "tun", "serve-peers-quic", work / "server", ENDPOINT, manifest)
+    if hybrid:
+        listen.append(f"--tls-kx-group={HYBRID_GROUP}")
+    with process(listen, work / "soak-server.log") as service:
         server_log = work / "soak-server.log"
         wait_for(lambda: "READY " in server_log.read_text(errors="replace"), "peer server did not start")
         started = time.monotonic()
 
-        def record(phase, cycle):
+        def record(phase, cycle, **details):
             counters = sample(service.pid)
             print(json.dumps({"scenario": "quic_peer_soak", "phase": phase, "cycle": cycle,
-                              "elapsed_ms": round((time.monotonic() - started) * 1000), **counters}),
+                              "tls_policy": policy,
+                              "elapsed_ms": round((time.monotonic() - started) * 1000),
+                              **counters, **details}),
                   flush=True)
             return counters
 
-        record("baseline", 0)
+        def check_idle_budget(idle, warm):
+            if (idle["rss_kib"] > warm["rss_kib"] + RSS_GROWTH_KIB
+                    or idle["fds"] > warm["fds"] or idle["threads"] > warm["threads"] + 2):
+                raise RuntimeError(f"server exceeded idle resource budget after cycle {cycle}")
+
+        baseline = record("baseline", 0)
         warm = None
         cycle = 0
         while cycle == 0 or time.monotonic() - started < duration:
             cycle += 1
             if cycle > 1:
-                admin("add", manifest, CLIENT_IP, "soak-peer", "client1/client.cert", f"{SERVER_IP}/30")
-            with connect(start, log) as child:
-                record("active", cycle)
-                sp.run(ns(client, axp, "disconnect", profile), check=True, timeout=8)
-                if child.wait(timeout=6) != 0:
-                    raise RuntimeError("managed cancellation failed")
-            wait_for(lambda: peer_state("offline") and no_adapter(), "cancelled peer retained its session")
+                enroll()
+            with connect(start, log) as (child, setup_ms):
+                record("active", cycle, setup_probe_ms=setup_ms)
+                disconnect(child)
 
-            with connect(start, log) as child:
+            with connect(start, log) as (child, setup_ms):
+                record("reconnected", cycle, setup_probe_ms=setup_ms)
                 admin("revoke", manifest, CLIENT_IP)
                 if child.wait(timeout=8) != 1 or "authentication failed" not in log.read_text():
                     raise RuntimeError("revocation did not terminate the authenticated peer")
@@ -141,11 +176,22 @@ def main():
             idle = record("warm" if warm is None else "idle", cycle)
             if warm is None:
                 warm = idle
-            if (idle["rss_kib"] > warm["rss_kib"] + RSS_GROWTH_KIB
-                    or idle["fds"] > warm["fds"] or idle["threads"] > warm["threads"] + 2):
-                raise RuntimeError(f"server exceeded idle resource budget after cycle {cycle}")
+            check_idle_budget(idle, warm)
+        enroll()
+        with connect(start, log) as (child, recovery_ms):
+            record("recovered", cycle, setup_probe_ms=recovery_ms)
+            disconnect(child)
+        admin("revoke", manifest, CLIENT_IP)
+        time.sleep(0.35)
+        final = record("final_idle", cycle)
+        check_idle_budget(final, warm)
         print(json.dumps({"scenario": "quic_peer_soak_result", "cycles": cycle,
-                          "elapsed_ms": round((time.monotonic() - started) * 1000)}), flush=True)
+                          "tls_policy": policy, "requested_seconds": duration,
+                          "elapsed_ms": round((time.monotonic() - started) * 1000),
+                          "recovery_setup_probe_ms": recovery_ms,
+                          "cpu_user_ms": final["cpu_user_ms"] - baseline["cpu_user_ms"],
+                          "cpu_system_ms": final["cpu_system_ms"] - baseline["cpu_system_ms"],
+                          }), flush=True)
 
 
 if __name__ == "__main__":

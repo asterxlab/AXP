@@ -20,6 +20,8 @@ on:
       - 'src/bin/service/tun_profile.rs'
       - 'src/bin/service/windows_profile.rs'
       - '.github/tun.sh'
+      - '.github/tun-peers.sh'
+      - '.github/tun-peer-soak.py'
       - 'tests/profiles.rs'
       - 'tests/quic.rs'
       - 'tests/openssl_interop.rs'
@@ -109,6 +111,21 @@ jobs:
           while IFS= read -r row; do
             printf '::notice file=tests/quic.rs,title=AXP identity chain::%s\n' "$row"
           done < <(grep -E '^AXP_IDENTITY(_LIFECYCLE|_VERIFY)? ' target/pqc-lab/identity-chains.txt)
+      - name: Sample hybrid QUIC peer resources through revocation and recovery
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+          mkdir -p target/pqc-lab
+          status=0
+          sudo bash .github/tun-peers.sh --soak-seconds 12 --hybrid 2>&1 |
+            tee target/pqc-lab/hybrid-peer-soak.log || status=$?
+          grep -E '^\{"scenario": "quic_peer_soak(_result)?"' target/pqc-lab/hybrid-peer-soak.log +            > target/pqc-lab/hybrid-peer-soak.jsonl || true
+          test "$status" -eq 0
+          grep -q '"phase": "recovered".*"tls_policy": "x25519mlkem768"' target/pqc-lab/hybrid-peer-soak.jsonl
+          result=$(grep -F '{"scenario": "quic_peer_soak_result"' target/pqc-lab/hybrid-peer-soak.jsonl)
+          printf '::notice title=Hybrid QUIC peer lifecycle::%s\n' "$result"
       - name: Compare full classical and hybrid mTLS handshakes
         run: |
           mkdir -p target/pqc-lab
