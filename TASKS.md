@@ -49,7 +49,7 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có số đo mốc, thử 57–59 và xác thực danh tính ở 55. Dùng kết quả đó để quyết định phạm vi thử nghiệm 60 và SDK ở 65.
 
-**AXP-53 đang đo.** CI chạy từng tổ hợp transport, nhóm khóa và mức mất gói trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được giữ qua các lần kết nối, còn bắt tay luôn đầy đủ. CPU/RSS là số đo của toàn tiến trình chứa cả client và server, gồm runtime và thao tác socket. [Workflow](.github/workflows/pqc-lab.yml)
+**AXP-53 đang đo.** CI chạy từng tổ hợp transport, nhóm khóa và mức mất gói trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được giữ qua các lần kết nối, còn bắt tay luôn đầy đủ. Mỗi lượt QUIC đợi hai endpoint dọn xong trước khi bắt đầu lượt sau. CPU/RSS là số đo của toàn tiến trình chứa cả client và server, gồm runtime, thao tác socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
 ## Thứ tự triển khai
 

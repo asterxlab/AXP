@@ -477,8 +477,18 @@ async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result
     let server = quic::server(address, server_config)?;
     let client = quic::client(address, client_config)?;
     let started = Instant::now();
-    let _peers = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
-    Ok(started.elapsed())
+    let connected = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await;
+    let elapsed = started.elapsed();
+    // Finish draining both endpoints before the next sample. Capture setup
+    // latency first so connection teardown only affects process resource totals.
+    client.close(0u32.into(), b"setup sample finished");
+    server.close(0u32.into(), b"setup sample finished");
+    timeout(Duration::from_secs(4), async {
+        tokio::join!(client.wait_idle(), server.wait_idle())
+    })
+    .await?;
+    drop(connected??);
+    Ok(elapsed)
 }
 
 #[cfg(feature = "pqc-lab")]
