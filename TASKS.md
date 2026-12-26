@@ -33,7 +33,7 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 | Mục | Ưu tiên | Công việc và tiêu chí nghiệm thu | Phụ thuộc |
 | --- | --- | --- | --- |
 | [x] **AXP-53** | P0 | **Chi phí bắt tay hybrid trên đường truyền.** Đo TCP/QUIC với X25519 và X25519MLKEM768 trên cùng nhà cung cấp. Báo p50/p95/p99, tỷ lệ hoàn tất, byte TLS và chi phí CPU/RSS. Lưu số liệu theo mức trễ/mất gói và theo kiến trúc. | 13, 38, 48 |
-| [ ] **AXP-54** | P0 | **Chính sách bắt buộc trao đổi khóa hybrid.** Thử hồ sơ chỉ chấp nhận nhóm chuẩn đã chọn. Kiểm chứng TCP, QUIC, Auto và máy dự phòng đều dùng cùng chính sách. Khi thiếu nhóm tương thích, dừng trước khi mở adapter hoặc chuyển dữ liệu. | 01, 31, 38, 53 |
+| [x] **AXP-54** | P0 | **Chính sách bắt buộc trao đổi khóa hybrid.** Thử hồ sơ chỉ chấp nhận nhóm chuẩn đã chọn. Kiểm chứng TCP, QUIC, Auto và máy dự phòng đều dùng cùng chính sách. Khi thiếu nhóm tương thích, dừng trước khi mở adapter hoặc chuyển dữ liệu. | 01, 31, 38, 53 |
 | [ ] **AXP-55** | P0 | **Xác thực danh tính hậu lượng tử.** Thử chuỗi chứng chỉ ML-DSA qua thư viện hỗ trợ. Đo kích thước, thời gian kiểm tra, tương tác hai chiều, gia hạn và thu hồi. Công bố khả năng tương tác theo từng phiên bản thư viện và định dạng chứng chỉ. | 05, 38, 54 |
 | [ ] **AXP-56** | P0 | **Kiểm tra tham số bảo mật thực tế.** Xuất nhóm trao đổi khóa, thuật toán chữ ký và chế độ bắt tay thành trường có cấu trúc. Kiểm tra cả phiên chính, phiên dự phòng và lần đổi transport. Giữ khóa và nội dung bản tin ngoài báo cáo. | 01, 31, 54 |
 | [ ] **AXP-57** | P1 | **Hợp đồng giao dữ liệu theo nhu cầu.** Thử ba hành vi độc lập gồm giao có thứ tự, giao độc lập và gói có hạn sử dụng. Hai đầu từ chối cấu hình thiếu khả năng bắt buộc. So p95 của bản tin ngắn khi cùng phiên đang truyền dữ liệu lớn. | 18, 19, 20 |
@@ -53,7 +53,7 @@ Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có s�
 
 Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mức mất gói 0% hoặc 3%, hybrid đạt 480/480 lần bắt tay và X25519 đạt 479/480. Khi không mất gói, chênh trung vị hybrid và X25519 dưới 3 ms ở cả TCP và QUIC. Trên ARM64 ở 3% mất gói, QUIC dùng 0,24 → 0,25 giây CPU và 18.276 → 21.324 KiB RSS đỉnh từ X25519 sang hybrid. Các lượt khác cho mức chênh RSS khác nhau. Đây là ngân sách đo của tiến trình thử, cần đo thêm với tải dài và nhiều peer trước khi đặt ngưỡng phát hành. [Số liệu x64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481829135) · [Số liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481828968)
 
-**AXP-54 đang kiểm chứng.** Hồ sơ `pqc-lab` dùng `tls_kx_group=x25519mlkem768`; listener Linux có tùy chọn `--tls-kx-group=x25519mlkem768`. Tùy chọn listener còn hiệu lực khi nạp lại manifest. CI thử TCP, QUIC, Auto xuống TCP, máy dự phòng có chứng chỉ riêng và kiểm tra adapter còn đóng khi hai đầu không có nhóm chung. [Cấu hình](axp-core/README.md#managed-tunnel-failover)
+**AXP-54 đạt trong bản dựng `pqc-lab`.** Hồ sơ dùng `tls_kx_group=x25519mlkem768`; listener Linux có tùy chọn `--tls-kx-group=x25519mlkem768`, còn hiệu lực khi nạp lại manifest. Ubuntu x64 và ARM64 đã thử TCP, QUIC, Auto xuống TCP, máy dự phòng TCP/QUIC có chứng chỉ riêng và xác nhận adapter không được mở khi hai đầu không có nhóm chung. Windows dùng chung chính sách TLS ở client và có kiểm thử đọc hồ sơ. Phép đo TUN đầu cuối chạy trên Linux. [Cấu hình](axp-core/README.md#managed-tunnel-failover) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51908554049)
 
 ## Thứ tự triển khai
 
