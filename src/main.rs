@@ -221,6 +221,12 @@ fn main() -> Result<()> {
     if mode == "handshake" && args.len() == 1 {
         return handshake::report();
     }
+    if args == ["handshake", "groups"] {
+        return handshake::report_groups(false);
+    }
+    if args == ["handshake", "pqc"] {
+        return handshake::report_groups(true);
+    }
     if mode == "--protocol" && args.len() == 1 {
         println!(
             "AXP/0.{} core={} header_bytes={} max_payload={} max_lanes={}",
@@ -242,7 +248,7 @@ fn main() -> Result<()> {
         )
     {
         return Err(
-            "use axp-lab [check|compat|handshake|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]".into(),
+            "use axp-lab [check|compat|handshake [groups|pqc]|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]".into(),
         );
     }
     if mode == "--version" {
@@ -259,7 +265,7 @@ fn main() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "axp-lab [check|compat|handshake|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]\nLocal TLS experiments only. Run compat to check AXP-IP version negotiation in memory. Run handshake for 50 full in-memory TLS handshakes. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
+            "axp-lab [check|compat|handshake [groups|pqc]|all|baseline|resilience|soak <seconds> <clients> [--csv <new-file>]|--protocol|--version]\nLocal TLS experiments only. Run compat to check AXP-IP version negotiation in memory. Run handshake for 50 full in-memory TLS handshakes, handshake groups to compare classical groups, or handshake pqc to compare X25519 with X25519MLKEM768 in a pqc-lab build. Soak: 1..86400 seconds, 1..16 clients, up to 4 sessions/s each. Run check for 10 reconnect cycles. CSV times in microseconds. Delay is per batch. Drop suppresses one batch of ACKs and closes the connection."
         );
         return Ok(());
     }

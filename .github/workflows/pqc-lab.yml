@@ -1,0 +1,76 @@
+name: AXP post-quantum lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pqc-lab.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/tls.rs'
+      - 'src/handshake.rs'
+      - 'src/main.rs'
+      - 'tests/quic.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  hybrid:
+    name: Hybrid TLS / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Verify strict hybrid negotiation over TCP and QUIC
+        run: |
+          cargo +stable test --release --locked --features pqc-lab --bin axp-lab \
+            handshake::tests::hybrid_only_rejects_classical_only_with_the_same_trust -- --exact
+          cargo +stable test --release --locked --features pqc-lab --test quic \
+            hybrid_key_exchange_works_through_axp_tcp_and_quic -- --exact
+      - name: Compare full classical and hybrid mTLS handshakes
+        run: |
+          mkdir -p target/pqc-lab
+          cargo +stable run --release --locked --features pqc-lab --bin axp-lab -- handshake pqc \
+            > target/pqc-lab/handshakes.csv
+          python - <<'PY' | tee target/pqc-lab/summary.jsonl
+          import csv
+          import json
+          import statistics
+
+          with open("target/pqc-lab/handshakes.csv", newline="") as csv_file:
+              samples = list(csv.DictReader(csv_file))
+          assert len(samples) == 100
+          for group in ("X25519", "X25519MLKEM768"):
+              rows = [row for row in samples if row["group"] == group]
+              assert len(rows) == 50
+              times = sorted(float(row["elapsed_us"]) for row in rows)
+              summary = {name: statistics.median(int(row[name]) for row in rows)
+                         for name in ("client_bytes", "server_bytes", "handshake_bytes")}
+              summary.update(group=group, samples=len(rows), p50_us=statistics.median(times),
+                             p95_us=times[47])
+              print(json.dumps(summary))
+          PY
+          while IFS= read -r row; do
+            printf '::notice file=src/handshake.rs,title=AXP hybrid handshake::%s\n' "$row"
+          done < target/pqc-lab/summary.jsonl
+      - name: Retain handshake measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pqc-lab-${{ matrix.runner }}
+          path: target/pqc-lab/
+          if-no-files-found: warn
+          retention-days: 7

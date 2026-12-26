@@ -175,6 +175,65 @@ async fn untrusted_peers_are_rejected() {
     }
 }
 
+#[cfg(feature = "pqc-lab")]
+#[tokio::test(flavor = "current_thread")]
+async fn hybrid_key_exchange_works_through_axp_tcp_and_quic() -> Result<()> {
+    use axp_lab::transport::tcp::{self, Mode};
+    use rustls::NamedGroup::{X25519, X25519MLKEM768};
+
+    let (client_tls, server_tls) = tls::experimental_pqc_configs(X25519MLKEM768, X25519MLKEM768)?;
+    let address = "127.0.0.1:0".parse()?;
+    let listener = TcpListener::bind(address)?;
+    let tcp_address = listener.local_addr()?;
+    let config = Mode::Ipv4.server(server_tls.clone());
+    let worker = std::thread::spawn(move || tcp::accept(config, listener.accept()?.0));
+    let tcp_client = tcp::dial(
+        client_tls.clone(),
+        tcp_address,
+        "axp.test".try_into()?,
+        Mode::Ipv4,
+    )?;
+    let tcp_server = worker.join().expect("TCP peer panicked")?;
+    for (connection, _) in [tcp_client, tcp_server] {
+        assert_eq!(
+            connection
+                .negotiated_key_exchange_group()
+                .map(|group| group.name()),
+            Some(X25519MLKEM768)
+        );
+    }
+
+    let server = quic::server(address, server_tls)?;
+    let client = quic::client(address, client_tls)?;
+    let (outbound, inbound) =
+        timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
+    assert!(outbound.peer_identity().is_some());
+    assert!(inbound.peer_identity().is_some());
+    let data = packet(96, false);
+    assert_eq!(
+        quic::send(&outbound, Payload::parse(&data)?).await?,
+        Delivery::Datagram
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(5), inbound.read_datagram())
+            .await??
+            .as_ref(),
+        data
+    );
+
+    for (client_group, server_group) in [(X25519, X25519MLKEM768), (X25519MLKEM768, X25519)] {
+        let (client_tls, server_tls) = tls::experimental_pqc_configs(client_group, server_group)?;
+        let server = quic::server(address, server_tls)?;
+        let client = quic::client(address, client_tls)?;
+        assert!(
+            timeout(Duration::from_secs(5), connect_quic(&client, &server))
+                .await?
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
     timeout(Duration::from_secs(10), async {

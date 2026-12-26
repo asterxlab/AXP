@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 struct Sample {
     group: rustls::NamedGroup,
     protocol: Option<Vec<u8>>,
-    bytes: usize,
+    client_bytes: usize,
+    server_bytes: usize,
     elapsed: Duration,
 }
 
@@ -38,9 +39,10 @@ fn exchange(cc: Arc<rustls::ClientConfig>, sc: Arc<rustls::ServerConfig>) -> Res
     let start = Instant::now();
     let mut client = Connection::Client(ClientConnection::new(cc, "localhost".try_into()?)?);
     let mut server = Connection::Server(ServerConnection::new(sc)?);
-    let mut bytes = 0;
+    let mut client_bytes = 0;
+    let mut server_bytes = 0;
     for _ in 0..8 {
-        bytes += transfer(&mut client, &mut server)?;
+        client_bytes += transfer(&mut client, &mut server)?;
         if !client.is_handshaking() && !server.is_handshaking() {
             let elapsed = start.elapsed();
             let group = client
@@ -64,11 +66,12 @@ fn exchange(cc: Arc<rustls::ClientConfig>, sc: Arc<rustls::ServerConfig>) -> Res
             return Ok(Sample {
                 protocol: client.alpn_protocol().map(<[u8]>::to_vec),
                 group,
-                bytes,
+                client_bytes,
+                server_bytes,
                 elapsed,
             });
         }
-        bytes += transfer(&mut server, &mut client)?;
+        server_bytes += transfer(&mut server, &mut client)?;
     }
     Err("TLS handshake exceeded round limit".into())
 }
@@ -324,9 +327,56 @@ pub fn report() -> Result<()> {
             "{},{:?},{},{:.2}",
             i + 1,
             s.group,
-            s.bytes,
+            s.client_bytes + s.server_bytes,
             s.elapsed.as_secs_f64() * 1e6
         );
+    }
+    Ok(())
+}
+
+pub fn report_groups(pqc: bool) -> Result<()> {
+    use rustls::NamedGroup;
+
+    let groups = if pqc {
+        &[NamedGroup::X25519, NamedGroup::X25519MLKEM768][..]
+    } else {
+        &[
+            NamedGroup::X25519,
+            NamedGroup::secp256r1,
+            NamedGroup::secp384r1,
+        ][..]
+    };
+    let configs = if pqc {
+        #[cfg(feature = "pqc-lab")]
+        {
+            |group| tls::experimental_pqc_configs(group, group)
+        }
+        #[cfg(not(feature = "pqc-lab"))]
+        {
+            return Err(
+                "rebuild axp-lab with --features pqc-lab to run the hybrid benchmark".into(),
+            );
+        }
+    } else {
+        tls::configs_with_required_kx_group
+    };
+    println!("run,group,client_bytes,server_bytes,handshake_bytes,elapsed_us");
+    // Interleave groups so they are sampled across the same process lifetime.
+    for run in 1..=50 {
+        for &group in groups {
+            let (client, server) = configs(group)?;
+            let sample = exchange(client, server)?;
+            if sample.group != group {
+                return Err(format!("required group {group:?}, got {:?}", sample.group).into());
+            }
+            println!(
+                "{run},{group:?},{},{},{},{:.2}",
+                sample.client_bytes,
+                sample.server_bytes,
+                sample.client_bytes + sample.server_bytes,
+                sample.elapsed.as_secs_f64() * 1e6
+            );
+        }
     }
     Ok(())
 }
@@ -350,7 +400,25 @@ mod tests {
     #[test]
     fn full_handshake_counts_wire_bytes() {
         let s = measure(false, false).unwrap();
-        assert!(s.bytes > 0);
+        assert!(s.client_bytes > 0);
+        assert!(s.server_bytes > 0);
+    }
+    #[cfg(feature = "pqc-lab")]
+    #[test]
+    fn hybrid_only_rejects_classical_only_with_the_same_trust() -> Result<()> {
+        use rustls::NamedGroup::{X25519, X25519MLKEM768};
+
+        for (client_group, server_group) in [(X25519, X25519MLKEM768), (X25519MLKEM768, X25519)] {
+            let (client, server) = tls::experimental_pqc_configs(client_group, server_group)?;
+            let error = exchange(client, server).expect_err("disjoint groups must fail");
+            assert!(matches!(
+                error.downcast_ref::<rustls::Error>(),
+                Some(rustls::Error::PeerIncompatible(
+                    rustls::PeerIncompatible::NoKxGroupsInCommon
+                ))
+            ));
+        }
+        Ok(())
     }
     #[test]
     fn required_key_exchange_group_must_be_available() {

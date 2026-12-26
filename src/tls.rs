@@ -39,11 +39,28 @@ pub fn configs(
 pub fn configs_with_required_kx_group(
     group: NamedGroup,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
-    configs_with_provider(false, false, required_kx_provider(group)?)
+    configs_with_provider(false, false, required_kx_provider(provider(), group)?)
 }
 
-fn required_kx_provider(group: NamedGroup) -> Result<Arc<CryptoProvider>> {
-    let mut provider = provider();
+/// Lab identities with one required AWS-LC key exchange group per endpoint.
+#[cfg(feature = "pqc-lab")]
+pub fn experimental_pqc_configs(
+    client_group: NamedGroup,
+    server_group: NamedGroup,
+) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    configs_with_providers(
+        false,
+        false,
+        required_kx_provider(provider.clone(), client_group)?,
+        required_kx_provider(provider, server_group)?,
+    )
+}
+
+fn required_kx_provider(
+    mut provider: Arc<CryptoProvider>,
+    group: NamedGroup,
+) -> Result<Arc<CryptoProvider>> {
     Arc::make_mut(&mut provider).kx_groups.retain(|candidate| {
         candidate.name() == group && candidate.usable_for_version(ProtocolVersion::TLSv1_3)
     });
@@ -68,7 +85,7 @@ impl ClientCrypto {
             Some("secp384r1") => NamedGroup::secp384r1,
             Some(_) => return Err("tls_kx_group must be x25519, secp256r1 or secp384r1".into()),
         };
-        Ok(Self(required_kx_provider(group)?))
+        Ok(Self(required_kx_provider(provider(), group)?))
     }
 }
 
@@ -77,13 +94,22 @@ fn configs_with_provider(
     wrong_server: bool,
     provider: Arc<CryptoProvider>,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+    configs_with_providers(wrong_client, wrong_server, provider.clone(), provider)
+}
+
+fn configs_with_providers(
+    wrong_client: bool,
+    wrong_server: bool,
+    client_provider: Arc<CryptoProvider>,
+    server_provider: Arc<CryptoProvider>,
+) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
     let (server_cert, server_key) = identity()?;
     let (client_cert, client_key) = identity()?;
 
     let server = server_with_roots(
         (server_cert.clone(), server_key),
         trust(client_cert.clone())?,
-        provider.clone(),
+        server_provider,
         SessionPolicy::Lab,
     )?;
     let client = client_with_roots(
@@ -97,7 +123,7 @@ fn configs_with_provider(
         } else {
             server_cert
         })?,
-        provider,
+        client_provider,
         SessionPolicy::Lab,
     )?;
     Ok((client, server))
