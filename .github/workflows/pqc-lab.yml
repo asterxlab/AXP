@@ -74,9 +74,10 @@ jobs:
             tee target/pqc-lab/identity-chains.txt
           test "$(grep -c '^AXP_IDENTITY ' target/pqc-lab/identity-chains.txt)" -eq 2
           test "$(grep -c '^AXP_IDENTITY_LIFECYCLE ' target/pqc-lab/identity-chains.txt)" -eq 1
+          test "$(grep -c '^AXP_IDENTITY_VERIFY ' target/pqc-lab/identity-chains.txt)" -eq 4
           while IFS= read -r row; do
             printf '::notice file=tests/quic.rs,title=AXP identity chain::%s\n' "$row"
-          done < <(grep -E '^AXP_IDENTITY(_LIFECYCLE)? ' target/pqc-lab/identity-chains.txt)
+          done < <(grep -E '^AXP_IDENTITY(_LIFECYCLE|_VERIFY)? ' target/pqc-lab/identity-chains.txt)
       - name: Compare full classical and hybrid mTLS handshakes
         run: |
           mkdir -p target/pqc-lab
