@@ -155,6 +155,18 @@ fn managed_profile_check_validates_transport_address_and_routes() {
     let valid = check("10.0.0.1/30", "");
     let required_group = check("10.0.0.1/30", "transport=auto\ntls_kx_group=secp256r1\n");
     assert!(required_group.status.success(), "{required_group:?}");
+    let hybrid_group = check(
+        "10.0.0.1/30",
+        "transport=auto\ntls_kx_group=x25519mlkem768\n",
+    );
+    assert_eq!(
+        hybrid_group.status.success(),
+        cfg!(feature = "pqc-lab"),
+        "{hybrid_group:?}"
+    );
+    if !cfg!(feature = "pqc-lab") {
+        assert!(String::from_utf8_lossy(&hybrid_group.stderr).contains("requires a pqc-lab build"));
+    }
     let unsupported_group = check("10.0.0.1/30", "tls_kx_group=ffdhe2048\n");
     assert!(!unsupported_group.status.success());
     assert!(String::from_utf8_lossy(&unsupported_group.stderr).contains("tls_kx_group must be"));

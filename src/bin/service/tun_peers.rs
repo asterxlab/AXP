@@ -29,6 +29,7 @@ pub use admin::command;
 use ip::Destinations;
 struct Generation {
     attached_only: bool,
+    tls_provider: Arc<rustls::crypto::CryptoProvider>,
     authority: Option<Vec<u8>>,
     policies: HashMap<Ipv4Addr, Destinations>,
     text: String,
@@ -233,6 +234,7 @@ fn load(dir: &Path, manifest: &Path, current: &Generation, text: String) -> Resu
         text,
         false,
         current.attached_only,
+        current.tls_provider.clone(),
     )
 }
 
@@ -243,6 +245,7 @@ fn load_generation(
     text: String,
     startup: bool,
     attached_only: bool,
+    tls_provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<Generation> {
     let mut definitions = Vec::new();
     let mut certificates = HashSet::new();
@@ -377,8 +380,16 @@ fn load_generation(
         };
         let selected = identity.map_or_else(|| dir.to_owned(), |(slot, _, _)| dir.join(slot));
         let (config, leaf) = match &authority {
-            Some(ca) => tls::peer_server_identity(&selected, std::iter::once(ca.clone()))?,
-            None => tls::peer_server_identity(&selected, certificates.into_iter())?,
+            Some(ca) => tls::peer_server_identity_with_provider(
+                &selected,
+                std::iter::once(ca.clone()),
+                tls_provider.clone(),
+            )?,
+            None => tls::peer_server_identity_with_provider(
+                &selected,
+                certificates.into_iter(),
+                tls_provider.clone(),
+            )?,
         };
         if let Some((_, name, pin)) = identity {
             if !crate::enrollment::digest(&leaf)?.eq_ignore_ascii_case(pin) {
@@ -462,6 +473,7 @@ fn load_generation(
     }
     Ok(Generation {
         attached_only,
+        tls_provider,
         authority,
         renewal,
         server_cert,
@@ -580,6 +592,7 @@ pub fn serve(
     manifest: &Path,
     quic: bool,
     attached_only: bool,
+    tls_provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<()> {
     if attached_only {
         require_unprivileged_worker()?;
@@ -593,6 +606,7 @@ pub fn serve(
         std::fs::read_to_string(manifest)?,
         true,
         attached_only,
+        tls_provider,
     )?;
     if current.renewal.is_some() {
         let expired = current.server_cert.as_deref().is_some_and(|leaf| {
@@ -752,6 +766,7 @@ mod tests {
                 format!("192.0.2.1 test0 {file}"),
                 false,
                 false,
+                tls::profile_provider(None).unwrap(),
             )
             .err()
             .unwrap();

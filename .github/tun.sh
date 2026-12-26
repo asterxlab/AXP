@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only ) ]]; then
-    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --pqc-policy-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--pqc-policy-only]" >&2
     exit 2
 fi
 work=$(mktemp -d)
@@ -17,6 +17,7 @@ cleanup() {
     for ns in "${spaces[@]}"; do ip netns del "$ns"; done
     rm -f "$work"/untrusted/* "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
     rm -f "$work/load-profile" "$work/load.log"
+    rm -f "$work"/pqc-*
     rmdir "$work"/{client,server,backup,untrusted} "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -72,6 +73,103 @@ stream_workload() {
     ip -n "$client" link set dev underlay mtu 1500
     ip -n "$server" link set dev other mtu 1500
 }
+pqc_policy() {
+    local hybrid=x25519mlkem768 profile="$work/pqc-profile" manifest="$work/pqc-peers"
+    local listener managed status i
+    cat > "$profile" <<EOF
+interface=pqc0
+identity=client
+address=10.98.0.1/30
+server=10.93.0.2:9392
+routes=10.98.0.2/32
+reconnect=off
+transport=tcp
+tls_kx_group=$hybrid
+EOF
+    printf '10.98.0.1 pqcs0 server/client.cert 10.98.0.2/30\n' > "$manifest"
+    start_listener() {
+        local role=$1 identity=$2 port=$3 group=$4
+        ip netns exec "$server" "$bin/axp" tun "$role" "$work/$identity" \
+            "10.93.0.2:$port" "$manifest" "--tls-kx-group=$group" > "$work/pqc-server" 2>&1 &
+        listener=$!
+        pids+=("$listener")
+        for i in {1..80}; do grep -q '^READY' "$work/pqc-server" && break; sleep .05; done
+        grep '^READY' "$work/pqc-server" || { cat "$work/pqc-server"; return 1; }
+    }
+    stop_listener() {
+        kill "$listener"
+        wait "$listener" || true
+    }
+    require_connected() {
+        ip netns exec "$client" "$bin/axp" connect "$profile" > "$work/pqc-client" 2>&1 &
+        managed=$!
+        pids+=("$managed")
+        for i in {1..100}; do
+            ip -n "$client" route get 10.98.0.2 2>/dev/null | grep -q 'dev pqc0' && break
+            kill -0 "$managed" 2>/dev/null || { cat "$work/pqc-client"; return 1; }
+            sleep .1
+        done
+        ip -n "$client" route get 10.98.0.2 | grep 'dev pqc0'
+        ip netns exec "$client" ping -c 1 -W 2 10.98.0.2
+        ip netns exec "$client" "$bin/axp" disconnect "$profile"
+        wait "$managed"
+    }
+    require_rejected() {
+        status=0
+        ip netns exec "$client" timeout 12 "$bin/axp" connect "$profile" > "$work/pqc-client" 2>&1 || status=$?
+        cat "$work/pqc-client"
+        test "$status" -eq 1
+        grep -F 'AXP transport failed: protocol' "$work/pqc-client"
+        if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
+    }
+
+    start_listener serve-peers server 9392 "$hybrid"
+    require_connected
+    kill -HUP "$listener"
+    for i in {1..80}; do grep -q 'reloaded 1 peers' "$work/pqc-server" && break; sleep .05; done
+    grep 'reloaded 1 peers' "$work/pqc-server"
+    sed -i 's/^tls_kx_group=.*/tls_kx_group=x25519/' "$profile"
+    require_rejected
+    sed -i -e "s/^tls_kx_group=.*/tls_kx_group=$hybrid/" -e 's/^transport=tcp$/transport=auto/' "$profile"
+    require_connected
+    grep 'trying TCP' "$work/pqc-client"
+    stop_listener
+    start_listener serve-peers server 9392 x25519
+    require_rejected
+    grep 'trying TCP' "$work/pqc-client"
+    stop_listener
+
+    start_listener serve-peers-quic server 9392 "$hybrid"
+    require_connected
+    grep 'QUIC adapter ready' "$work/pqc-client"
+    stop_listener
+    start_listener serve-peers-quic server 9392 x25519
+    require_rejected
+    if grep -q 'trying TCP' "$work/pqc-client"; then return 1; fi
+    stop_listener
+
+    "$bin/axp-server" init-peer "$work/backup"
+    cp "$work/backup/server.cert" "$work/client/backup.cert"
+    sed -i -e 's/^transport=auto$/transport=tcp/' -e 's/:9392$/:9394/' "$profile"
+    printf 'backup_servers=10.93.0.2:9393@backup.cert\n' >> "$profile"
+    start_listener serve-peers backup 9393 "$hybrid"
+    require_connected
+    grep 'server=2 setup_ms=' "$work/pqc-client"
+    stop_listener
+    start_listener serve-peers backup 9393 x25519
+    require_rejected
+    stop_listener
+    sed -i 's/^transport=tcp$/transport=auto/' "$profile"
+    start_listener serve-peers-quic backup 9393 "$hybrid"
+    require_connected
+    grep 'server=2 setup_ms=' "$work/pqc-client"
+    grep 'QUIC adapter ready' "$work/pqc-client"
+    stop_listener
+}
+if [[ ${1:-} == --pqc-policy-only ]]; then
+    pqc_policy
+    exit
+fi
 if [[ $# -eq 1 ]]; then
     ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
     if [[ $1 == --stream-workload-only ]]; then

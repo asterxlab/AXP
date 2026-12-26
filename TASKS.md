@@ -53,6 +53,8 @@ Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có s�
 
 Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mức mất gói 0% hoặc 3%, hybrid đạt 480/480 lần bắt tay và X25519 đạt 479/480. Khi không mất gói, chênh trung vị hybrid và X25519 dưới 3 ms ở cả TCP và QUIC. Trên ARM64 ở 3% mất gói, QUIC dùng 0,24 → 0,25 giây CPU và 18.276 → 21.324 KiB RSS đỉnh từ X25519 sang hybrid. Các lượt khác cho mức chênh RSS khác nhau. Đây là ngân sách đo của tiến trình thử, cần đo thêm với tải dài và nhiều peer trước khi đặt ngưỡng phát hành. [Số liệu x64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481829135) · [Số liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481828968)
 
+**AXP-54 đang kiểm chứng.** Hồ sơ `pqc-lab` dùng `tls_kx_group=x25519mlkem768`; listener Linux có tùy chọn `--tls-kx-group=x25519mlkem768`. Tùy chọn listener còn hiệu lực khi nạp lại manifest. CI thử TCP, QUIC, Auto xuống TCP, máy dự phòng có chứng chỉ riêng và kiểm tra adapter còn đóng khi hai đầu không có nhóm chung. [Cấu hình](axp-core/README.md#managed-tunnel-failover)
+
 ## Thứ tự triển khai
 
 1. Chạy ba nhóm song song với các việc ít phụ thuộc. Mục tiêu phát hành đầu tiên là AXP Core và CLI trên Linux x64 qua TCP/TLS. Duy trì kiểm thử tương thích Linux ARM64, Windows x64 và QUIC theo phạm vi từng mục.

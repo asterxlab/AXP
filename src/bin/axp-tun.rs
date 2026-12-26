@@ -152,7 +152,7 @@ mod linux {
         }
         if args == ["--help"] {
             println!(
-                "axp-tun serve-peers|serve-peers-quic|serve-peers-attached|serve-peers-quic-attached IDENTITY_DIR IP:PORT PEERS_FILE\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
+                "axp-tun serve-peers|serve-peers-quic|serve-peers-attached|serve-peers-quic-attached IDENTITY_DIR IP:PORT PEERS_FILE [--tls-kx-group=GROUP]\naxp-tun setup TUN IPv4/PREFIX\naxp-tun client|server|client-dual|server-dual|quic-client|quic-server IDENTITY_DIR IP:PORT TUN"
             );
             return Ok(());
         }
@@ -173,6 +173,33 @@ mod linux {
             )
         {
             return super::profile::run(cmd, path.as_ref());
+        }
+        if let [role, dir, address, manifest, options @ ..] = args.as_slice()
+            && matches!(
+                role.as_str(),
+                "serve-peers"
+                    | "serve-peers-quic"
+                    | "serve-peers-attached"
+                    | "serve-peers-quic-attached"
+            )
+        {
+            let group = match options {
+                [] => None,
+                [option] => Some(
+                    option
+                        .strip_prefix("--tls-kx-group=")
+                        .ok_or("expected --tls-kx-group=GROUP")?,
+                ),
+                _ => return Err("expected at most one --tls-kx-group=GROUP option".into()),
+            };
+            return super::peers::serve(
+                dir.as_ref(),
+                address.parse()?,
+                manifest.as_ref(),
+                role.starts_with("serve-peers-quic"),
+                role.ends_with("-attached"),
+                tls::profile_provider(group)?,
+            );
         }
         let [role, dir, address, interface] = args.as_slice() else {
             return Err(
@@ -197,16 +224,6 @@ mod linux {
                     },
                 )
             }
-            "serve-peers"
-            | "serve-peers-quic"
-            | "serve-peers-attached"
-            | "serve-peers-quic-attached" => super::peers::serve(
-                dir.as_ref(),
-                address,
-                interface.as_ref(),
-                role.starts_with("serve-peers-quic"),
-                role.ends_with("-attached"),
-            ),
             "server" | "server-dual" => {
                 let mode = if role == "server-dual" {
                     Mode::Dual

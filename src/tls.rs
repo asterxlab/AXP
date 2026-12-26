@@ -79,15 +79,32 @@ pub struct ClientCrypto(pub(crate) Arc<CryptoProvider>);
 
 impl ClientCrypto {
     pub fn profile(group: Option<&str>) -> Result<Self> {
-        let group = match group {
-            None => return Ok(Self(provider())),
-            Some("x25519") => NamedGroup::X25519,
-            Some("secp256r1") => NamedGroup::secp256r1,
-            Some("secp384r1") => NamedGroup::secp384r1,
-            Some(_) => return Err("tls_kx_group must be x25519, secp256r1 or secp384r1".into()),
-        };
-        Ok(Self(required_kx_provider(provider(), group)?))
+        Ok(Self(profile_provider(group)?))
     }
+}
+
+pub fn profile_provider(group: Option<&str>) -> Result<Arc<CryptoProvider>> {
+    let group = match group {
+        None => return Ok(provider()),
+        Some("x25519") => NamedGroup::X25519,
+        Some("secp256r1") => NamedGroup::secp256r1,
+        Some("secp384r1") => NamedGroup::secp384r1,
+        Some("x25519mlkem768") => {
+            #[cfg(feature = "pqc-lab")]
+            return required_kx_provider(
+                Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+                NamedGroup::X25519MLKEM768,
+            );
+            #[cfg(not(feature = "pqc-lab"))]
+            return Err("tls_kx_group=x25519mlkem768 requires a pqc-lab build".into());
+        }
+        Some(_) => {
+            return Err(
+                "tls_kx_group must be x25519, secp256r1, secp384r1 or x25519mlkem768".into(),
+            );
+        }
+    };
+    required_kx_provider(provider(), group)
 }
 
 fn configs_with_provider(
@@ -487,6 +504,14 @@ pub fn peer_server_identity(
     dir: &Path,
     certs: impl Iterator<Item = Vec<u8>>,
 ) -> Result<(Arc<ServerConfig>, Vec<u8>)> {
+    peer_server_identity_with_provider(dir, certs, provider())
+}
+
+pub fn peer_server_identity_with_provider(
+    dir: &Path,
+    certs: impl Iterator<Item = Vec<u8>>,
+    provider: Arc<CryptoProvider>,
+) -> Result<(Arc<ServerConfig>, Vec<u8>)> {
     let mut roots = RootCertStore::empty();
     for cert in certs {
         roots.add(cert.into())?;
@@ -494,7 +519,7 @@ pub fn peer_server_identity(
     let identity = load(dir, "server")?;
     let leaf = identity.0.as_ref().to_vec();
     Ok((
-        server_with_roots(identity, roots, provider(), SessionPolicy::Full)?,
+        server_with_roots(identity, roots, provider, SessionPolicy::Full)?,
         leaf,
     ))
 }

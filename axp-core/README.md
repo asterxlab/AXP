@@ -96,6 +96,15 @@ to require one TLS 1.3 key exchange group for TCP, QUIC and automatic fallback
 across all endpoints in the profile. Each server must support the selected
 group. Omit the setting to use the provider's default group list.
 
+The experimental `pqc-lab` build also accepts `tls_kx_group=x25519mlkem768`.
+Use `--tls-kx-group=x25519mlkem768` on each Linux `serve-peers` or
+`serve-peers-quic` listener that serves these profiles. The two sides require
+this group. A QUIC timeout can still select TCP when the profile uses Auto.
+The TCP handshake uses the same required group, including on a backup with its
+own certificate. A rejected handshake leaves the client adapter inactive.
+This setting selects key exchange. TLS peer certificates use their configured
+signature algorithms.
+
 The TCP duplex session API can request a TLS 1.3 KeyUpdate on an open session.
 The session sends TLS replies even while the tunnel has no packets to send.
 KeyUpdate keeps the authenticated peer identity and the AXP-IP session. Device

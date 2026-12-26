@@ -11,6 +11,10 @@ on:
       - 'src/tls.rs'
       - 'src/handshake.rs'
       - 'src/main.rs'
+      - 'src/bin/axp-tun.rs'
+      - 'src/bin/service/tun_peers.rs'
+      - '.github/tun.sh'
+      - 'tests/profiles.rs'
       - 'tests/quic.rs'
 
 permissions:
@@ -40,6 +44,12 @@ jobs:
             handshake::tests::hybrid_only_rejects_classical_only_with_the_same_trust -- --exact
           cargo +stable test --release --locked --features pqc-lab --test quic \
             hybrid_key_exchange_works_through_axp_tcp_and_quic -- --exact
+          cargo +stable test --release --locked --features pqc-lab --test profiles \
+            managed_profile_check_validates_transport_address_and_routes -- --exact
+      - name: Exercise required hybrid profiles and fallback
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: sudo bash .github/tun.sh --pqc-policy-only
       - name: Compare full classical and hybrid mTLS handshakes
         run: |
           mkdir -p target/pqc-lab
