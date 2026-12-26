@@ -63,7 +63,9 @@ Hồ sơ client Linux và Windows hỗ trợ `server_crl` dạng DER khi dùng `
 
 Listener Linux hỗ trợ `client-crl` trong manifest CA. TCP và QUIC dùng cùng trình xác minh. Reload hợp lệ ngắt phiên của các peer bị thu hồi và giữ các dòng tương ứng để thay chứng chỉ. [Nạp manifest](src/bin/service/tun_peers.rs)
 
-Tại `8b2e70d`, rustls 0.23.49 với aws-lc-rs 1.20.0 và OpenSSL 3.5.5 đã xác thực lẫn nhau ở cả hai vai trò trên Ubuntu 26.04 x64. Bài thử dùng TLS 1.3 qua TCP, ALPN AXP-IP, nhóm X25519MLKEM768 và CA ký trực tiếp chứng chỉ đầu cuối X.509 ML-DSA-65. OpenSSL đọc PEM và AXP đọc DER. Hai vai đều trao đổi dữ liệu ứng dụng qua TLS sau bắt tay. Kiểm chứng với OpenSSL hiện giới hạn ở TCP, còn QUIC dùng bài thử AXP hai đầu. [Bài thử](tests/openssl_interop.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51930678365/job/160558737323)
+Tại `8b2e70d`, rustls 0.23.49 với aws-lc-rs 1.20.0 và OpenSSL 3.5.5 đã xác thực lẫn nhau ở cả hai vai trò trên Ubuntu 26.04 x64. Bài thử dùng TLS 1.3 qua TCP, ALPN AXP-IP, nhóm X25519MLKEM768 và CA ký trực tiếp chứng chỉ đầu cuối X.509 ML-DSA-65. OpenSSL đọc PEM và AXP đọc DER. Hai vai đều trao đổi dữ liệu ứng dụng qua TLS sau bắt tay. [Bài thử](tests/openssl_interop.rs) · [Kết quả TCP](https://github.com/asterxlab/AXP/actions/runs/51930678365/job/160558737323)
+
+Tại `5645807`, OpenSSL 3.5.5 làm client QUIC và xác thực hai chiều với máy chủ AXP trên Ubuntu 26.04 x64. Bài thử xác nhận ALPN AXP-IP QUIC, nhóm khóa X25519MLKEM768 đã thương lượng và đúng chứng chỉ client ML-DSA-65. Bài thử bật một luồng hai chiều để CLI trao đổi dữ liệu sau bắt tay. Phạm vi còn lại là AXP làm client QUIC với máy chủ độc lập. [Kết quả QUIC](https://github.com/asterxlab/AXP/actions/runs/51931180638/job/160560334532)
 
 **AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
