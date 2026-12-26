@@ -16,7 +16,7 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 - AXP-03 và AXP-18 đạt phạm vi phiên bản và hợp đồng truyền tải hiện tại. Trên Windows x64, AXP Lab 0.21.0, Core 0.6.1, `cargo run --offline --locked --bin axp-lab -- compat` đạt 25 cặp ALPN TCP, 20 tổ hợp required_delivery, mẫu TCP 0.1–0.5 và QUIC 0.1. `cargo test --offline --locked --workspace` đạt 142 ca, bỏ qua 5 theo cấu hình. [Kiểm thử QUIC](tests/quic.rs) kiểm tra ALPN hai đầu và quyền mở 0, 1, 2 luồng. Cấu hình mâu thuẫn bị từ chối trước khi tạo adapter. Quyền mở luồng của peer được xác minh sau bắt tay, trước khi đọc adapter.
 - AXP-04 đã đạt phạm vi kiểm thử tài nguyên của lõi. AXP-19 đã đạt kiểm thử vòng đời phiên. AXP-20 đạt kiểm thử chung. AXP-21 đã đạt kiểm thử TCP/TLS ở hai vai trò. AXP-01 đã đạt kiểm thử xác thực trên Linux x64, ARM64 và Windows x64. AXP-05 đạt trên Linux x64 và ARM64. AXP-06 còn fuzz theo độ phủ mã.
 
-## Phân công 52 hạng mục
+## Phân công 52 hạng mục ban đầu
 
 Có 44 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 8 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
@@ -24,7 +24,30 @@ Có 44 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 8 m�
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 40 | 06, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Chỉ đánh giá 38 sau khi có bộ đo 13. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
-| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–45, 47–49, 51 | 15–16, 37, 39, 46, 50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–49, 51 | 15–16, 37, 39, 50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+
+## AXP-53 đến AXP-66 · Hậu lượng tử, truyền tải và kiểm chứng
+
+Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đường truyền không ổn định. Đối chứng dùng cùng tải, topology và mức bảo vệ. Ghi số đo theo từng nền tảng và chốt ngân sách hồi quy trước khi quyết định mặc định phát hành.
+
+| Mục | Ưu tiên | Công việc và tiêu chí nghiệm thu | Phụ thuộc |
+| --- | --- | --- | --- |
+| [ ] **AXP-53** | P0 | **Chi phí bắt tay hybrid trên đường truyền.** Đo TCP/QUIC với X25519 và X25519MLKEM768 trên cùng nhà cung cấp. Báo p50/p95/p99, tỷ lệ hoàn tất, byte TLS và chi phí CPU/RSS. Lưu số liệu theo mức trễ/mất gói và theo kiến trúc. | 13, 38, 48 |
+| [ ] **AXP-54** | P0 | **Chính sách bắt buộc trao đổi khóa hybrid.** Thử hồ sơ chỉ chấp nhận nhóm chuẩn đã chọn. Kiểm chứng TCP, QUIC, Auto và máy dự phòng đều dùng cùng chính sách. Khi thiếu nhóm tương thích, dừng trước khi mở adapter hoặc chuyển dữ liệu. | 01, 31, 38, 53 |
+| [ ] **AXP-55** | P0 | **Xác thực danh tính hậu lượng tử.** Thử chuỗi chứng chỉ ML-DSA qua thư viện hỗ trợ. Đo kích thước, thời gian kiểm tra, tương tác hai chiều, gia hạn và thu hồi. Công bố khả năng tương tác theo từng phiên bản thư viện và định dạng chứng chỉ. | 05, 38, 54 |
+| [ ] **AXP-56** | P0 | **Kiểm tra tham số bảo mật thực tế.** Xuất nhóm trao đổi khóa, thuật toán chữ ký và chế độ bắt tay thành trường có cấu trúc. Kiểm tra cả phiên chính, phiên dự phòng và lần đổi transport. Giữ khóa và nội dung bản tin ngoài báo cáo. | 01, 31, 54 |
+| [ ] **AXP-57** | P1 | **Hợp đồng giao dữ liệu theo nhu cầu.** Thử ba hành vi độc lập gồm giao có thứ tự, giao độc lập và gói có hạn sử dụng. Hai đầu từ chối cấu hình thiếu khả năng bắt buộc. So p95 của bản tin ngắn khi cùng phiên đang truyền dữ liệu lớn. | 18, 19, 20 |
+| [ ] **AXP-58** | P1 | **Điều tiết hàng đợi theo lớp dữ liệu.** Giới hạn byte và số gói theo phiên. Đo thời gian chờ đuôi, số gói hết hạn, CPU và bộ nhớ khi trộn tác vụ ngắn với luồng lớn. Kiểm tra lớp ưu tiên thấp vẫn tiến triển. | 22, 39, 57 |
+| [ ] **AXP-59** | P1 | **Chuyển kết nối với bằng chứng phục hồi.** So sánh di chuyển QUIC cùng máy chủ, bắt tay lại và chuyển máy dự phòng. Đo từ lúc gián đoạn đến bản tin hợp lệ đầu tiên, cùng số byte mất hoặc trùng. Kiểm tra quyền ngang nhau trước và sau chuyển. | 44, 46, 54 |
+| [ ] **AXP-60** | P1 | **Bàn giao công việc qua kết nối.** Thử giao thức bàn giao trên hai triển khai độc lập. Xác định phần đã lưu, quyền tiếp tục và thời điểm phía cũ phải ngừng ghi. Mô phỏng mất kết nối giữa xác nhận và bàn giao rồi kiểm tra kết quả cuối. | 27, 28, 46, 57 |
+| [ ] **AXP-61** | P0 | **Đối chứng thị trường.** Dựng bài truyền luồng và datagram cho AXP, Xray VMess/VLESS và Hysteria 2 trong môi trường cô lập. Ghi cấu hình thực tế, mức bảo vệ, goodput, độ trễ đuôi, phục hồi và CPU/RAM trên x64 và ARM64. Ghi riêng các cấu hình khác mức bảo vệ. | 13, 39, 48, 53 |
+| [ ] **AXP-62** | P0 | **Ngân sách tài nguyên và tải dài hạn.** Chốt giới hạn còn lại sau khi đóng phiên, mức dùng CPU/RSS và số mô tả tệp. Chạy 24 giờ với kết nối lại, thu hồi và bắt tay hybrid. Lưu chuỗi đo và kiểm tra phục hồi sau khi giảm tải. | 22, 37, 53, 58 |
+| [ ] **AXP-63** | P0 | **Tuân thủ đặc tả qua hai triển khai.** Công bố hợp đồng phiên bản, mẫu byte chuẩn và các trường mở rộng. Hai triển khai tự đọc đặc tả, trao đổi hai chiều và cho cùng kết quả trên các ca lỗi. | 27–30, 40, 54, 57 |
+| [ ] **AXP-64** | P0 | **Rà soát bảo mật độc lập.** Đánh giá thiết kế, cấu hình bắt buộc hybrid, vòng đời danh tính, giới hạn tài nguyên và chuỗi phát hành. Theo dõi phát hiện đến lúc có bằng chứng khắc phục. | 50, 54–56, 62, 63 |
+| [ ] **AXP-65** | P1 | **SDK và triển khai thử.** Cung cấp API Rust và một triển khai tích hợp độc lập cho mở phiên, gửi dữ liệu, quan sát và dọn tài nguyên. Kiểm chứng vòng đời kết nối trên một nhóm thiết bị Linux/Windows trước khi mở rộng. | 59, 61–64 |
+| [ ] **AXP-66** | P0 | **Điều kiện phát hành hậu lượng tử.** Xác minh bản dựng tái lập và chữ ký phát hành từ máy độc lập. Chỉ công bố phạm vi đạt trên các nền tảng đã qua tương thích, ngân sách hiệu năng và rà soát bảo mật. | 51, 52, 61–65 |
+
+Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có số đo mốc, thử 57–59 và xác thực danh tính ở 55. Dùng kết quả đó để quyết định phạm vi thử nghiệm 60 và SDK ở 65.
 
 ## Thứ tự triển khai
 

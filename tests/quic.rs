@@ -419,34 +419,13 @@ async fn compare_quic_packet_delivery() -> Result<()> {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "manual authenticated setup comparison"]
 async fn compare_tcp_quic_setup() -> Result<()> {
-    use axp_lab::transport::tcp::{self, Mode};
-
     const SAMPLES: usize = 20;
     let mut tcp_times = Vec::with_capacity(SAMPLES);
     let mut quic_times = Vec::with_capacity(SAMPLES);
     for trial in 0..=SAMPLES {
         // Fresh configurations avoid resumption. Exclude identity generation and binding.
-        let (cc, sc) = tls::configs(false, false)?;
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let sc = Mode::Ipv4.server(sc);
-        let worker = std::thread::spawn(move || -> Result<Instant> {
-            let _peer = tcp::accept(sc, listener.accept()?.0)?;
-            Ok(Instant::now())
-        });
-        let started = Instant::now();
-        let _connection = tcp::dial(cc, address, "axp.test".try_into()?, Mode::Ipv4)?;
-        let client_ready = Instant::now();
-        let server_ready = worker.join().unwrap()?;
-        let tcp_elapsed = client_ready.max(server_ready).duration_since(started);
-
-        let (cc, sc) = tls::configs(false, false)?;
-        let address = "127.0.0.1:0".parse()?;
-        let server = quic::server(address, sc)?;
-        let client = quic::client(address, cc)?;
-        let started = Instant::now();
-        let _peers = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
-        let quic_elapsed = started.elapsed();
+        let tcp_elapsed = tcp_setup_time(tls::configs(false, false)?).await?;
+        let quic_elapsed = quic_setup_time(tls::configs(false, false)?).await?;
         if trial != 0 {
             tcp_times.push(tcp_elapsed);
             quic_times.push(quic_elapsed);
@@ -457,6 +436,107 @@ async fn compare_tcp_quic_setup() -> Result<()> {
         println!(
             "{label} authenticated loopback setup n={SAMPLES} p50={p50:?} p95={p95:?} p99={p99:?}"
         );
+    }
+    Ok(())
+}
+
+type SetupConfigs = (
+    std::sync::Arc<rustls::ClientConfig>,
+    std::sync::Arc<rustls::ServerConfig>,
+);
+
+async fn tcp_setup_time((client_config, server_config): SetupConfigs) -> Result<Duration> {
+    use axp_lab::transport::tcp::{self, Mode};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server_config = Mode::Ipv4.server(server_config);
+    let started = Instant::now();
+    let dial = tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant)> {
+        let (_, socket) = tcp::dial(client_config, address, "axp.test".try_into()?, Mode::Ipv4)?;
+        Ok((socket, Instant::now()))
+    });
+    let accept = async move {
+        let (socket, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
+        let socket = socket.into_std()?;
+        socket.set_nonblocking(false)?;
+        tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant)> {
+            let (_, socket) = tcp::accept(server_config, socket)?;
+            Ok((socket, Instant::now()))
+        })
+        .await?
+    };
+    let (client_ready, server_ready) = tokio::join!(dial, accept);
+    let (_client_socket, client_ready) = client_ready??;
+    let (_server_socket, server_ready) = server_ready?;
+    Ok(client_ready.max(server_ready).duration_since(started))
+}
+
+async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result<Duration> {
+    let address = "127.0.0.1:0".parse()?;
+    let server = quic::server(address, server_config)?;
+    let client = quic::client(address, client_config)?;
+    let started = Instant::now();
+    let _peers = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await??;
+    Ok(started.elapsed())
+}
+
+#[cfg(feature = "pqc-lab")]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "measure full AXP connections on a controlled packet-loss profile"]
+async fn compare_pqc_tcp_quic_setup() -> Result<()> {
+    use rustls::NamedGroup::{X25519, X25519MLKEM768};
+
+    const SAMPLES: usize = 20;
+    let mut groups = [
+        (
+            X25519,
+            Vec::with_capacity(SAMPLES),
+            Vec::with_capacity(SAMPLES),
+        ),
+        (
+            X25519MLKEM768,
+            Vec::with_capacity(SAMPLES),
+            Vec::with_capacity(SAMPLES),
+        ),
+    ];
+    for index in 0..=SAMPLES {
+        for (group, tcp, quic) in &mut groups {
+            let results = [
+                (
+                    "tcp",
+                    tcp,
+                    tcp_setup_time(tls::experimental_pqc_configs(*group, *group)?).await,
+                ),
+                (
+                    "quic",
+                    quic,
+                    quic_setup_time(tls::experimental_pqc_configs(*group, *group)?).await,
+                ),
+            ];
+            for (transport, samples, result) in results {
+                match result {
+                    Ok(time) if index != 0 => samples.push(time),
+                    Ok(_) => {}
+                    Err(error) => eprintln!(
+                        "setup trial={index} group={group:?} transport={transport}: {error}"
+                    ),
+                }
+            }
+        }
+    }
+    for (group, mut tcp, mut quic) in groups {
+        for (transport, samples) in [("tcp", &mut tcp), ("quic", &mut quic)] {
+            if samples.is_empty() {
+                return Err(format!("no completed {group:?} {transport} handshakes").into());
+            }
+            let [p50, p95, p99] = latency_percentiles(samples).map(|time| time.as_secs_f64() * 1e3);
+            println!(
+                "PQC_SETUP group={group:?} transport={transport} attempts={SAMPLES} completed={} failed={} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3}",
+                samples.len(),
+                SAMPLES - samples.len()
+            );
+        }
     }
     Ok(())
 }

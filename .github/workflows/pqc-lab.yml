@@ -66,6 +66,26 @@ jobs:
           while IFS= read -r row; do
             printf '::notice file=src/handshake.rs,title=AXP hybrid handshake::%s\n' "$row"
           done < target/pqc-lab/summary.jsonl
+      - name: Compare classical and hybrid setup under packet loss
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          binary=$(cargo +stable test --release --locked --features pqc-lab --test quic --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "quic" and .executable != null) | .executable')
+          test -x "$binary"
+          for loss in 0 3; do
+            log="target/pqc-lab/setup-loss-$loss.txt"
+            sudo unshare --net bash -euc '
+              ip link set lo up
+              tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
+              "$2" compare_pqc_tcp_quic_setup --ignored --exact --nocapture
+              tc -s qdisc show dev lo
+            ' bash "$loss" "$binary" 2>&1 | tee "$log"
+            test "$(grep -c '^PQC_SETUP ' "$log")" -eq 4
+            while IFS= read -r row; do
+              printf '::notice file=tests/quic.rs,title=AXP hybrid setup::loss_pct=%s %s\n' "$loss" "$row"
+            done < <(grep '^PQC_SETUP ' "$log")
+          done
       - name: Retain handshake measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
