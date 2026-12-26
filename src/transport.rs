@@ -403,11 +403,33 @@ pub fn classify(error: &(dyn Error + 'static)) -> Failure {
             0 => Failure::RemoteClose,
             // AXP peer registry rejects revoked, unregistered or unavailable clients.
             1 | 2 => Failure::Authentication,
+            code if code == u64::from(crate::quic::PEER_TUN_BUSY) => Failure::Network,
             _ => Failure::Protocol,
         },
         Some(quinn::ConnectionError::TimedOut) => Failure::Timeout,
         Some(quinn::ConnectionError::Reset) => Failure::PeerClosed,
         Some(_) => Failure::Protocol,
         None => Failure::Other,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn quic_busy_tunnel_is_retryable_but_denied_peers_are_not() {
+    for (code, expected) in [
+        (1, Failure::Authentication),
+        (2, Failure::Authentication),
+        (crate::quic::PEER_TUN_BUSY, Failure::Network),
+        (4, Failure::Protocol),
+    ] {
+        let error = quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+            error_code: code.into(),
+            reason: Default::default(),
+        });
+        assert_eq!(classify(&error), expected);
+        assert_eq!(
+            classify(&error).retryable(),
+            code == crate::quic::PEER_TUN_BUSY
+        );
     }
 }

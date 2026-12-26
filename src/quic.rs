@@ -24,6 +24,9 @@ use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
 
+/// Application close code for an authorized peer waiting for its TUN queue to drain.
+pub const PEER_TUN_BUSY: u32 = 3;
+
 /// Application-level stream work left at shutdown. Excludes datagrams,
 /// transport buffers and streams already handed off to Quinn with FIN.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
