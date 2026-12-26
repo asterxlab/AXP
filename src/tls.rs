@@ -571,7 +571,7 @@ mod tests {
             let server = server_with_roots(
                 (server_cert.clone(), server_key.clone_key()),
                 trust(client_cert.clone())?,
-                required_kx_provider(server_group)?,
+                required_kx_provider(provider(), server_group)?,
                 SessionPolicy::Full,
             )?;
             let matches = server_group == group;
