@@ -150,6 +150,11 @@ checks once per second during an active QUIC session and asks Quinn to switch
 UDP sockets when the source changes. The peer must support QUIC migration.
 The same authenticated session and adapter can continue across the switch.
 If that path fails, the existing timeout and reconnect policy still applies.
+After changing the socket, AXP logs `rebind_to_inbound_ms` when it next
+writes an IP packet to the adapter. This timer starts at the latest successful
+local rebind, after route detection. Buffered packets from before the rebind
+can still be delivered on the session, so use an application-level probe
+when measuring reachability over the new route.
 
 ### Adaptive server selection
 
