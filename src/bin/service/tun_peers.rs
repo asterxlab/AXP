@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 static RELOAD: AtomicBool = AtomicBool::new(false);
+const MAX_PENDING_HANDSHAKES: usize = 8;
 extern "C" fn on_reload(_: i32) {
     RELOAD.store(true, Ordering::Relaxed);
 }
@@ -142,12 +143,7 @@ struct PeerDefinition {
     server6: Option<Ipv6Profile>,
 }
 
-fn exchange(
-    socket: TcpStream,
-    config: Arc<rustls::ServerConfig>,
-    peers: Arc<Registry>,
-) -> Result<()> {
-    let (conn, socket) = tcp::accept(config, socket)?;
+fn exchange(conn: rustls::Connection, socket: TcpStream, peers: Arc<Registry>) -> Result<()> {
     let duplex = conn.alpn_protocol().is_some_and(tcp::is_duplex);
     let cert = conn
         .peer_certificates()
@@ -699,8 +695,10 @@ pub fn serve(
     listener.set_nonblocking(true)?;
     println!("READY {}", listener.local_addr()?);
     let mut sessions = Vec::<std::thread::JoinHandle<()>>::new();
+    let handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HANDSHAKES));
     loop {
         update(&control, dir, manifest, &mut current, |_| {})?;
+        sessions.retain(|thread| !thread.is_finished());
         let socket = match listener.accept() {
             Ok((socket, _)) => socket,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -710,16 +708,22 @@ pub fn serve(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        sessions.retain(|t| !t.is_finished());
-        if sessions.len() >= current.peers.len() + 8 {
+        if sessions.len() >= current.peers.len() + MAX_PENDING_HANDSHAKES {
             continue;
         }
         let Some(config) = current.config.clone() else {
             continue;
         };
+        let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+            continue;
+        };
         let peers = current.peers.clone();
         sessions.push(std::thread::Builder::new().spawn(move || {
-            if let Err(error) = exchange(socket, config, peers) {
+            let authenticated = tcp::accept(config, socket);
+            drop(permit);
+            if let Err(error) =
+                authenticated.and_then(|(conn, socket)| exchange(conn, socket, peers))
+            {
                 let reason = axp_lab::failover::diagnostic_label(error.as_ref());
                 eprintln!("AXP-IP session ended: {reason}");
             }

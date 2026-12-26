@@ -118,6 +118,40 @@ for i in 1 2; do
     echo "10.99.$i.1 tun$i client$i/client.cert - 10.99.$i.2/32 fd99:$i::1/128 fd99:$i::2/128" >>"$work/peers"
 done
 start_server
+for i in {1..40}; do grep -q '^READY ' "$work/server.log" && break; sleep .05; done
+grep '^READY ' "$work/server.log"
+ip netns exec "$server" python3 - "$server_pid" <<'PY'
+import contextlib
+import pathlib
+import socket
+import sys
+import time
+
+status = pathlib.Path(f"/proc/{sys.argv[1]}/status")
+address = ("10.97.0.1", 9380)
+
+def wait_threads(count):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if f"Threads:\t{count}\n" in status.read_text():
+            return
+        time.sleep(.02)
+    raise AssertionError(f"expected {count} listener threads")
+
+with contextlib.ExitStack() as sockets:
+    pending = [
+        sockets.enter_context(socket.create_connection(address, timeout=1))
+        for _ in range(8)
+    ]
+    wait_threads(9)
+    with socket.create_connection(address, timeout=1) as excess:
+        assert excess.recv(1) == b"", "ninth pending handshake should be closed"
+    pending[0].close()
+    wait_threads(8)
+    sockets.enter_context(socket.create_connection(address, timeout=1))
+    wait_threads(9)
+wait_threads(1)
+PY
 dual_clients=()
 for i in 1 2; do
     ip netns exec "${spaces[$i]}" "$bin/axp-tun" client-dual "$work/client$i" 10.97.0.1:9380 axp0 &

@@ -1,5 +1,5 @@
 //! Linux QUIC peer sessions share the TCP manifest and administrative socket format.
-use super::{Access, Generation, Peer, Registry, update};
+use super::{Access, Generation, MAX_PENDING_HANDSHAKES, Peer, Registry, update};
 use axp_core::ip::quic::Payload;
 use axp_lab::{Result, quic};
 use std::{
@@ -183,7 +183,7 @@ pub(super) fn serve(
                     result=&mut admin=>return result?,
                     incoming=endpoint.accept()=>{
                         let incoming=incoming.ok_or("QUIC listener closed")?;
-                        if pending.len()>=8 || registry.borrow().is_empty(){incoming.refuse();continue;}
+                        if pending.len()>=MAX_PENDING_HANDSHAKES || registry.borrow().is_empty(){incoming.refuse();continue;}
                         pending.spawn(async move{timeout(Duration::from_secs(8),incoming).await});
                     }
                     Some(result)=pending.join_next()=>{
