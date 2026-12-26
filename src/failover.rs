@@ -153,30 +153,27 @@ pub fn profile_targets_with_crypto(
         Ok(tls::read_der(dir, file)?)
     };
     let base = match trust {
-        ServerTrust::Pins { pinned, next } => tls::tunnel_client_transition_with_provider(
+        ServerTrust::Pins { pinned, next } => tls::tunnel_client_transition_with_crypto(
             dir,
             pinned,
             name,
             next.map(|f| read(f, "next_server_cert")).transpose()?,
-            crypto.0.clone(),
+            &crypto,
         )?,
-        ServerTrust::Authority(file) => tls::tunnel_client_ca_with_provider(
-            dir,
-            name,
-            read(file, "server_ca")?,
-            crypto.0.clone(),
-        )?,
+        ServerTrust::Authority(file) => {
+            tls::tunnel_client_ca_with_crypto(dir, name, read(file, "server_ca")?, &crypto)?
+        }
     };
     entries
         .into_iter()
         .map(|(address, cert)| {
             let config = match cert {
-                Some(file) => tls::tunnel_client_transition_with_provider(
+                Some(file) => tls::tunnel_client_transition_with_crypto(
                     dir,
                     Some(tls::read_der(dir, file)?),
                     name,
                     None,
-                    crypto.0.clone(),
+                    &crypto,
                 )?,
                 None => base.clone(),
             };

@@ -105,6 +105,14 @@ own certificate. A rejected handshake leaves the client adapter inactive.
 This setting selects key exchange. TLS peer certificates use their configured
 signature algorithms.
 
+`axp probe-profile PROFILE` reports an `AXP security` line after each successful
+authenticated probe. It names the server by its profile index and reports the TLS
+peer signature scheme. TCP reads its negotiated key exchange group and handshake
+kind from Rustls. QUIC reports a single required group as `kx_source=required_group`.
+Its group is `unavailable` when the profile offers several. With QUIC, a verified
+TLS 1.3 CertificateVerify signature confirms a full handshake. A failed probe emits
+its failure category.
+
 The TCP duplex session API can request a TLS 1.3 KeyUpdate on an open session.
 The session sends TLS replies even while the tunnel has no packets to send.
 KeyUpdate keeps the authenticated peer identity and the AXP-IP session. Device

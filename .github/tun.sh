@@ -123,9 +123,18 @@ EOF
         grep -F 'AXP transport failed: protocol' "$work/pqc-client"
         if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
     }
+    require_security_probe() {
+        local index=$1 transport=$2 group_source=$3 handshake_source=$4 probe
+        probe=$(mktemp "$work/pqc-probe.XXXXXX")
+        cp "$profile" "$probe"
+        ip netns exec "$client" "$bin/axp" probe-profile "$probe" | tee "$work/pqc-security"
+        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP256_SHA256" "$work/pqc-security"
+        if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
+    }
 
     start_listener serve-peers server 9392 "$hybrid"
     require_connected
+    require_security_probe 1 tcp negotiated negotiated
     kill -HUP "$listener"
     for i in {1..80}; do grep -q 'reloaded 1 peers' "$work/pqc-server" && break; sleep .05; done
     grep 'reloaded 1 peers' "$work/pqc-server"
@@ -134,6 +143,7 @@ EOF
     sed -i -e "s/^tls_kx_group=.*/tls_kx_group=$hybrid/" -e 's/^transport=tcp$/transport=auto/' "$profile"
     require_connected
     grep 'trying TCP' "$work/pqc-client"
+    require_security_probe 1 tcp negotiated negotiated
     stop_listener
     start_listener serve-peers server 9392 x25519
     require_rejected
@@ -143,10 +153,14 @@ EOF
     start_listener serve-peers-quic server 9392 "$hybrid"
     require_connected
     grep 'QUIC adapter ready' "$work/pqc-client"
+    require_security_probe 1 quic required_group verified_signature
     stop_listener
     start_listener serve-peers-quic server 9392 x25519
     require_rejected
     if grep -q 'trying TCP' "$work/pqc-client"; then return 1; fi
+    if ip netns exec "$client" "$bin/axp" probe-profile "$profile" > "$work/pqc-security" 2>&1; then return 1; fi
+    grep -F 'server=1 transport=quic status=failed reason=protocol' "$work/pqc-security"
+    if grep -q '^AXP security ' "$work/pqc-security"; then return 1; fi
     stop_listener
 
     "$bin/axp-server" init-peer "$work/backup"
@@ -156,6 +170,7 @@ EOF
     start_listener serve-peers backup 9393 "$hybrid"
     require_connected
     grep 'server=2 setup_ms=' "$work/pqc-client"
+    require_security_probe 2 tcp negotiated negotiated
     stop_listener
     start_listener serve-peers backup 9393 x25519
     require_rejected
@@ -165,6 +180,7 @@ EOF
     require_connected
     grep 'server=2 setup_ms=' "$work/pqc-client"
     grep 'QUIC adapter ready' "$work/pqc-client"
+    require_security_probe 2 quic required_group verified_signature
     stop_listener
 }
 if [[ ${1:-} == --pqc-policy-only ]]; then

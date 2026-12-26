@@ -1,8 +1,10 @@
 //! One-shot authenticated reachability checks for configured tunnel endpoints.
 use crate::{
     Result, failover, quic,
+    tls::ProbeSecurity,
     transport::{Transport, tcp},
 };
+use rustls::{HandshakeKind, NamedGroup};
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -15,12 +17,28 @@ const COOLDOWN: Duration = Duration::from_secs(10);
 const ATTEMPT: Duration = Duration::from_secs(2);
 const SPACING: Duration = Duration::from_millis(250);
 
+struct ConnectionSecurity {
+    group: Option<NamedGroup>,
+    group_source: &'static str,
+    handshake: Option<HandshakeKind>,
+}
+
 /// Called under the platform's per-profile probe lock.
 pub fn run(
     profile: &Path,
     targets: &[failover::Target],
     transport: Transport,
     mode: tcp::Mode,
+) -> Result<()> {
+    run_with_security(profile, targets, transport, mode, None)
+}
+
+pub fn run_with_security(
+    profile: &Path,
+    targets: &[failover::Target],
+    transport: Transport,
+    mode: tcp::Mode,
+    security: Option<&ProbeSecurity>,
 ) -> Result<()> {
     if targets.len() > MAX_TARGETS {
         return Err("probe-profile supports at most four configured servers".into());
@@ -30,6 +48,9 @@ pub fn run(
     for (index, target) in targets.iter().enumerate() {
         if index != 0 {
             std::thread::sleep(SPACING);
+        }
+        if let Some(security) = security {
+            security.take_signature();
         }
         let started = Instant::now();
         let (used, result) = match transport {
@@ -42,6 +63,9 @@ pub fn run(
                     .err()
                     .is_some_and(|error| error.is::<tokio::time::error::Elapsed>())
                 {
+                    if let Some(security) = security {
+                        security.take_signature();
+                    }
                     (
                         "tcp",
                         tcp_probe(target, mode, ATTEMPT.saturating_sub(started.elapsed())),
@@ -52,13 +76,41 @@ pub fn run(
             }
         };
         match result {
-            Ok(()) => {
+            Ok(connection) => {
                 reachable = true;
                 println!(
                     "AXP probe server={} transport={used} status=reachable setup_us={}",
                     index + 1,
                     started.elapsed().as_micros()
                 );
+                if let Some(security) = security {
+                    let signature = security.take_signature();
+                    let signature_label = signature
+                        .map_or_else(|| "unavailable".into(), |scheme| format!("{scheme:?}"));
+                    let group = connection
+                        .group
+                        .map_or_else(|| "unavailable".into(), |group| format!("{group:?}"));
+                    let handshake = match (connection.handshake, signature) {
+                        (Some(HandshakeKind::Full), _) => "full",
+                        (Some(HandshakeKind::FullWithHelloRetryRequest), _) => "full_with_retry",
+                        (Some(HandshakeKind::Resumed), _) => "resumed",
+                        // TLS 1.3 does not send server CertificateVerify on a resumed session.
+                        (None, Some(_)) => "full",
+                        _ => "unavailable",
+                    };
+                    let handshake_source = if connection.handshake.is_some() {
+                        "negotiated"
+                    } else if signature.is_some() {
+                        "verified_signature"
+                    } else {
+                        "unavailable"
+                    };
+                    println!(
+                        "AXP security server={} transport={used} kx_group={group} kx_source={} handshake={handshake} handshake_source={handshake_source} peer_signature={signature_label}",
+                        index + 1,
+                        connection.group_source
+                    );
+                }
             }
             Err(error) => {
                 let reason = failover::diagnostic_label(error.as_ref());
@@ -123,7 +175,11 @@ fn reserve(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tcp_probe(target: &failover::Target, mode: tcp::Mode, budget: Duration) -> Result<()> {
+fn tcp_probe(
+    target: &failover::Target,
+    mode: tcp::Mode,
+    budget: Duration,
+) -> Result<ConnectionSecurity> {
     let deadline = Instant::now() + budget;
     let result = tcp::dial_until(
         target.config.0.clone(),
@@ -135,10 +191,23 @@ fn tcp_probe(target: &failover::Target, mode: tcp::Mode, budget: Duration) -> Re
     if result.is_err() && Instant::now() >= deadline {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
-    result.map(|_| ())
+    result.map(|(connection, _)| {
+        let group = connection
+            .negotiated_key_exchange_group()
+            .map(|group| group.name());
+        ConnectionSecurity {
+            group,
+            group_source: if group.is_some() {
+                "negotiated"
+            } else {
+                "unavailable"
+            },
+            handshake: connection.handshake_kind(),
+        }
+    })
 }
 
-fn quic_probe(target: &failover::Target, budget: Duration) -> Result<()> {
+fn quic_probe(target: &failover::Target, budget: Duration) -> Result<ConnectionSecurity> {
     use rustls::pki_types::ServerName;
     let name = match &target.config.1 {
         ServerName::DnsName(name) => name.as_ref(),
@@ -158,6 +227,18 @@ fn quic_probe(target: &failover::Target, budget: Duration) -> Result<()> {
                 tokio::time::timeout(budget, endpoint.connect(target.address, name)?).await??;
             connection.close(0u32.into(), b"probe complete");
             let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
-            Ok(())
+            let group = match target.config.0.crypto_provider().kx_groups.as_slice() {
+                [only] => Some(only.name()),
+                _ => None,
+            };
+            Ok(ConnectionSecurity {
+                group,
+                group_source: if group.is_some() {
+                    "required_group"
+                } else {
+                    "unavailable"
+                },
+                handshake: None,
+            })
         })
 }

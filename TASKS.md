@@ -55,6 +55,8 @@ Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mứ
 
 **AXP-54 đạt trong bản dựng `pqc-lab`.** Hồ sơ dùng `tls_kx_group=x25519mlkem768`; listener Linux có tùy chọn `--tls-kx-group=x25519mlkem768`, còn hiệu lực khi nạp lại manifest. Ubuntu x64 và ARM64 đã thử TCP, QUIC, Auto xuống TCP, máy dự phòng TCP/QUIC có chứng chỉ riêng và xác nhận adapter không được mở khi hai đầu không có nhóm chung. Windows dùng chung chính sách TLS ở client và có kiểm thử đọc hồ sơ. Phép đo TUN đầu cuối chạy trên Linux. [Cấu hình](axp-core/README.md#managed-tunnel-failover) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51908554049)
 
+**AXP-56 đang triển khai trên `probe-profile`.** Mỗi kết nối thử thành công ghi chỉ số máy chủ, transport, nhóm khóa và nguồn bằng chứng, chế độ bắt tay và thuật toán CertificateVerify của máy chủ. Trình xác minh vẫn kiểm tra qua WebPKI. TCP lấy nhóm trực tiếp từ TLS. QUIC đánh dấu nhóm bắt buộc duy nhất hoặc ghi `unavailable` nếu có nhiều nhóm. Còn nhật ký phiên đang chạy và quan sát nhóm QUIC khi hồ sơ cho phép nhiều lựa chọn. [Triển khai](src/profile_probe.rs)
+
 ## Thứ tự triển khai
 
 1. Chạy ba nhóm song song với các việc ít phụ thuộc. Mục tiêu phát hành đầu tiên là AXP Core và CLI trên Linux x64 qua TCP/TLS. Duy trì kiểm thử tương thích Linux ARM64, Windows x64 và QUIC theo phạm vi từng mục.

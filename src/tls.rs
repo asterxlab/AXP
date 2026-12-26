@@ -6,6 +6,9 @@ use rustls::{
     server::WebPkiClientVerifier,
 };
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
+#[path = "tls_probe.rs"]
+mod tls_probe;
+pub use tls_probe::ProbeSecurity;
 fn identity() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>)> {
     let id = rcgen::generate_simple_self_signed(vec!["localhost".into(), "axp.test".into()])?;
     Ok((
@@ -75,11 +78,17 @@ fn required_kx_provider(
     Ok(provider)
 }
 
-pub struct ClientCrypto(pub(crate) Arc<CryptoProvider>);
+pub struct ClientCrypto(pub(crate) Arc<CryptoProvider>, Option<ProbeSecurity>);
 
 impl ClientCrypto {
     pub fn profile(group: Option<&str>) -> Result<Self> {
-        Ok(Self(profile_provider(group)?))
+        Ok(Self(profile_provider(group)?, None))
+    }
+
+    pub fn observe_probe(&mut self) -> ProbeSecurity {
+        let security = ProbeSecurity::default();
+        self.1 = Some(security.clone());
+        security
     }
 }
 
@@ -262,15 +271,15 @@ pub fn tunnel_client_transition(
     name: &str,
     next: Option<Vec<u8>>,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
-    tunnel_client_transition_with_provider(dir, pinned, name, next, provider())
+    tunnel_client_transition_with_crypto(dir, pinned, name, next, &ClientCrypto::profile(None)?)
 }
 
-pub(crate) fn tunnel_client_transition_with_provider(
+pub(crate) fn tunnel_client_transition_with_crypto(
     dir: &Path,
     pinned: Option<Vec<u8>>,
     name: &str,
     next: Option<Vec<u8>>,
-    provider: Arc<CryptoProvider>,
+    crypto: &ClientCrypto,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
     if let Some(bytes) = &next {
         validate_server_leaf(bytes, name)?;
@@ -293,7 +302,7 @@ pub(crate) fn tunnel_client_transition_with_provider(
         roots.add(bytes.into())?;
     }
     Ok((
-        client_with_roots(load(dir, "client")?, roots, provider, SessionPolicy::Full)?,
+        profile_client_config(load(dir, "client")?, roots, crypto)?,
         name,
     ))
 }
@@ -303,26 +312,49 @@ pub fn tunnel_client_ca(
     name: &str,
     ca: Vec<u8>,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
-    tunnel_client_ca_with_provider(dir, name, ca, provider())
+    tunnel_client_ca_with_crypto(dir, name, ca, &ClientCrypto::profile(None)?)
 }
 
-pub(crate) fn tunnel_client_ca_with_provider(
+pub(crate) fn tunnel_client_ca_with_crypto(
     dir: &Path,
     name: &str,
     ca: Vec<u8>,
-    provider: Arc<CryptoProvider>,
+    crypto: &ClientCrypto,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     Ok((
-        client_with_roots(
-            load(dir, "client")?,
-            trust(ca.into())?,
-            provider,
-            SessionPolicy::Full,
-        )?,
+        profile_client_config(load(dir, "client")?, trust(ca.into())?, crypto)?,
         name,
     ))
+}
+
+fn profile_client_config(
+    identity: Identity,
+    roots: RootCertStore,
+    crypto: &ClientCrypto,
+) -> Result<Arc<ClientConfig>> {
+    let Some(security) = &crypto.1 else {
+        return client_with_roots(identity, roots, crypto.0.clone(), SessionPolicy::Full);
+    };
+    let provider = crypto.0.clone();
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()?;
+    let verifier = tls_probe::ProbeVerifier {
+        webpki,
+        security: security.clone(),
+    };
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(vec![identity.0], identity.1)?;
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(Arc::new(config))
 }
 
 pub fn client_with_server_cert(dir: &Path, cert: Vec<u8>) -> Result<Arc<ClientConfig>> {

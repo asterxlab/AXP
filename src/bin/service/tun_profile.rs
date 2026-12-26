@@ -421,7 +421,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let pinned = fields.remove("server_cert_der");
     let next = fields.remove("next_server_cert");
     let ca = fields.remove("server_ca");
-    let crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
+    let mut crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
+    let probe_security = (command == "probe-profile").then(|| crypto.observe_probe());
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -483,7 +484,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         let address =
             SocketAddr::from_abstract_name(format!("axp.probe.{}.{}", meta.dev(), meta.ino()))?;
         let _exclusive = UnixListener::bind_addr(&address)?;
-        return axp_lab::profile_probe::run(&path, &targets, transport, tcp_mode);
+        return axp_lab::profile_probe::run_with_security(
+            &path,
+            &targets,
+            transport,
+            tcp_mode,
+            probe_security.as_ref(),
+        );
     }
     let control = UnixListener::bind_addr(&address)?;
     control.set_nonblocking(true)?;

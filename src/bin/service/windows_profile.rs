@@ -186,6 +186,8 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let profile = Profile::parse(&path, &text)?;
     let (local, mask) =
         Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
+    let mut crypto = profile.crypto;
+    let probe_security = (command == "probe-profile").then(|| crypto.observe_probe());
     let targets = failover::profile_targets_with_crypto(
         profile.endpoint,
         profile.backups.as_deref(),
@@ -196,7 +198,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             profile.next_server_cert.as_deref(),
             profile.server_ca.as_deref(),
         )?,
-        profile.crypto,
+        crypto,
         |addr| {
             match addr.ip() {
                 std::net::IpAddr::V4(ip) if u32::from(ip) & mask == local & mask => {
@@ -227,7 +229,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     };
     if command == "probe-profile" {
         let _exclusive = Event::open(id, "probe", true)?;
-        return axp_lab::profile_probe::run(&path, &targets, profile.transport, mode);
+        return axp_lab::profile_probe::run_with_security(
+            &path,
+            &targets,
+            profile.transport,
+            mode,
+            probe_security.as_ref(),
+        );
     }
     let done = Event::open(id, "done", true)?;
     let history = profile
