@@ -23,6 +23,7 @@ on:
       - 'tests/profiles.rs'
       - 'tests/quic.rs'
       - 'tests/openssl_interop.rs'
+      - 'tests/fixtures/openssl_quic_server.c'
 
 permissions:
   contents: read
@@ -39,11 +40,16 @@ jobs:
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build AXP and OpenSSL interoperability test
-        run: cargo +stable test --locked --features pqc-lab --test openssl_interop --no-run
+        run: |
+          mkdir -p target
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/openssl_quic_server.c \
+            -o target/openssl-quic-server $(pkg-config --cflags --libs openssl)
+          cargo +stable test --locked --features pqc-lab --test openssl_interop --no-run
       - name: Verify ML-DSA authentication over TCP and QUIC
         run: |
           set -o pipefail
           openssl version
+          export AXP_OPENSSL_QUIC_SERVER="$PWD/target/openssl-quic-server"
           timeout 60s cargo +stable test --locked --features pqc-lab --test openssl_interop \
             openssl_mldsa_mutual_tls_with_axp -- --ignored --exact --nocapture |
             tee openssl-interop.txt
