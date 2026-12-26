@@ -85,6 +85,7 @@ routes=10.98.0.2/32
 reconnect=off
 transport=tcp
 server_selection=adaptive
+security_report=on
 tls_kx_group=$hybrid
 EOF
     printf '10.98.0.1 pqcs0 server/client.cert 10.98.0.2/30\n' > "$manifest"
@@ -121,19 +122,25 @@ EOF
         cat "$work/pqc-client"
         test "$status" -eq 1
         grep -F 'AXP transport failed: protocol' "$work/pqc-client"
+        if grep -q '^AXP security ' "$work/pqc-client"; then return 1; fi
         if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
+    }
+    require_security_line() {
+        local log=$1 index=$2 transport=$3 group_source=$4 handshake_source=$5
+        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP(256_SHA256|384_SHA384)" "$log"
     }
     require_security_probe() {
         local index=$1 transport=$2 group_source=$3 handshake_source=$4 probe
         probe=$(mktemp "$work/pqc-probe.XXXXXX")
         cp "$profile" "$probe"
         ip netns exec "$client" "$bin/axp" probe-profile "$probe" | tee "$work/pqc-security"
-        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP(256_SHA256|384_SHA384)" "$work/pqc-security"
+        require_security_line "$work/pqc-security" "$index" "$transport" "$group_source" "$handshake_source"
         if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
     }
 
     start_listener serve-peers server 9392 "$hybrid"
     require_connected
+    require_security_line "$work/pqc-client" 1 tcp negotiated negotiated
     require_security_probe 1 tcp negotiated negotiated
     kill -HUP "$listener"
     for i in {1..80}; do grep -q 'reloaded 1 peers' "$work/pqc-server" && break; sleep .05; done
@@ -143,6 +150,7 @@ EOF
     sed -i -e "s/^tls_kx_group=.*/tls_kx_group=$hybrid/" -e 's/^transport=tcp$/transport=auto/' "$profile"
     require_connected
     grep 'trying TCP' "$work/pqc-client"
+    require_security_line "$work/pqc-client" 1 tcp negotiated negotiated
     require_security_probe 1 tcp negotiated negotiated
     stop_listener
     start_listener serve-peers server 9392 x25519
@@ -153,6 +161,7 @@ EOF
     start_listener serve-peers-quic server 9392 "$hybrid"
     require_connected
     grep 'QUIC adapter ready' "$work/pqc-client"
+    require_security_line "$work/pqc-client" 1 quic required_group verified_signature
     require_security_probe 1 quic required_group verified_signature
     stop_listener
     start_listener serve-peers-quic server 9392 x25519
@@ -170,6 +179,7 @@ EOF
     start_listener serve-peers backup 9393 "$hybrid"
     require_connected
     grep 'server=2 setup_ms=' "$work/pqc-client"
+    require_security_line "$work/pqc-client" 2 tcp negotiated negotiated
     require_security_probe 2 tcp negotiated negotiated
     stop_listener
     start_listener serve-peers backup 9393 x25519
@@ -180,6 +190,7 @@ EOF
     require_connected
     grep 'server=2 setup_ms=' "$work/pqc-client"
     grep 'QUIC adapter ready' "$work/pqc-client"
+    require_security_line "$work/pqc-client" 2 quic required_group verified_signature
     require_security_probe 2 quic required_group verified_signature
     stop_listener
 }

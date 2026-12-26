@@ -113,6 +113,11 @@ Its group is `unavailable` when the profile offers several. With QUIC, a verifie
 TLS 1.3 CertificateVerify signature confirms a full handshake. A failed probe emits
 its failure category.
 
+Set `security_report=on` to emit the same fields to stderr when a managed
+tunnel starts a session, including after switching transport or server. The
+server number follows profile order, including under adaptive selection. The
+report is off by default for running tunnels.
+
 The TCP duplex session API can request a TLS 1.3 KeyUpdate on an open session.
 The session sends TLS replies even while the tunnel has no packets to send.
 KeyUpdate keeps the authenticated peer identity and the AXP-IP session. Device

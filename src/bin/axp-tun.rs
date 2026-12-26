@@ -256,7 +256,7 @@ mod linux {
     }
 
     pub(super) fn client_once(
-        activate: impl FnOnce() -> Result<File>,
+        activate: impl FnOnce(tls::ConnectionSecurity) -> Result<File>,
         cfg: Arc<rustls::ClientConfig>,
         address: SocketAddr,
         server_name: rustls::pki_types::ServerName<'static>,
@@ -267,13 +267,14 @@ mod linux {
         let (conn, socket) = tcp::dial_until(cfg, address, server_name, mode, || {
             Ok(super::duplex::STOP.load(std::sync::atomic::Ordering::Relaxed))
         })?;
+        let security = tls::ConnectionSecurity::tcp(&conn);
         if let Some(mtu) = mtu {
             let protocol = conn.alpn_protocol().ok_or("missing AXP-IP protocol")?;
             eprintln!("AXP-IP negotiated {}", std::str::from_utf8(protocol)?);
             let stream = tcp::Session::new(conn, socket, mtu)?;
-            return run_duplex(&mut activate()?, stream, observation);
+            return run_duplex(&mut activate(security)?, stream, observation);
         }
-        session(&mut activate()?, conn, socket, observation)
+        session(&mut activate(security)?, conn, socket, observation)
     }
 
     pub(super) fn client(
@@ -286,7 +287,7 @@ mod linux {
         let device = axp_lab::transport::SessionDevice::default();
         loop {
             if let Err(error) = client_once(
-                || {
+                |_| {
                     Ok(device
                         .activate(|| Ok(attach(interface, false)?))?
                         .try_clone()?)

@@ -153,6 +153,14 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             .unwrap()
     };
     let valid = check("10.0.0.1/30", "");
+    let security_report = check("10.0.0.1/30", "security_report=on\n");
+    assert!(security_report.status.success(), "{security_report:?}");
+    let invalid_report = check("10.0.0.1/30", "security_report=maybe\n");
+    assert!(!invalid_report.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid_report.stderr)
+            .contains("security_report must be on or off")
+    );
     let required_group = check("10.0.0.1/30", "transport=auto\ntls_kx_group=secp256r1\n");
     assert!(required_group.status.success(), "{required_group:?}");
     let hybrid_group = check(

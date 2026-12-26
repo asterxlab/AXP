@@ -348,6 +348,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let protect = flag("kill_switch")?;
     let block_ipv6 = flag("block_ipv6")?;
     let guard_dns = flag("guard_dns")?;
+    let security_report = flag("security_report")?;
     if !protect && (block_ipv6 || guard_dns) {
         return Err("block_ipv6 and guard_dns require kill_switch=on".into());
     }
@@ -422,7 +423,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let next = fields.remove("next_server_cert");
     let ca = fields.remove("server_ca");
     let mut crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
-    let probe_security = (command == "probe-profile").then(|| crypto.observe_probe());
+    let security = (command == "probe-profile" || (command == "connect" && security_report))
+        .then(|| crypto.observe_security());
     if !fields.is_empty() {
         return Err("unknown profile key".into());
     }
@@ -489,7 +491,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
             &targets,
             transport,
             tcp_mode,
-            probe_security.as_ref(),
+            security.as_ref(),
         );
     }
     let control = UnixListener::bind_addr(&address)?;
@@ -555,16 +557,29 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 Ok(device)
             })
         };
-        failover::run_selected_with_history(
+        failover::run_indexed_with_history(
             &targets,
             selection,
             reconnect,
             stop,
             history.as_ref(),
-            |target, observation| {
+            |server, target, observation| {
+                if let Some(security) = &security {
+                    security.reset();
+                }
                 let tcp = || {
+                    // Auto may have verified a QUIC signature before timing out.
+                    if let Some(security) = &security {
+                        security.reset();
+                    }
                     super::linux::client_once(
-                        || Ok(activate()?.try_clone()?),
+                        |connection| {
+                            let device = activate()?.try_clone()?;
+                            if let Some(security) = &security {
+                                eprintln!("{}", security.line(server, "tcp", &connection));
+                            }
+                            Ok(device)
+                        },
                         target.config.0.clone(),
                         target.address,
                         target.config.1.clone(),
@@ -597,7 +612,16 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     (transport == Transport::Auto).then_some(tcp),
                     observation,
                     independent,
-                    || activate().map(|_| ()),
+                    || {
+                        activate()?;
+                        if let Some(security) = &security {
+                            let connection = axp_lab::tls::ConnectionSecurity::established_quic(
+                                &target.config.0,
+                            );
+                            eprintln!("{}", security.line(server, "quic", &connection));
+                        }
+                        Ok(())
+                    },
                     quic_options,
                 )
             },

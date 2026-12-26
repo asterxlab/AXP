@@ -76,6 +76,7 @@ struct Profile {
     interface: String,
     address: String,
     protect: bool,
+    security_report: bool,
     reconnect: bool,
     independent: bool,
     transport: axp_lab::quic::Transport,
@@ -134,6 +135,11 @@ impl Profile {
             Some("on") => true,
             _ => return Err("kill_switch must be on or off".into()),
         };
+        let security_report = match fields.remove("security_report") {
+            None | Some("off") => false,
+            Some("on") => true,
+            _ => return Err("security_report must be on or off".into()),
+        };
         if !fields.is_empty() {
             return Err("unsupported Windows profile key".into());
         }
@@ -150,6 +156,7 @@ impl Profile {
             interface,
             address,
             protect,
+            security_report,
             reconnect,
             independent,
             transport,
@@ -187,7 +194,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     let (local, mask) =
         Adapter::validate_ipv4(&profile.interface, &profile.address, profile.endpoint)?;
     let mut crypto = profile.crypto;
-    let probe_security = (command == "probe-profile").then(|| crypto.observe_probe());
+    let security = (command == "probe-profile"
+        || (command == "connect" && profile.security_report))
+        .then(|| crypto.observe_security());
     let targets = failover::profile_targets_with_crypto(
         profile.endpoint,
         profile.backups.as_deref(),
@@ -234,7 +243,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             &targets,
             profile.transport,
             mode,
-            probe_security.as_ref(),
+            security.as_ref(),
         );
     }
     let done = Event::open(id, "done", true)?;
@@ -263,15 +272,21 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
             )
         })
     };
-    let result = failover::run_selected_with_history(
+    let result = failover::run_indexed_with_history(
         &targets,
         profile.selection,
         profile.reconnect,
         || stop.wait(0),
         history.as_ref(),
-        |target, observation| {
+        |server, target, observation| {
+            if let Some(security) = &security {
+                security.reset();
+            }
             let session = || -> Result<()> {
                 use axp_lab::transport::tcp;
+                if let Some(security) = &security {
+                    security.reset();
+                }
                 let (conn, socket) = tcp::dial_until(
                     target.config.0.clone(),
                     target.address,
@@ -279,17 +294,25 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     mode,
                     || stop.wait(0),
                 )?;
+                let connection = axp_lab::tls::ConnectionSecurity::tcp(&conn);
+                let activate_tcp = || -> Result<_> {
+                    let adapter = activate()?;
+                    if let Some(security) = &security {
+                        eprintln!("{}", security.line(server, "tcp", &connection));
+                    }
+                    Ok(adapter)
+                };
                 if profile.address6.is_some() || profile.mtu.is_some() {
                     let stream =
                         tcp::Session::new(conn, socket, profile.mtu.unwrap_or(axp_core::ip::MTU))?;
-                    let adapter = activate()?;
+                    let adapter = activate_tcp()?;
                     if let Some(sample) = observation {
                         sample.connected();
                     }
                     super::dual::pump(adapter, stream, || stop.wait(0), observation)
                 } else {
                     let stream = tcp::LegacySession::new(conn, socket)?;
-                    let adapter = activate()?;
+                    let adapter = activate_tcp()?;
                     if let Some(sample) = observation {
                         sample.connected();
                     }
@@ -314,7 +337,16 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     (profile.transport == Transport::Auto).then_some(session),
                     observation,
                     profile.independent,
-                    || activate().map(|_| ()),
+                    || {
+                        activate()?;
+                        if let Some(security) = &security {
+                            let connection = axp_lab::tls::ConnectionSecurity::established_quic(
+                                &target.config.0,
+                            );
+                            eprintln!("{}", security.line(server, "quic", &connection));
+                        }
+                        Ok(())
+                    },
                     profile.quic_options,
                 )?;
             } else {

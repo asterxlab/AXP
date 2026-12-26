@@ -486,6 +486,24 @@ pub fn run_selected_with_history<T>(
     store: Option<&QualityHistory>,
     mut session: impl FnMut(&T, Option<&Observation>) -> Result<()>,
 ) -> Result<()> {
+    run_indexed_with_history(
+        targets,
+        selection,
+        reconnect,
+        stop,
+        store,
+        |_, target, observation| session(target, observation),
+    )
+}
+
+pub fn run_indexed_with_history<T>(
+    targets: &[T],
+    selection: Selection,
+    reconnect: bool,
+    stop: impl Fn() -> Result<bool>,
+    store: Option<&QualityHistory>,
+    mut session: impl FnMut(usize, &T, Option<&Observation>) -> Result<()>,
+) -> Result<()> {
     if targets.is_empty() {
         return Err("missing server".into());
     }
@@ -522,7 +540,7 @@ pub fn run_selected_with_history<T>(
                 observation.recovery_started = recovery_started;
                 observation
             });
-            let Err(error) = session(target, observation.as_ref()) else {
+            let Err(error) = session(index + 1, target, observation.as_ref()) else {
                 if let (Some(store), Some(cost)) =
                     (store, observation.and_then(|sample| sample.cost.get()))
                 {

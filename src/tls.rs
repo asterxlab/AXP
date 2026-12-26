@@ -8,7 +8,7 @@ use rustls::{
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
 #[path = "tls_probe.rs"]
 mod tls_probe;
-pub use tls_probe::ProbeSecurity;
+pub use tls_probe::{ConnectionSecurity, ProbeSecurity};
 fn identity() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>)> {
     let id = rcgen::generate_simple_self_signed(vec!["localhost".into(), "axp.test".into()])?;
     Ok((
@@ -85,7 +85,7 @@ impl ClientCrypto {
         Ok(Self(profile_provider(group)?, None))
     }
 
-    pub fn observe_probe(&mut self) -> ProbeSecurity {
+    pub fn observe_security(&mut self) -> ProbeSecurity {
         let security = ProbeSecurity::default();
         self.1 = Some(security.clone());
         security
