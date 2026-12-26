@@ -292,11 +292,17 @@ fn loss_basis_points(lost: u64, sent: u64) -> Option<u64> {
 pub struct Observation {
     started: Instant,
     recovery_started: Option<Instant>,
-    data_recovery_started: std::cell::Cell<Option<Instant>>,
+    data_recovery: std::cell::Cell<Option<DataRecovery>>,
     index: usize,
     cost: std::cell::Cell<Option<u64>>,
     path_rtt: PathRtt,
     path_packets: PacketWindow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DataRecovery {
+    started: Instant,
+    from_server: usize,
 }
 
 impl Observation {
@@ -304,7 +310,7 @@ impl Observation {
         Self {
             started: Instant::now(),
             recovery_started: None,
-            data_recovery_started: std::cell::Cell::new(None),
+            data_recovery: std::cell::Cell::new(None),
             index: index + 1,
             cost: std::cell::Cell::new(None),
             path_rtt: PathRtt::default(),
@@ -327,11 +333,15 @@ impl Observation {
 
     /// Complete a recovery sample only once a packet has reached the adapter.
     pub fn inbound_delivered(&self) {
-        if let Some(interruption) = self.data_recovery_started.take() {
+        if let Some(recovery) = self.data_recovery.take() {
             eprintln!(
                 "AXP health server={} data_recovery_ms={}",
                 self.index,
-                interruption.elapsed().as_millis()
+                recovery.started.elapsed().as_millis()
+            );
+            eprintln!(
+                "AXP health server={} recovery_from_server={}",
+                self.index, recovery.from_server
             );
         }
     }
@@ -559,7 +569,7 @@ pub fn run_indexed_with_history<T>(
     let mut order: Vec<_> = (0..targets.len()).collect();
     let mut preference_changes = 0u64;
     let mut recovery_started = None;
-    let mut data_recovery_started = None;
+    let mut data_recovery = None;
     loop {
         if selection == Selection::Adaptive {
             if let Some(store) = store {
@@ -582,7 +592,7 @@ pub fn run_indexed_with_history<T>(
             let observation = (selection == Selection::Adaptive).then(|| {
                 let mut observation = Observation::new(index);
                 observation.recovery_started = recovery_started;
-                observation.data_recovery_started.set(data_recovery_started);
+                observation.data_recovery.set(data_recovery);
                 observation
             });
             let Err(error) = session(index + 1, target, observation.as_ref()) else {
@@ -610,10 +620,12 @@ pub fn run_indexed_with_history<T>(
             if let Some(sample) = observation {
                 let cost = sample.cost.get();
                 let interrupted = Instant::now();
-                data_recovery_started = sample
-                    .data_recovery_started
-                    .get()
-                    .or_else(|| cost.map(|_| interrupted));
+                data_recovery = sample.data_recovery.get().or_else(|| {
+                    cost.map(|_| DataRecovery {
+                        started: interrupted,
+                        from_server: sample.index,
+                    })
+                });
                 if cost.is_some() || recovery_started.is_none() {
                     recovery_started = Some(interrupted);
                 }
@@ -803,18 +815,18 @@ mod tests {
                 sample.connected();
                 match target {
                     1 => {
-                        assert!(sample.data_recovery_started.get().is_none());
+                        assert!(sample.data_recovery.get().is_none());
                         reset()
                     }
                     2 => {
-                        interruption = sample.data_recovery_started.get();
-                        assert!(interruption.is_some());
+                        interruption = sample.data_recovery.get();
+                        assert_eq!(interruption.unwrap().from_server, 1);
                         reset()
                     }
                     _ => {
-                        assert_eq!(sample.data_recovery_started.get(), interruption);
+                        assert_eq!(sample.data_recovery.get(), interruption);
                         sample.inbound_delivered();
-                        assert!(sample.data_recovery_started.get().is_none());
+                        assert!(sample.data_recovery.get().is_none());
                         Ok(())
                     }
                 }

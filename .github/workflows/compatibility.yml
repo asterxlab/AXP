@@ -140,9 +140,11 @@ jobs:
             while IFS= read -r row; do
               printf '::notice title=Transport stream comparison::%s\n' "$row"
             done < target/transport-stream-comparison.jsonl
-            recovery=$(grep -F '{"scenario": "quic_underlay_change"' "$log")
-            printf '%s\n' "$recovery" > target/network-recovery.jsonl
-            printf '::notice title=QUIC underlay recovery::%s\n' "$recovery"
+            grep -E '^\{"scenario": "quic_(underlay_change|same_server_reconnect)"' "$log" > target/network-recovery.jsonl
+            test "$(wc -l < target/network-recovery.jsonl)" -eq 2
+            while IFS= read -r row; do
+              printf '::notice title=QUIC recovery::%s\n' "$row"
+            done < target/network-recovery.jsonl
           else
             cat "$log"
             details=$(tail -c 3000 "$log")

@@ -639,6 +639,40 @@ start_quic() {
     for i in {1..60}; do grep -q '^READY' "$work/server.log" && break; sleep .1; done
     grep '^READY' "$work/server.log"
 }
+report_quic_recovery() {
+    python3 -B - "$@" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+scenario, server, trace, client_log, outage, restored = sys.argv[1:]
+text = Path(trace).read_text()
+sent, received, duplicates = re.search(
+    r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates?)?", text
+).groups()
+replies = [int(seconds) * 1000 + int(micros) // 1000 for seconds, micros in
+           re.findall(r"^\[(\d+)\.(\d{6})\].*icmp_seq=\d+.*time[=<]", text, re.MULTILINE)]
+first = next(at for at in replies if at >= int(restored))
+health = Path(client_log).read_text()
+setup_ms = int(re.search(rf"server={server} setup_recovery_ms=(\d+)", health)[1])
+data_samples = re.findall(rf"^AXP health server={server} data_recovery_ms=(\d+)$",
+                          health, re.MULTILINE)
+assert len(data_samples) == 1 and int(data_samples[0]) >= setup_ms, health
+origins = re.findall(rf"^AXP health server={server} recovery_from_server=(\d+)$",
+                     health, re.MULTILINE)
+assert origins == ["1"], health
+sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
+lost = sent - received
+assert replies[0] <= int(outage) and 0 < lost < sent and duplicates == 0, text
+print(json.dumps(dict(scenario=scenario, interval_ms=200, sent=sent,
+                      from_server=int(origins[0]), to_server=int(server),
+                      received=received, lost=lost, duplicates=duplicates,
+                      lost_payload_bytes=lost * 56, duplicate_payload_bytes=duplicates * 56,
+                      outage_to_echo_ms=first - int(outage), setup_recovery_ms=setup_ms,
+                      data_recovery_ms=int(data_samples[0]))))
+PY
+}
 start_quic server 9382
 ip netns exec "$client" "$bin/axp" probe-profile "$work/dual" | grep -E 'server=1 transport=quic status=reachable setup_us=[0-9]+'
 if ip -n "$client" link show axp6; then exit 1; fi
@@ -710,33 +744,7 @@ test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
 ip netns exec "$client" ping -6 -c 2 -w 5 fd94::2
 kill -INT "$probe"
 wait "$probe"
-python3 -B - "$trace" "$work/client.log" "$outage_ms" "$restored_ms" <<'PY'
-import json
-from pathlib import Path
-import re
-import sys
-
-trace, client_log, outage, restored = sys.argv[1:]
-text = Path(trace).read_text()
-sent, received, duplicates = re.search(
-    r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates?)?", text
-).groups()
-replies = [int(seconds) * 1000 + int(micros) // 1000 for seconds, micros in
-           re.findall(r"^\[(\d+)\.(\d{6})\].*icmp_seq=\d+.*time[=<]", text, re.MULTILINE)]
-first = next(at for at in replies if at >= int(restored))
-health = Path(client_log).read_text()
-setup_ms = int(re.search(r"server=2 setup_recovery_ms=(\d+)", health)[1])
-data_samples = re.findall(r"^AXP health server=2 data_recovery_ms=(\d+)$", health, re.MULTILINE)
-assert len(data_samples) == 1 and int(data_samples[0]) >= setup_ms, health
-sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
-lost = sent - received
-print(json.dumps(dict(scenario="quic_underlay_change", interval_ms=200, sent=sent,
-                      received=received, lost=lost, duplicates=duplicates,
-                      lost_payload_bytes=lost * 56, duplicate_payload_bytes=duplicates * 56,
-                      outage_to_echo_ms=first - int(outage), setup_recovery_ms=setup_ms,
-                      data_recovery_ms=int(data_samples[0]))))
-assert replies[0] <= int(outage) and 0 < lost < sent and duplicates == 0, text
-PY
+report_quic_recovery quic_underlay_change 2 "$trace" "$work/client.log" "$outage_ms" "$restored_ms"
 rm "$trace"
 if ip netns exec "$client" "$bin/axp" clear-quality-history "$work/dual"; then exit 1; fi
 ip netns exec "$client" "$bin/axp" disconnect "$work/dual"
@@ -755,6 +763,62 @@ ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 kill "$qs"
 wait "$qs" || true
 start_quic server 9382
+# Hold the process, address and pinned identity constant across two QUIC sessions.
+sed -e '/^backup_servers=/d' -e '/^quality_history=/d' "$work/dual" >"$work/same-server"
+same_log="$work/same-server.log"
+ip netns exec "$client" "$bin/axp" connect "$work/same-server" >"$same_log" 2>&1 &
+managed=$!
+pids+=("$managed")
+for i in {1..80}; do
+    grep -q 'QUIC adapter ready' "$same_log" && break
+    kill -0 "$managed" || { cat "$same_log"; exit 1; }
+    sleep .1
+done
+grep 'QUIC adapter ready' "$same_log"
+idx=$(ip -n "$client" -o link show axp6 | cut -d: -f1)
+trace="$work/same-server-ping.log"
+LC_ALL=C ip netns exec "$client" ping -6 -D -n -s 56 -i .2 -w 30 fd94::2 >"$trace" 2>&1 &
+probe=$!
+pids+=("$probe")
+for i in {1..30}; do grep -q 'icmp_seq=.*time[=<]' "$trace" && break; sleep .1; done
+grep -m1 'icmp_seq=.*time[=<]' "$trace"
+outage_ms=$(date +%s%3N)
+ip netns exec "$server" nft -f - <<'EOF'
+table ip axp_same_server {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        udp dport 9382 drop
+    }
+    chain output {
+        type filter hook output priority 0; policy accept;
+        udp sport 9382 drop
+    }
+}
+EOF
+for i in {1..120}; do
+    if grep -q 'AXP transport interrupted: timeout. Reconnecting' "$same_log" &&
+        grep -q 'AXP QUIC session ended: timeout' "$work/server.log"; then break; fi
+    kill -0 "$managed" || { cat "$same_log"; exit 1; }
+    sleep .1
+done
+grep -F 'AXP transport interrupted: timeout. Reconnecting' "$same_log"
+grep -F 'AXP QUIC session ended: timeout' "$work/server.log"
+restored_ms=$(date +%s%3N)
+ip netns exec "$server" nft delete table ip axp_same_server
+for i in {1..100}; do
+    if grep -q 'server=1 data_recovery_ms=' "$same_log"; then break; fi
+    kill -0 "$managed" || { cat "$same_log"; exit 1; }
+    sleep .1
+done
+grep -E '^AXP health server=1 data_recovery_ms=[0-9]+$' "$same_log"
+test "$(grep -c 'QUIC adapter ready' "$same_log")" = 2
+test "$idx" = "$(ip -n "$client" -o link show axp6 | cut -d: -f1)"
+ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
+kill -INT "$probe"
+wait "$probe"
+report_quic_recovery quic_same_server_reconnect 1 "$trace" "$same_log" "$outage_ms" "$restored_ms"
+ip netns exec "$client" "$bin/axp" disconnect "$work/same-server"
+wait "$managed"
 sed -i 's/:9381/:9382/' "$work/auto"
 ip netns exec "$client" "$bin/axp" connect "$work/auto" >"$work/client.log" 2>&1 &
 managed=$!
