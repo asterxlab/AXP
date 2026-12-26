@@ -108,8 +108,9 @@ signature algorithms.
 `axp probe-profile PROFILE` reports an `AXP security` line after each successful
 authenticated probe. It names the server by its profile index and reports the TLS
 peer signature scheme. TCP reads its negotiated key exchange group and handshake
-kind from Rustls. QUIC reports a single required group as `kx_source=required_group`.
-Its group is `unavailable` when the profile offers several. With QUIC, a verified
+kind from Rustls. The `pqc-lab` build reads the negotiated QUIC group from Quinn's
+experimental handshake metadata. Other builds report a single required group as
+`kx_source=required_group` and report `unavailable` when the profile offers several. With QUIC, a verified
 TLS 1.3 CertificateVerify signature confirms a full handshake. A failed probe emits
 its failure category.
 

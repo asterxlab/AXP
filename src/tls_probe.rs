@@ -62,7 +62,19 @@ impl ConnectionSecurity {
         }
     }
 
-    pub fn established_quic(config: &ClientConfig) -> Self {
+    pub fn established_quic(_connection: &quinn::Connection, config: &ClientConfig) -> Self {
+        // Quinn exposes this metadata through its experimental feature only.
+        #[cfg(feature = "pqc-lab")]
+        if let Some(data) = _connection
+            .handshake_data()
+            .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        {
+            return Self {
+                group: Some(data.negotiated_key_exchange_group),
+                group_source: "negotiated",
+                handshake: None,
+            };
+        }
         let group = match config.crypto_provider().kx_groups.as_slice() {
             [only] => Some(only.name()),
             _ => None,

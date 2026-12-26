@@ -127,14 +127,15 @@ EOF
     }
     require_security_line() {
         local log=$1 index=$2 transport=$3 group_source=$4 handshake_source=$5
-        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP(256_SHA256|384_SHA384)" "$log"
+        local group=${6:-X25519MLKEM768}
+        grep -Ex "AXP security server=$index transport=$transport kx_group=$group kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP(256_SHA256|384_SHA384)" "$log"
     }
     require_security_probe() {
         local index=$1 transport=$2 group_source=$3 handshake_source=$4 probe
         probe=$(mktemp "$work/pqc-probe.XXXXXX")
         cp "$profile" "$probe"
         ip netns exec "$client" "$bin/axp" probe-profile "$probe" | tee "$work/pqc-security"
-        require_security_line "$work/pqc-security" "$index" "$transport" "$group_source" "$handshake_source"
+        require_security_line "$work/pqc-security" "$index" "$transport" "$group_source" "$handshake_source" "${5:-X25519MLKEM768}"
         if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
     }
 
@@ -161,8 +162,8 @@ EOF
     start_listener serve-peers-quic server 9392 "$hybrid"
     require_connected
     grep 'QUIC adapter ready' "$work/pqc-client"
-    require_security_line "$work/pqc-client" 1 quic required_group verified_signature
-    require_security_probe 1 quic required_group verified_signature
+    require_security_line "$work/pqc-client" 1 quic negotiated verified_signature
+    require_security_probe 1 quic negotiated verified_signature
     stop_listener
     start_listener serve-peers-quic server 9392 x25519
     require_rejected
@@ -190,8 +191,16 @@ EOF
     require_connected
     grep 'server=2 setup_ms=' "$work/pqc-client"
     grep 'QUIC adapter ready' "$work/pqc-client"
-    require_security_line "$work/pqc-client" 2 quic required_group verified_signature
-    require_security_probe 2 quic required_group verified_signature
+    require_security_line "$work/pqc-client" 2 quic negotiated verified_signature
+    require_security_probe 2 quic negotiated verified_signature
+    stop_listener
+    # The client offers the default list, including X25519 as well as P-256.
+    # The backup requires P-256 and makes Rustls negotiate that specific group.
+    sed -i -e '/^tls_kx_group=/d' -e 's/^transport=auto$/transport=quic/' "$profile"
+    start_listener serve-peers-quic backup 9393 secp256r1
+    require_connected
+    require_security_line "$work/pqc-client" 2 quic negotiated verified_signature secp256r1
+    require_security_probe 2 quic negotiated verified_signature secp256r1
     stop_listener
 }
 if [[ ${1:-} == --pqc-policy-only ]]; then

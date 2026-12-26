@@ -605,17 +605,18 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     }
                     Ok(())
                 };
-                managed.drive_authenticated_with_options(
+                managed.drive_managed(
                     read,
                     write,
                     stop,
                     (transport == Transport::Auto).then_some(tcp),
                     observation,
                     independent,
-                    || {
+                    |quic_connection| {
                         activate()?;
                         if let Some(security) = &security {
                             let connection = axp_lab::tls::ConnectionSecurity::established_quic(
+                                quic_connection,
                                 &target.config.0,
                             );
                             eprintln!("{}", security.line(server, "quic", &connection));

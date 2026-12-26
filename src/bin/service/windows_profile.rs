@@ -330,17 +330,18 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 };
                 let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read(buf);
                 let write = |packet: &[u8]| device.active()?.write(packet);
-                managed.drive_authenticated_with_options(
+                managed.drive_managed(
                     read,
                     write,
                     || stop.wait(0),
                     (profile.transport == Transport::Auto).then_some(session),
                     observation,
                     profile.independent,
-                    || {
+                    |quic_connection| {
                         activate()?;
                         if let Some(security) = &security {
                             let connection = axp_lab::tls::ConnectionSecurity::established_quic(
+                                quic_connection,
                                 &target.config.0,
                             );
                             eprintln!("{}", security.line(server, "quic", &connection));

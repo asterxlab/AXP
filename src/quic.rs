@@ -577,13 +577,36 @@ impl Managed {
 
     pub fn drive_authenticated_with_options(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+        independent: bool,
+        activate: impl Fn() -> Result<()>,
+        options: ProfileOptions,
+    ) -> Result<()> {
+        self.drive_managed(
+            read,
+            write,
+            stop,
+            tcp,
+            observation,
+            independent,
+            |_| activate(),
+            options,
+        )
+    }
+
+    pub fn drive_managed(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         mut tcp: Option<impl FnMut() -> Result<()>>,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
-        activate: impl Fn() -> Result<()>,
+        activate: impl Fn(&Connection) -> Result<()>,
         options: ProfileOptions,
     ) -> Result<()> {
         if independent && tcp.is_some() {
@@ -647,7 +670,7 @@ impl Managed {
         automatic: bool,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
-        activate: impl Fn() -> Result<()>,
+        activate: impl Fn(&Connection) -> Result<()>,
         options: ProfileOptions,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
@@ -702,7 +725,7 @@ impl Managed {
                         Vec::new()
                     };
                     clock.check()?;
-                    activate()?;
+                    activate(&conn)?;
                     let transfer = async {
                     if let Some(sample) = observation {
                         sample.connected();

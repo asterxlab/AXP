@@ -11,6 +11,7 @@ on:
       - 'src/tls.rs'
       - 'src/tls_probe.rs'
       - 'src/profile_probe.rs'
+      - 'src/quic.rs'
       - 'src/failover.rs'
       - 'src/handshake.rs'
       - 'src/main.rs'

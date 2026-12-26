@@ -180,8 +180,9 @@ fn quic_probe(target: &failover::Target, budget: Duration) -> Result<ConnectionS
             let endpoint = quic::client(bind.parse()?, target.config.0.clone())?;
             let connection =
                 tokio::time::timeout(budget, endpoint.connect(target.address, name)?).await??;
+            let security = ConnectionSecurity::established_quic(&connection, &target.config.0);
             connection.close(0u32.into(), b"probe complete");
             let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
-            Ok(ConnectionSecurity::established_quic(&target.config.0))
+            Ok(security)
         })
 }
