@@ -487,56 +487,56 @@ async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result
 async fn compare_pqc_tcp_quic_setup() -> Result<()> {
     use rustls::NamedGroup::{X25519, X25519MLKEM768};
 
-    const SAMPLES: usize = 20;
-    let mut groups = [
-        (
-            X25519,
-            Vec::with_capacity(SAMPLES),
-            Vec::with_capacity(SAMPLES),
-        ),
-        (
-            X25519MLKEM768,
-            Vec::with_capacity(SAMPLES),
-            Vec::with_capacity(SAMPLES),
-        ),
+    let attempts = std::env::var("AXP_PQC_SETUP_SAMPLES")
+        .unwrap_or_else(|_| "20".into())
+        .parse::<usize>()?;
+    if !(1..=500).contains(&attempts) {
+        return Err("AXP_PQC_SETUP_SAMPLES must be between 1 and 500".into());
+    }
+    let cases = [
+        ("classical-tcp", X25519, "tcp"),
+        ("hybrid-tcp", X25519MLKEM768, "tcp"),
+        ("classical-quic", X25519, "quic"),
+        ("hybrid-quic", X25519MLKEM768, "quic"),
     ];
-    for index in 0..=SAMPLES {
-        for (group, tcp, quic) in &mut groups {
-            let results = [
-                (
-                    "tcp",
-                    tcp,
-                    tcp_setup_time(tls::experimental_pqc_configs(*group, *group)?).await,
-                ),
-                (
-                    "quic",
-                    quic,
-                    quic_setup_time(tls::experimental_pqc_configs(*group, *group)?).await,
-                ),
-            ];
-            for (transport, samples, result) in results {
-                match result {
-                    Ok(time) if index != 0 => samples.push(time),
-                    Ok(_) => {}
-                    Err(error) => eprintln!(
-                        "setup trial={index} group={group:?} transport={transport}: {error}"
-                    ),
+    let selected = std::env::var("AXP_PQC_SETUP_CASE").ok();
+    if let Some(name) = &selected
+        && !cases.iter().any(|(case, _, _)| case == name)
+    {
+        return Err(format!("unknown AXP_PQC_SETUP_CASE: {name}").into());
+    }
+    for (name, group, transport) in cases {
+        if selected.as_deref().is_some_and(|value| value != name) {
+            continue;
+        }
+        // These configurations disable resumption. Reuse the lab certificates
+        // so process CPU measurements do not include generating one per sample.
+        let configs = tls::experimental_pqc_configs(group, group)?;
+        let mut samples = Vec::with_capacity(attempts);
+        for index in 0..=attempts {
+            let result = if transport == "tcp" {
+                tcp_setup_time(configs.clone()).await
+            } else {
+                quic_setup_time(configs.clone()).await
+            };
+            match result {
+                Ok(time) if index != 0 => samples.push(time),
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("setup trial={index} group={group:?} transport={transport}: {error}")
                 }
             }
         }
-    }
-    for (group, mut tcp, mut quic) in groups {
-        for (transport, samples) in [("tcp", &mut tcp), ("quic", &mut quic)] {
-            if samples.is_empty() {
-                return Err(format!("no completed {group:?} {transport} handshakes").into());
-            }
-            let [p50, p95, p99] = latency_percentiles(samples).map(|time| time.as_secs_f64() * 1e3);
-            println!(
-                "PQC_SETUP group={group:?} transport={transport} attempts={SAMPLES} completed={} failed={} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3}",
-                samples.len(),
-                SAMPLES - samples.len()
-            );
+        if samples.is_empty() {
+            return Err(format!("no completed {group:?} {transport} handshakes").into());
         }
+        let [p50, p95, p99] =
+            latency_percentiles(&mut samples).map(|time| time.as_secs_f64() * 1e3);
+        println!(
+            "PQC_SETUP group={group:?} transport={transport} attempts={attempts} completed={} failed={} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3}",
+            samples.len(),
+            attempts - samples.len()
+        );
     }
     Ok(())
 }

@@ -54,6 +54,7 @@ pub fn experimental_pqc_configs(
         false,
         required_kx_provider(provider.clone(), client_group)?,
         required_kx_provider(provider, server_group)?,
+        SessionPolicy::Full,
     )
 }
 
@@ -94,7 +95,13 @@ fn configs_with_provider(
     wrong_server: bool,
     provider: Arc<CryptoProvider>,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
-    configs_with_providers(wrong_client, wrong_server, provider.clone(), provider)
+    configs_with_providers(
+        wrong_client,
+        wrong_server,
+        provider.clone(),
+        provider,
+        SessionPolicy::Lab,
+    )
 }
 
 fn configs_with_providers(
@@ -102,6 +109,7 @@ fn configs_with_providers(
     wrong_server: bool,
     client_provider: Arc<CryptoProvider>,
     server_provider: Arc<CryptoProvider>,
+    policy: SessionPolicy,
 ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
     let (server_cert, server_key) = identity()?;
     let (client_cert, client_key) = identity()?;
@@ -110,7 +118,7 @@ fn configs_with_providers(
         (server_cert.clone(), server_key),
         trust(client_cert.clone())?,
         server_provider,
-        SessionPolicy::Lab,
+        policy,
     )?;
     let client = client_with_roots(
         if wrong_client {
@@ -124,7 +132,7 @@ fn configs_with_providers(
             server_cert
         })?,
         client_provider,
-        SessionPolicy::Lab,
+        policy,
     )?;
     Ok((client, server))
 }
@@ -492,6 +500,7 @@ pub fn peer_server_identity(
 }
 
 // Keep ticket-based resumption available to synthetic Lab measurements.
+#[derive(Clone, Copy)]
 enum SessionPolicy {
     Full,
     Lab,

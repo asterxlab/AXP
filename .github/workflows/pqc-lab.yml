@@ -68,23 +68,31 @@ jobs:
           done < target/pqc-lab/summary.jsonl
       - name: Compare classical and hybrid setup under packet loss
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: |
           binary=$(cargo +stable test --release --locked --features pqc-lab --test quic --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "quic" and .executable != null) | .executable')
           test -x "$binary"
+          cases=(classical-tcp hybrid-tcp classical-quic hybrid-quic)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            cases=(hybrid-tcp classical-tcp hybrid-quic classical-quic)
+          fi
           for loss in 0 3; do
-            log="target/pqc-lab/setup-loss-$loss.txt"
-            sudo unshare --net bash -euc '
-              ip link set lo up
-              tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
-              "$2" compare_pqc_tcp_quic_setup --ignored --exact --nocapture
-              tc -s qdisc show dev lo
-            ' bash "$loss" "$binary" 2>&1 | tee "$log"
-            test "$(grep -c '^PQC_SETUP ' "$log")" -eq 4
-            while IFS= read -r row; do
-              printf '::notice file=tests/quic.rs,title=AXP hybrid setup::loss_pct=%s %s\n' "$loss" "$row"
-            done < <(grep '^PQC_SETUP ' "$log")
+            for scenario in "${cases[@]}"; do
+              stem="target/pqc-lab/setup-$scenario-loss-$loss"
+              sudo unshare --net bash -euc '
+                ip link set lo up
+                tc qdisc add dev lo root netem delay 20ms 5ms loss "$1%"
+                LC_ALL=C AXP_PQC_SETUP_CASE="$3" AXP_PQC_SETUP_SAMPLES=60 \
+                  /usr/bin/time -f "process_user_s=%U process_system_s=%S process_peak_rss_kib=%M" -o "$4" \
+                  "$2" compare_pqc_tcp_quic_setup --ignored --exact --nocapture
+                tc -s qdisc show dev lo
+              ' bash "$loss" "$binary" "$scenario" "$stem.resources" 2>&1 | tee "$stem.txt"
+              test "$(grep -c '^PQC_SETUP ' "$stem.txt")" -eq 1
+              row=$(grep '^PQC_SETUP ' "$stem.txt")
+              resources=$(cat "$stem.resources")
+              printf '::notice file=tests/quic.rs,title=AXP hybrid setup::loss_pct=%s %s %s\n' "$loss" "$row" "$resources"
+            done
           done
       - name: Retain handshake measurements
         if: always()
