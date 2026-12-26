@@ -57,6 +57,8 @@ Tại `e63f56a`, bài vòng đời trên Linux x64, ARM64 và Windows x64 dùng 
 
 Bộ đo gọi trực tiếp WebPKI đối với cùng chứng chỉ có và không có CRL, với 200 mẫu mỗi nhóm. Phép đo gồm kiểm tra chuỗi, tên máy chủ và CRL nếu bật. Các bước tạo khóa, dựng trình xác minh, bắt tay và xác minh CertificateVerify nằm ngoài khoảng đo. [Bài thử](tests/quic.rs)
 
+Tại `f9ed59a`, phép đo chạy thành công trên Linux x64, ARM64 và Windows x64. Trung vị xác minh chứng chỉ máy chủ ML-DSA-65 trên Linux x64 là 44,6 µs khi tắt CRL và 83,2 µs khi bật. Trên Windows x64 là 120,6 và 235,6 µs. WebPKI trả về đúng lỗi `Revoked` cho chứng chỉ client và server cũ. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51925682005)
+
 **AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
 Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mức mất gói 0% hoặc 3%, hybrid đạt 480/480 lần bắt tay và X25519 đạt 479/480. Khi không mất gói, chênh trung vị hybrid và X25519 dưới 3 ms ở cả TCP và QUIC. Trên ARM64 ở 3% mất gói, QUIC dùng 0,24 → 0,25 giây CPU và 18.276 → 21.324 KiB RSS đỉnh từ X25519 sang hybrid. Các lượt khác cho mức chênh RSS khác nhau. Đây là ngân sách đo của tiến trình thử, cần đo thêm với tải dài và nhiều peer trước khi đặt ngưỡng phát hành. [Số liệu x64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481829135) · [Số liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481828968)
