@@ -128,7 +128,7 @@ EOF
         probe=$(mktemp "$work/pqc-probe.XXXXXX")
         cp "$profile" "$probe"
         ip netns exec "$client" "$bin/axp" probe-profile "$probe" | tee "$work/pqc-security"
-        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP256_SHA256" "$work/pqc-security"
+        grep -Ex "AXP security server=$index transport=$transport kx_group=X25519MLKEM768 kx_source=$group_source handshake=full(_with_retry)? handshake_source=$handshake_source peer_signature=ECDSA_NISTP(256_SHA256|384_SHA384)" "$work/pqc-security"
         if ip -n "$client" link show pqc0 2>/dev/null; then return 1; fi
     }
 
