@@ -1,6 +1,7 @@
 use axp_core::ip;
 use axp_lab::transport::tcp::{self, Mode};
 use axp_lab::{Result, tls};
+use rustls::pki_types::{CertificateDer, UnixTime};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -133,6 +134,7 @@ struct Peer {
 
 struct PeerDefinition {
     cert: Vec<u8>,
+    revoked: bool,
     address: Ipv4Addr,
     interface: String,
     cidr: Option<String>,
@@ -247,6 +249,7 @@ fn load_generation(
     attached_only: bool,
     tls_provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<Generation> {
+    let manifest_dir = manifest.parent().ok_or("missing manifest parent")?;
     let mut definitions = Vec::new();
     let mut certificates = HashSet::new();
     let mut addresses6 = HashSet::new();
@@ -255,6 +258,7 @@ fn load_generation(
     let mut interfaces = HashSet::new();
     let mut identity = None;
     let mut authority = None;
+    let mut client_verifier = None;
     let mut ca_name = None;
     let mut renewal = None;
     for line in text
@@ -268,12 +272,33 @@ fn load_generation(
                 return Err("authority must appear once before peers".into());
             }
             rustls::pki_types::DnsName::try_from(*name)?;
-            let ca = tls::read_der(manifest.parent().ok_or("missing manifest parent")?, file)?;
+            let ca = tls::read_der(manifest_dir, file)?;
             if !crate::enrollment::digest(&ca)?.eq_ignore_ascii_case(pin) {
                 return Err("CA SHA-256 mismatch".into());
             }
             authority = Some(ca);
             ca_name = Some(*name);
+            continue;
+        }
+        if parts.first() == Some(&"client-crl") {
+            let ["client-crl", file] = parts.as_slice() else {
+                return Err("expected: client-crl FILE".into());
+            };
+            if client_verifier.is_some() || !definitions.is_empty() {
+                return Err("client-crl must appear once before peers".into());
+            }
+            let ca = authority
+                .as_deref()
+                .ok_or("client-crl requires authority first")?;
+            if *file == "." || *file == ".." || file.contains(['/', '\\']) {
+                return Err("client-crl requires a file name in the manifest directory".into());
+            }
+            let crl = tls::read_der(manifest_dir, file)?;
+            client_verifier = Some(tls::peer_client_crl_verifier(
+                ca,
+                crl.into(),
+                tls_provider.clone(),
+            )?);
             continue;
         }
         if parts.first() == Some(&"server-renewal") {
@@ -340,13 +365,29 @@ fn load_generation(
             None
         };
         policies.insert(ip, Destinations::parse(extra.get(1).copied())?);
-        let cert = tls::read_der(
-            manifest.parent().ok_or("missing peer manifest parent")?,
-            cert,
-        )?;
-        if let Some(ca) = authority.as_deref() {
-            tls::check_leaf_with_ca(&cert, axp_lab::Role::Client, 0, Some(ca))?;
-        }
+        let cert = tls::read_der(manifest_dir, cert)?;
+        let revoked = if let Some(verifier) = &client_verifier {
+            match verifier.verify_client_cert(
+                &CertificateDer::from(cert.as_slice()),
+                &[],
+                UnixTime::now(),
+            ) {
+                Ok(_) => false,
+                Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked)) => true,
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            if let Some(ca) = authority.as_deref() {
+                tls::check_leaf_with_ca_provider(
+                    &cert,
+                    axp_lab::Role::Client,
+                    0,
+                    Some(ca),
+                    tls_provider.clone(),
+                )?;
+            }
+            false
+        };
         if !addresses.insert(ip)
             || !interfaces.insert(interface.to_string())
             || !certificates.insert(cert.clone())
@@ -363,6 +404,7 @@ fn load_generation(
         }
         definitions.push(PeerDefinition {
             cert,
+            revoked,
             address: ip,
             interface,
             cidr,
@@ -379,13 +421,16 @@ fn load_generation(
             Mode::Mixed
         };
         let selected = identity.map_or_else(|| dir.to_owned(), |(slot, _, _)| dir.join(slot));
-        let (config, leaf) = match &authority {
-            Some(ca) => tls::peer_server_identity_with_provider(
+        let (config, leaf) = match (client_verifier, &authority) {
+            (Some(verifier), _) => {
+                tls::peer_server_identity_with_verifier(&selected, tls_provider.clone(), verifier)?
+            }
+            (None, Some(ca)) => tls::peer_server_identity_with_provider(
                 &selected,
                 std::iter::once(ca.clone()),
                 tls_provider.clone(),
             )?,
-            None => tls::peer_server_identity_with_provider(
+            (None, None) => tls::peer_server_identity_with_provider(
                 &selected,
                 certificates.into_iter(),
                 tls_provider.clone(),
@@ -402,14 +447,20 @@ fn load_generation(
         if let Some(name) = ca_name.or_else(|| identity.map(|(_, name, _)| name)) {
             // An expired source may only be loaded to complete a pending renewal
             // before binding the listener. Live reload always validates the leaf.
-            if let Err(e) = tls::validate_server_leaf_with_ca(&leaf, name, authority.as_deref()) {
+            if let Err(e) = tls::validate_server_leaf_with_ca_provider(
+                &leaf,
+                name,
+                authority.as_deref(),
+                &tls_provider,
+            ) {
                 if !(startup
                     && renewal.is_some()
-                    && tls::check_leaf_with_ca(
+                    && tls::check_leaf_with_ca_provider(
                         &leaf,
                         axp_lab::Role::Server,
                         0,
                         authority.as_deref(),
+                        tls_provider.clone(),
                     )? == tls::Validity::Expired)
                 {
                     return Err(e);
@@ -427,6 +478,7 @@ fn load_generation(
     let mut peers = Registry::new();
     for PeerDefinition {
         cert,
+        revoked,
         address,
         interface,
         cidr,
@@ -434,6 +486,9 @@ fn load_generation(
         server6,
     } in definitions
     {
+        if revoked {
+            continue;
+        }
         let peer = if let Some(peer) = previous.get(&cert).filter(|peer| {
             peer.ipv6 == ipv6
                 && peer.address == address
@@ -611,11 +666,12 @@ pub fn serve(
     if current.renewal.is_some() {
         let expired = current.server_cert.as_deref().is_some_and(|leaf| {
             matches!(
-                tls::check_leaf_with_ca(
+                tls::check_leaf_with_ca_provider(
                     leaf,
                     axp_lab::Role::Server,
                     0,
-                    current.authority.as_deref()
+                    current.authority.as_deref(),
+                    current.tls_provider.clone(),
                 ),
                 Ok(tls::Validity::Expired)
             )
@@ -749,6 +805,117 @@ mod tests {
         assert_eq!(other.write(b"new")?, 3);
         assert_eq!(other_remote.recv(&mut data)?, 3);
         assert_eq!(&data, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn reloading_client_crl_revokes_only_the_listed_peer() -> Result<()> {
+        use rcgen::{
+            BasicConstraints, CertificateParams, CertificateRevocationListParams,
+            ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
+            RevokedCertParams,
+        };
+
+        let dir = std::env::temp_dir().join(format!("axp-client-crl-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let manifest = dir.join("peers");
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca.self_signed(&ca_key)?;
+        let issuer = Issuer::new(ca, ca_key);
+        std::fs::write(dir.join("ca.cert"), ca_cert.der())?;
+        let mut text = format!(
+            "authority ca.cert axp.test {}\nclient-crl clients.der\n",
+            crate::enrollment::digest(ca_cert.der())?
+        );
+        let mut previous = Registry::new();
+        for (serial, usage) in [
+            (1u64, ExtendedKeyUsagePurpose::ServerAuth),
+            (2, ExtendedKeyUsagePurpose::ClientAuth),
+            (3, ExtendedKeyUsagePurpose::ClientAuth),
+        ] {
+            let key = KeyPair::generate()?;
+            let mut params = CertificateParams::new(vec!["axp.test".to_owned()])?;
+            params.extended_key_usages = vec![usage];
+            params.serial_number = Some(serial.into());
+            let cert = params.signed_by(&key, &issuer)?.der().to_vec();
+            if serial == 1 {
+                std::fs::write(dir.join("server.cert"), cert)?;
+                std::fs::write(dir.join("server.key"), key.serialize_der())?;
+                continue;
+            }
+            let address = Ipv4Addr::new(192, 0, 2, serial as u8);
+            let interface = format!("test{serial}");
+            let file = format!("client{serial}.cert");
+            std::fs::write(dir.join(&file), &cert)?;
+            text.push_str(&format!("{address} {interface} {file}\n"));
+            previous.insert(
+                cert,
+                Arc::new(Peer {
+                    address,
+                    interface,
+                    cidr: None,
+                    ipv6: None,
+                    policy: std::sync::RwLock::new(Destinations::parse(None)?),
+                    tunnel: Arc::new(Mutex::new(File::open("/dev/null")?)),
+                    access: Mutex::new(Access::default()),
+                }),
+            );
+        }
+        let issued = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+        let write_crl = |revoked_certs| -> Result<()> {
+            let crl = CertificateRevocationListParams {
+                this_update: issued,
+                next_update: issued + time::Duration::days(1),
+                crl_number: 1u64.into(),
+                issuing_distribution_point: None,
+                revoked_certs,
+                key_identifier_method: KeyIdMethod::Sha256,
+            }
+            .signed_by(&issuer)?;
+            std::fs::write(dir.join("clients.der"), crl.der())?;
+            Ok(())
+        };
+        let provider = tls::profile_provider(None)?;
+        write_crl(Vec::new())?;
+        let mut current = load_generation(
+            &dir,
+            &manifest,
+            &previous,
+            text.clone(),
+            true,
+            false,
+            provider.clone(),
+        )?;
+        assert_eq!(current.peers.len(), 2);
+        let revoked = previous
+            .values()
+            .find(|p| p.address.octets()[3] == 2)
+            .unwrap();
+        let allowed = previous
+            .values()
+            .find(|p| p.address.octets()[3] == 3)
+            .unwrap();
+        std::fs::write(dir.join("clients.der"), [0xff])?;
+        assert!(load(&dir, &manifest, &current, text.clone()).is_err());
+        assert!(!revoked.access.lock().unwrap().revoked);
+
+        write_crl(vec![RevokedCertParams {
+            serial_number: 2u64.into(),
+            revocation_time: issued,
+            reason_code: None,
+            invalidity_date: None,
+        }])?;
+        let next = load(&dir, &manifest, &current, text)?;
+        apply(&mut current, next);
+        assert!(revoked.access.lock().unwrap().revoked);
+        assert!(!allowed.access.lock().unwrap().revoked);
+        assert_eq!(current.peers.len(), 1);
+        assert!(Arc::ptr_eq(current.peers.values().next().unwrap(), allowed));
+        assert!(current.policies.contains_key(&revoked.address));
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

@@ -142,8 +142,13 @@ fn rotate(
     if !enrollment::digest(leaf)?.eq_ignore_ascii_case(expected) {
         return Err("new client certificate SHA-256 mismatch".into());
     }
-    if axp_lab::tls::check_leaf_with_ca(leaf, axp_lab::Role::Client, 0, next.authority.as_deref())?
-        != axp_lab::tls::Validity::Current
+    if axp_lab::tls::check_leaf_with_ca_provider(
+        leaf,
+        axp_lab::Role::Client,
+        0,
+        next.authority.as_deref(),
+        next.tls_provider.clone(),
+    )? != axp_lab::tls::Validity::Current
     {
         return Err("replacement client certificate is not current".into());
     }
@@ -236,8 +241,13 @@ fn ensure_fresh(next: &Generation, days: u32) -> Result<()> {
         .server_cert
         .as_deref()
         .ok_or("missing next server identity")?;
-    if tls::check_leaf_with_ca(leaf, Role::Server, days, next.authority.as_deref())?
-        != tls::Validity::Current
+    if tls::check_leaf_with_ca_provider(
+        leaf,
+        Role::Server,
+        days,
+        next.authority.as_deref(),
+        next.tls_provider.clone(),
+    )? != tls::Validity::Current
     {
         return Err("replacement certificate must outlast the renewal window".into());
     }
@@ -258,11 +268,12 @@ pub(super) fn renew(dir: &Path, path: &Path, current: &mut Generation) -> Result
         return Ok(false);
     };
     if !matches!(
-        tls::check_leaf_with_ca(
+        tls::check_leaf_with_ca_provider(
             active,
             Role::Server,
             plan.days,
-            current.authority.as_deref()
+            current.authority.as_deref(),
+            current.tls_provider.clone(),
         )?,
         tls::Validity::Expiring(_) | tls::Validity::Expired
     ) {
@@ -340,10 +351,15 @@ fn handle(request: &str, dir: &Path, path: &Path, current: &mut Generation) -> R
         // Inspect the applied DER even if the manifest or certificate files changed.
         let mut rows = Vec::new();
         for (cert, peer) in current.peers.iter() {
-            let state =
-                tls::check_leaf_with_ca(cert, Role::Client, days, current.authority.as_deref())
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|_| "invalid".to_owned());
+            let state = tls::check_leaf_with_ca_provider(
+                cert,
+                Role::Client,
+                days,
+                current.authority.as_deref(),
+                current.tls_provider.clone(),
+            )
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "invalid".to_owned());
             rows.push(format!("{} status={state}", peer.address));
         }
         rows.sort();

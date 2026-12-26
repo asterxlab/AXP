@@ -285,14 +285,15 @@ async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
             .enforce_revocation_expiration()
             .build()
         };
-        let verify_client = |crl: Option<CertificateRevocationListDer<'static>>| {
-            rustls::server::WebPkiClientVerifier::builder_with_provider(
-                roots.clone(),
-                provider.clone(),
-            )
-            .with_crls(crl)
-            .enforce_revocation_expiration()
-            .build()
+        let verify_client = |crl: Option<CertificateRevocationListDer<'static>>| -> Result<_> {
+            match crl {
+                Some(crl) => tls::peer_client_crl_verifier(ca_cert.der(), crl, provider.clone()),
+                None => Ok(rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    roots.clone(),
+                    provider.clone(),
+                )
+                .build()?),
+            }
         };
         let client_config = |cert, key, crl| -> Result<_> {
             let verifier = verify_server(crl)?;

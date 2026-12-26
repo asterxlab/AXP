@@ -607,7 +607,15 @@ directory and set server_ca=ca.cert and server_name=axp.test. This replaces
 the primary server pin. Omit server_cert_der and next_server_cert.
 Without server_ca the existing pin behavior remains. CA mode requires manual
 profiles. Peer export supports pinned profiles only. Renewing a client requires
-registering its new leaf. Remove revoked leaves from the peer registry.
+registering its new leaf.
+
+On the server, add `client-crl clients.der` after the `authority` line and
+before the peer rows to enforce a CA-signed DER CRL. Place the file next to the
+manifest. Both TCP and QUIC check the CRL during authentication. Place a new CRL
+at the same path with an atomic rename and reload the manifest. A successful
+reload disconnects revoked peers and leaves their rows in the manifest for
+certificate rotation. A reload that cannot validate a peer or the CRL keeps the
+previous generation active and reports an error.
 
 For a client using `server_ca`, set `server_crl=revocations.der` to check a DER
 certificate revocation list from the identity directory. TCP, QUIC and backup

@@ -5,7 +5,7 @@ use rustls::{
     pki_types::{
         CertificateDer, CertificateRevocationListDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime,
     },
-    server::WebPkiClientVerifier,
+    server::{WebPkiClientVerifier, danger::ClientCertVerifier},
 };
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
 #[path = "tls_probe.rs"]
@@ -406,8 +406,22 @@ fn server_config(
 fn client_verifier(
     roots: RootCertStore,
     provider: Arc<CryptoProvider>,
-) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
+) -> Result<Arc<dyn ClientCertVerifier>> {
     Ok(WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build()?)
+}
+
+pub fn peer_client_crl_verifier(
+    ca: &[u8],
+    crl: CertificateRevocationListDer<'static>,
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<dyn ClientCertVerifier>> {
+    let roots = trust(ca.to_vec().into())?;
+    Ok(
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+            .with_crls([crl])
+            .enforce_revocation_expiration()
+            .build()?,
+    )
 }
 
 pub(crate) fn provider() -> Arc<CryptoProvider> {
@@ -457,7 +471,17 @@ pub fn check_leaf_with_ca(
     days: u32,
     ca: Option<&[u8]>,
 ) -> Result<Validity> {
-    check_at(bytes, role, days, UnixTime::now(), ca)
+    check_leaf_with_ca_provider(bytes, role, days, ca, provider())
+}
+
+pub fn check_leaf_with_ca_provider(
+    bytes: &[u8],
+    role: crate::Role,
+    days: u32,
+    ca: Option<&[u8]>,
+    provider: Arc<CryptoProvider>,
+) -> Result<Validity> {
+    check_at(bytes, role, days, UnixTime::now(), ca, provider)
 }
 
 fn check_at(
@@ -466,10 +490,10 @@ fn check_at(
     days: u32,
     now: UnixTime,
     ca: Option<&[u8]>,
+    provider: Arc<CryptoProvider>,
 ) -> Result<Validity> {
     let leaf = CertificateDer::from(bytes);
     let roots = trust(ca.unwrap_or(bytes).to_vec().into())?;
-    let provider = provider();
     match role {
         crate::Role::Client => {
             let verifier = client_verifier(roots, provider)?;
@@ -526,6 +550,15 @@ pub fn validate_server_leaf(bytes: &[u8], name: &str) -> Result<()> {
     validate_server_leaf_with_ca(bytes, name, None)
 }
 pub fn validate_server_leaf_with_ca(bytes: &[u8], name: &str, ca: Option<&[u8]>) -> Result<()> {
+    validate_server_leaf_with_ca_provider(bytes, name, ca, &provider())
+}
+
+pub fn validate_server_leaf_with_ca_provider(
+    bytes: &[u8],
+    name: &str,
+    ca: Option<&[u8]>,
+    provider: &CryptoProvider,
+) -> Result<()> {
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name)?);
     let leaf = CertificateDer::from(bytes);
@@ -537,7 +570,7 @@ pub fn validate_server_leaf_with_ca(bytes: &[u8], name: &str, ca: Option<&[u8]>)
         &roots,
         &[],
         UnixTime::now(),
-        provider().signature_verification_algorithms.all,
+        provider.signature_verification_algorithms.all,
     )?;
     Ok(())
 }
@@ -576,10 +609,19 @@ pub fn peer_server_identity_with_provider(
     for cert in certs {
         roots.add(cert.into())?;
     }
+    let verifier = client_verifier(roots, provider.clone())?;
+    peer_server_identity_with_verifier(dir, provider, verifier)
+}
+
+pub fn peer_server_identity_with_verifier(
+    dir: &Path,
+    provider: Arc<CryptoProvider>,
+    verifier: Arc<dyn ClientCertVerifier>,
+) -> Result<(Arc<ServerConfig>, Vec<u8>)> {
     let identity = load(dir, "server")?;
     let leaf = identity.0.as_ref().to_vec();
     Ok((
-        server_with_roots(identity, roots, provider, SessionPolicy::Full)?,
+        server_with_verifier(identity, provider, verifier, SessionPolicy::Full)?,
         leaf,
     ))
 }
@@ -592,12 +634,21 @@ enum SessionPolicy {
 }
 
 fn server_with_roots(
-    (server_cert, server_key): Identity,
+    identity: Identity,
     roots: RootCertStore,
     provider: Arc<CryptoProvider>,
     policy: SessionPolicy,
 ) -> Result<Arc<ServerConfig>> {
     let verifier = client_verifier(roots, provider.clone())?;
+    server_with_verifier(identity, provider, verifier, policy)
+}
+
+fn server_with_verifier(
+    (server_cert, server_key): Identity,
+    provider: Arc<CryptoProvider>,
+    verifier: Arc<dyn ClientCertVerifier>,
+    policy: SessionPolicy,
+) -> Result<Arc<ServerConfig>> {
     let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
@@ -743,7 +794,8 @@ mod tests {
                         role,
                         30,
                         UnixTime::since_unix_epoch(Duration::from_secs(at)),
-                        None
+                        None,
+                        provider(),
                     )?,
                     expected
                 );

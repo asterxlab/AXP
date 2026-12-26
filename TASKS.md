@@ -61,6 +61,8 @@ Tại `f9ed59a`, phép đo chạy thành công trên Linux x64, ARM64 và Window
 
 Hồ sơ client Linux và Windows hỗ trợ `server_crl` dạng DER khi dùng `server_ca`. TCP, QUIC và máy dự phòng dùng cùng trình xác minh. Hồ sơ bật CRL từ chối ghim chứng chỉ riêng cho máy dự phòng để giữ chính sách thu hồi. CRL hết hạn hoặc không xác định được trạng thái thu hồi làm lần bắt tay thất bại. Áp dụng bản CRL mới khi khởi động lại kết nối quản lý. [Cấu hình](axp-core/README.md#optional-offline-ca-for-managed-tunnels)
 
+Listener Linux hỗ trợ `client-crl` trong manifest CA. TCP và QUIC dùng cùng trình xác minh. Reload hợp lệ ngắt phiên của các peer bị thu hồi và giữ các dòng tương ứng để thay chứng chỉ. [Nạp manifest](src/bin/service/tun_peers.rs)
+
 **AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
 Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mức mất gói 0% hoặc 3%, hybrid đạt 480/480 lần bắt tay và X25519 đạt 479/480. Khi không mất gói, chênh trung vị hybrid và X25519 dưới 3 ms ở cả TCP và QUIC. Trên ARM64 ở 3% mất gói, QUIC dùng 0,24 → 0,25 giây CPU và 18.276 → 21.324 KiB RSS đỉnh từ X25519 sang hybrid. Các lượt khác cho mức chênh RSS khác nhau. Đây là ngân sách đo của tiến trình thử, cần đo thêm với tải dài và nhiều peer trước khi đặt ngưỡng phát hành. [Số liệu x64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481829135) · [Số liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481828968)
