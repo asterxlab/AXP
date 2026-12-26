@@ -49,7 +49,17 @@ jobs:
       - name: Exercise required hybrid profiles and fallback
         if: runner.os == 'Linux'
         timeout-minutes: 3
-        run: sudo bash .github/tun.sh --pqc-policy-only
+        run: |
+          mkdir -p target/pqc-lab
+          log=target/pqc-lab/hybrid-policy.txt
+          if ! sudo bash .github/tun.sh --pqc-policy-only 2>&1 | tee "$log"; then
+            detail=$(tail -n 24 "$log")
+            detail=${detail//'%'/'%25'}
+            detail=${detail//$'\r'/'%0D'}
+            detail=${detail//$'\n'/'%0A'}
+            printf '::error file=.github/tun.sh,title=Hybrid profile verification::%s\n' "$detail"
+            exit 1
+          fi
       - name: Compare full classical and hybrid mTLS handshakes
         run: |
           mkdir -p target/pqc-lab

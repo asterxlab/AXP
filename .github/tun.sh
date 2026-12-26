@@ -84,6 +84,7 @@ server=10.93.0.2:9392
 routes=10.98.0.2/32
 reconnect=off
 transport=tcp
+server_selection=adaptive
 tls_kx_group=$hybrid
 EOF
     printf '10.98.0.1 pqcs0 server/client.cert 10.98.0.2/30\n' > "$manifest"
@@ -167,6 +168,8 @@ EOF
     stop_listener
 }
 if [[ ${1:-} == --pqc-policy-only ]]; then
+    set -E
+    trap 'printf "Hybrid profile assertion failed at line %s\n" "$LINENO" >&2; tail -n 12 "$work/pqc-server" "$work/pqc-client" >&2 || true' ERR
     pqc_policy
     exit
 fi
