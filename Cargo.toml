@@ -9,7 +9,7 @@ members = ["axp-core"]
 resolver = "3"
 
 [features]
-pqc-lab = ["rustls/aws_lc_rs", "quinn/__rustls-post-quantum-test"]
+pqc-lab = ["rustls/aws_lc_rs", "quinn/__rustls-post-quantum-test", "rcgen/aws_lc_rs"]
 
 [dependencies]
 axp-core = { path = "axp-core" }

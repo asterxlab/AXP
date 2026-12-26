@@ -66,6 +66,16 @@ jobs:
             printf '::error file=.github/tun.sh,title=Hybrid profile verification::%s\n' "$detail"
             exit 1
           fi
+      - name: Compare ECDSA and ML-DSA identity chains
+        run: |
+          mkdir -p target/pqc-lab
+          cargo +stable test --release --locked --features pqc-lab --test quic \
+            mldsa_identities_authenticate_over_axp_tcp_and_quic -- --exact --nocapture |
+            tee target/pqc-lab/identity-chains.txt
+          test "$(grep -c '^AXP_IDENTITY ' target/pqc-lab/identity-chains.txt)" -eq 2
+          while IFS= read -r row; do
+            printf '::notice file=tests/quic.rs,title=AXP identity chain::%s\n' "$row"
+          done < <(grep '^AXP_IDENTITY ' target/pqc-lab/identity-chains.txt)
       - name: Compare full classical and hybrid mTLS handshakes
         run: |
           mkdir -p target/pqc-lab

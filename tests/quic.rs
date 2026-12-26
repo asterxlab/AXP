@@ -234,6 +234,120 @@ async fn hybrid_key_exchange_works_through_axp_tcp_and_quic() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "pqc-lab")]
+#[tokio::test(flavor = "current_thread")]
+async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use rustls::{ClientConfig, NamedGroup, RootCertStore, ServerConfig};
+    use std::sync::Arc;
+
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == NamedGroup::X25519MLKEM768);
+    let provider = Arc::new(provider);
+    for (label, algorithm) in [
+        ("ECDSA_P256", &rcgen::PKCS_ECDSA_P256_SHA256),
+        ("ML_DSA_65", &rcgen::PKCS_ML_DSA_65),
+    ] {
+        let ca_key = KeyPair::generate_for(algorithm)?;
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let ca_cert = ca.self_signed(&ca_key)?;
+        let issuer = Issuer::new(ca.clone(), ca_key);
+        let mut roots = RootCertStore::empty();
+        roots.add(ca_cert.der().clone())?;
+        let roots = Arc::new(roots);
+        let leaf = |usage, name: &str, issuer: &Issuer<'_, KeyPair>| -> Result<_> {
+            let mut params = CertificateParams::new(vec![name.to_owned()])?;
+            params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            params.extended_key_usages = vec![usage];
+            let key = KeyPair::generate_for(algorithm)?;
+            Ok((
+                params.signed_by(&key, issuer)?.der().clone(),
+                PrivatePkcs8KeyDer::from(key.serialize_der()),
+            ))
+        };
+        let client_config = |cert, key| -> Result<_> {
+            let mut config = ClientConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(roots.clone())
+                .with_client_auth_cert(vec![cert], key)?;
+            config.resumption = rustls::client::Resumption::disabled();
+            Ok(Arc::new(config))
+        };
+        let server_config = |cert, key| -> Result<_> {
+            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                roots.clone(),
+                provider.clone(),
+            )
+            .build()?;
+            let mut config = ServerConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(vec![cert], key)?;
+            config.send_tls13_tickets = 0;
+            Ok(Arc::new(config))
+        };
+        let (server_cert, server_key) =
+            leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", &issuer)?;
+        let (client_cert, client_key) = leaf(
+            ExtendedKeyUsagePurpose::ClientAuth,
+            "client.axp.test",
+            &issuer,
+        )?;
+        let client = client_config(client_cert.clone(), client_key.into())?;
+        let server = server_config(server_cert.clone(), server_key.into())?;
+        let mut tcp = Vec::new();
+        let mut quic = Vec::new();
+        for _ in 0..10 {
+            tcp.push(tcp_setup_time((client.clone(), server.clone())).await?);
+            quic.push(quic_setup_time((client.clone(), server.clone())).await?);
+        }
+        println!(
+            "AXP_IDENTITY algorithm={label} ca_der_bytes={} server_der_bytes={} client_der_bytes={} tcp_p50_us={} quic_p50_us={}",
+            ca_cert.der().len(),
+            server_cert.len(),
+            client_cert.len(),
+            latency_percentiles(&mut tcp)[0].as_micros(),
+            latency_percentiles(&mut quic)[0].as_micros()
+        );
+
+        if label == "ML_DSA_65" {
+            let other = Issuer::new(ca, KeyPair::generate_for(algorithm)?);
+            let (unknown_client, key) = leaf(
+                ExtendedKeyUsagePurpose::ClientAuth,
+                "client.axp.test",
+                &other,
+            )?;
+            let unknown_client = client_config(unknown_client, key.into())?;
+            let (unknown_server, key) =
+                leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", &other)?;
+            let unknown_server = server_config(unknown_server, key.into())?;
+            for configs in [(unknown_client, server), (client, unknown_server)] {
+                assert_eq!(
+                    axp_lab::transport::classify(
+                        tcp_setup_time(configs.clone()).await.unwrap_err().as_ref()
+                    ),
+                    axp_lab::transport::Failure::Authentication
+                );
+                assert_eq!(
+                    axp_lab::transport::classify(
+                        quic_setup_time(configs).await.unwrap_err().as_ref()
+                    ),
+                    axp_lab::transport::Failure::Authentication
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dual_stack_roundtrip_and_bad_records() -> Result<()> {
     timeout(Duration::from_secs(10), async {
