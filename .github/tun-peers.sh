@@ -258,7 +258,7 @@ quic_admin rotate-server . axp.test "$original_pin"
 ip netns exec "${spaces[3]}" ping -c 1 -W 2 10.99.3.2
 echo 'QUIC live client and server certificate rotation passed'
 trace="$work/migration-ping.log"
-LC_ALL=C ip netns exec "${spaces[3]}" ping -n -i .2 -w 12 10.99.3.2 >"$trace" 2>&1 &
+LC_ALL=C ip netns exec "${spaces[3]}" ping -n -s 56 -i .2 -w 12 10.99.3.2 >"$trace" 2>&1 &
 probe=$!
 pids+=("$probe")
 for i in {1..30}; do grep -q 'icmp_seq=.*time[=<]' "$trace" && break; sleep .1; done
@@ -275,9 +275,23 @@ ip -n "${spaces[3]}" -4 addr del 10.98.3.1/30 dev eth0
 ip netns exec "${spaces[3]}" ping -c 2 -i .2 -w 4 10.99.3.2
 kill -INT "$probe"
 wait "$probe"
-stats=$(grep -E 'packets transmitted, .* received' "$trace")
-printf 'QUIC migration ICMP interval_ms=200 %s\n' "$stats"
-if grep -Eq '\+[0-9]+ duplicates?' "$trace"; then exit 1; fi
+python3 -B - "$trace" "$work/migrate.log" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+trace, health = (Path(path).read_text() for path in sys.argv[1:])
+sent, received, duplicates = re.search(
+    r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates?)?", trace
+).groups()
+sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
+samples = re.findall(r"^AXP QUIC migration rebind_to_inbound_ms=(\d+)$", health, re.M)
+assert len(samples) == 1, health
+assert 0 < received <= sent and duplicates == 0, trace
+print(f"QUIC migration ICMP interval_ms=200 sent={sent} received={received} "
+      f"lost_payload_bytes={(sent - received) * 56} duplicate_payload_bytes={duplicates * 56} "
+      f"rebind_to_inbound_ms={samples[0]}")
+PY
 test "$(grep -c 'AXP QUIC adapter ready' "$work/migrate.log")" = 1
 quic_admin list | grep '10.99.3.1 tun3 online'
 quic_admin revoke 10.99.3.1

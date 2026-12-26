@@ -13,11 +13,12 @@ use quinn::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{
+    cell::Cell,
     io,
     net::{SocketAddr, UdpSocket},
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
@@ -218,6 +219,7 @@ async fn follow_client_route(
     peer: SocketAddr,
     mut current: Option<SocketAddr>,
     enabled: bool,
+    rebound_at: &Cell<Option<Instant>>,
 ) {
     if !enabled {
         std::future::pending::<()>().await;
@@ -233,6 +235,7 @@ async fn follow_client_route(
         let result = UdpSocket::bind(source).and_then(|socket| endpoint.rebind(socket));
         if result.is_ok() {
             current = Some(source);
+            rebound_at.set(Some(Instant::now()));
             eprintln!("AXP QUIC local UDP socket changed");
         }
     }
@@ -689,6 +692,7 @@ impl Managed {
                     .then(|| route_source(bind, self.endpoint).ok())
                     .flatten();
                 let clock = crate::transport::SessionClock::default();
+                let rebound_at = Cell::<Option<Instant>>::new(None);
                 let mut receive = |buf: &mut [u8; MTU]| {
                     clock.check()?;
                     let n = read(buf)?;
@@ -704,6 +708,13 @@ impl Managed {
                         return Ok(());
                     }
                     write(data)?;
+                    if let Some(rebound) = rebound_at.get() {
+                        rebound_at.set(None);
+                        eprintln!(
+                            "AXP QUIC migration rebind_to_inbound_ms={}",
+                            rebound.elapsed().as_millis()
+                        );
+                    }
                     if let Some(sample) = observation {
                         sample.inbound_delivered();
                     }
@@ -750,7 +761,7 @@ impl Managed {
                     };
                     tokio::select! {
                         result = transfer => result?,
-                        () = follow_client_route(&endpoint, bind, self.endpoint, initial_source, options.migration) => unreachable!(),
+                        () = follow_client_route(&endpoint, bind, self.endpoint, initial_source, options.migration, &rebound_at) => unreachable!(),
                     }
                     Ok(Outcome::Stopped)
                 };

@@ -668,7 +668,7 @@ ip -n "$client" -6 route get fd94::2 | grep 'dev axp6'
 ip netns exec "$client" ping -6 -c 1 -W 2 fd94::2
 idx=$(ip -n "$client" -o link show axp6 | cut -d: -f1)
 trace="$work/recovery-ping.log"
-LC_ALL=C ip netns exec "$client" ping -6 -D -n -i .2 -w 60 fd94::2 >"$trace" 2>&1 &
+LC_ALL=C ip netns exec "$client" ping -6 -D -n -s 56 -i .2 -w 60 fd94::2 >"$trace" 2>&1 &
 probe=$!
 pids+=("$probe")
 for i in {1..30}; do
@@ -732,6 +732,7 @@ sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
 lost = sent - received
 print(json.dumps(dict(scenario="quic_underlay_change", interval_ms=200, sent=sent,
                       received=received, lost=lost, duplicates=duplicates,
+                      lost_payload_bytes=lost * 56, duplicate_payload_bytes=duplicates * 56,
                       outage_to_echo_ms=first - int(outage), setup_recovery_ms=setup_ms,
                       data_recovery_ms=int(data_samples[0]))))
 assert replies[0] <= int(outage) and 0 < lost < sent and duplicates == 0, text
