@@ -53,7 +53,7 @@ Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có s�
 
 Tại `20bb0fe`, Linux x64, ARM64 và Windows x64 đều qua thử nghiệm. Chứng chỉ máy chủ thử tăng từ 389–390 lên 5.515 byte DER. Trên Linux x64, trung vị thiết lập TCP từ 1.129 lên 1.251 µs và QUIC từ 867 lên 1.062 µs. Mỗi cặp thuật toán và transport có 10 lượt loopback. Đây là thời gian thiết lập cả phiên, gồm xác thực hai đầu. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51924227838)
 
-Bài Lab đã thêm danh sách thu hồi (CRL) do CA ML-DSA-65 ký. Hai chứng chỉ đang dùng được thay bằng khóa và số sê-ri mới dưới cùng CA, giữ tên danh tính. Bài kiểm tra bắt tay mới qua TCP/QUIC từ chối chứng chỉ cũ ở cả hai vai trò khi CRL có hiệu lực. Phạm vi triển khai CRL hiện là bài thử. [Bài thử](tests/quic.rs)
+Tại `e63f56a`, bài vòng đời trên Linux x64, ARM64 và Windows x64 dùng danh sách thu hồi (CRL) do CA ML-DSA-65 ký. Hai chứng chỉ cũ được thay bằng khóa và số sê-ri mới dưới cùng CA, giữ tên danh tính. Bắt tay TCP/QUIC chấp nhận chứng chỉ mới và từ chối chứng chỉ cũ ở cả hai vai trò. Phạm vi CRL hiện là bài thử bắt tay mới. [Bài thử](tests/quic.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51925196386)
 
 **AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
