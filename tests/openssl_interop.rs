@@ -135,9 +135,9 @@ async fn verify_quic_server(
         BufReader::new(stdout).read_line(&mut line)?;
         line.trim().parse::<u16>().map_err(std::io::Error::other)
     });
+    let endpoint = quic::client("127.0.0.1:0".parse()?, client)?;
     tokio::time::timeout(IO_TIMEOUT, async {
         let address = ([127, 0, 0, 1], port.await??).into();
-        let endpoint = quic::client("127.0.0.1:0".parse()?, client)?;
         let conn = endpoint.connect(address, "server.axp.test")?.await?;
         verify_quic_session(&conn, server_cert)?;
         let packet = [
@@ -150,11 +150,17 @@ async fn verify_quic_server(
         let reply = conn.accept_uni().await?.read_to_end(packet.len()).await?;
         assert_eq!(Payload::parse(&reply)?.bytes(), packet);
         conn.close(0u32.into(), b"");
+        // Keep driving the endpoint while the peer receives CONNECTION_CLOSE.
+        loop {
+            if let Some(status) = process.0.try_wait()? {
+                assert!(status.success(), "OpenSSL QUIC server failed: {status}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         Result::Ok(())
     })
     .await??;
-    let status = process.0.wait()?;
-    assert!(status.success(), "OpenSSL QUIC server failed: {status}");
     Ok(())
 }
 
