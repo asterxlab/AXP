@@ -238,12 +238,16 @@ async fn follow_client_route(
     }
 }
 
-fn try_datagram(conn: &Connection, payload: Payload<'_>) -> Result<bool> {
+fn try_datagram(
+    conn: &Connection,
+    payload: Payload<'_>,
+    check_queue_space: &mut bool,
+) -> Result<bool> {
     use std::task::{Context, Poll, Waker};
 
     let bytes = payload.bytes();
     if payload.delivery(conn.max_datagram_size()) != Delivery::Datagram
-        || conn.datagram_send_buffer_space() < bytes.len()
+        || (*check_queue_space && conn.datagram_send_buffer_space() < bytes.len())
     {
         return Ok(false);
     }
@@ -251,14 +255,22 @@ fn try_datagram(conn: &Connection, payload: Payload<'_>) -> Result<bool> {
     // without evicting older datagrams, then fall back to a stream if needed.
     let send = std::pin::pin!(conn.send_datagram_wait(bytes.to_vec().into()));
     match send.poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(Ok(())) => Ok(true),
-        Poll::Pending | Poll::Ready(Err(quinn::SendDatagramError::TooLarge)) => Ok(false),
+        Poll::Ready(Ok(())) => {
+            *check_queue_space = false;
+            Ok(true)
+        }
+        Poll::Pending => {
+            *check_queue_space = true;
+            Ok(false)
+        }
+        Poll::Ready(Err(quinn::SendDatagramError::TooLarge)) => Ok(false),
         Poll::Ready(Err(error)) => Err(error.into()),
     }
 }
 
 pub async fn send(conn: &Connection, payload: Payload<'_>) -> Result<Delivery> {
-    if try_datagram(conn, payload)? {
+    let mut check_queue_space = true;
+    if try_datagram(conn, payload, &mut check_queue_space)? {
         return Ok(Delivery::Datagram);
     }
     send_stream(conn, payload.bytes()).await
@@ -408,6 +420,7 @@ async fn pump_reserved(
                 }
             }
             _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
+                let mut queue_was_full = false;
                 for _ in 0..QUIC_STREAMS as usize-outbound.len(){
                     let n=match read(&mut buf){
                         Ok(0)=>break,
@@ -417,7 +430,7 @@ async fn pump_reserved(
                     };
                     let Some(bytes)=buf.get(..n) else {continue};
                     let Ok(packet)=Payload::parse(bytes) else {continue};
-                    if try_datagram(&conn,packet)? {continue;}
+                    if try_datagram(&conn,packet,&mut queue_was_full)? {continue;}
                     // A stream owns the adapter buffer until its write completes.
                     let next = spare_send_buffers.pop().unwrap_or_else(|| Box::new([0; MTU]));
                     let owned = std::mem::replace(&mut buf, next);

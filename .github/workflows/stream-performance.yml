@@ -119,6 +119,7 @@ jobs:
     env:
       BEFORE: 9d4f201bddb1f8171aab767eabb543b947d01a86
       PREFLIGHT: 8b9924cf499cbbbd4cf14d7c8f509c49c7430830
+      ADAPTIVE: ${{ github.sha }}
       AXP_METRICS_WORKLOAD: datagram-mtu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -127,13 +128,13 @@ jobs:
           persist-credentials: false
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Build and measure both DATAGRAM implementations
+      - name: Build and measure DATAGRAM implementations
         run: |
           output=target/datagram-performance
           mkdir -p "$output"
-          variants=(BEFORE PREFLIGHT)
+          variants=(BEFORE PREFLIGHT ADAPTIVE)
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then
-            variants=(PREFLIGHT BEFORE)
+            variants=(ADAPTIVE PREFLIGHT BEFORE)
           fi
           for variant in "${variants[@]}"; do
             source_dir="$RUNNER_TEMP/axp-datagram-source-$variant"
@@ -156,9 +157,9 @@ jobs:
               jq -c --arg variant "$variant" --arg commit "${!variant}" \
                 '. + {variant: $variant, commit: $commit}' >> "$output/cycles.jsonl"
           done
-          test "$(cut -d ' ' -f 3 "$output/binaries.txt" | sort -u | wc -l)" -eq 2
+          test "$(cut -d ' ' -f 3 "$output/binaries.txt" | sort -u | wc -l)" -eq 3
           jq -cs -f .github/stream-metrics.jq "$output/cycles.jsonl" > "$output/summary.jsonl"
-          test "$(wc -l < "$output/summary.jsonl")" -eq 4
+          test "$(wc -l < "$output/summary.jsonl")" -eq 6
           while IFS= read -r row; do
             printf '::notice file=.github/tun-load.py,title=DATAGRAM admission comparison::%s\n' "$row"
           done < "$output/summary.jsonl"
