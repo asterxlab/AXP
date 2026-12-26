@@ -114,6 +114,62 @@ async fn quic_receive_allocations() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "isolated comparison for saturated DATAGRAM fallback"]
+async fn quic_saturated_fallback_allocations() -> Result<()> {
+    use axp_lab::ip::quic::{Delivery, Payload};
+    use std::task::{Context, Poll, Waker};
+
+    const SIZE: usize = 1024;
+    const PAIRS: usize = 12;
+    let (client, server) = endpoints(false).await?;
+    let dial = client.connect(server.local_addr()?, "axp.test")?;
+    let (sender, _receiver) =
+        tokio::try_join!(dial, async { server.accept().await.unwrap().await })?;
+
+    let mut data = [0; SIZE];
+    data[0] = 0x45;
+    data[2..4].copy_from_slice(&(SIZE as u16).to_be_bytes());
+    let payload = Payload::parse(&data)?;
+    for _ in 0..QUIC_DATAGRAM_QUEUE / SIZE {
+        if sender.datagram_send_buffer_space() < SIZE {
+            break;
+        }
+        assert_eq!(quic::send(&sender, payload).await?, Delivery::Datagram);
+    }
+    let remaining = sender.datagram_send_buffer_space();
+    assert!(remaining < SIZE);
+    let mut operations = 0;
+    let mut requested = 0;
+    for _ in 0..PAIRS {
+        // Reproduce only the old DATAGRAM attempt. The actual stream sending
+        // below is shared, so its allocator and stream bookkeeping are excluded.
+        let before_operations = OPERATIONS.load(Relaxed);
+        let before_requested = REQUESTED.load(Relaxed);
+        {
+            let probe = std::pin::pin!(sender.send_datagram_wait(data.to_vec().into()));
+            assert!(matches!(
+                probe.poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+        }
+        operations += OPERATIONS.load(Relaxed) - before_operations;
+        requested += REQUESTED.load(Relaxed) - before_requested;
+
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), quic::send(&sender, payload)).await??,
+            Delivery::UniStream
+        );
+        assert_eq!(sender.datagram_send_buffer_space(), remaining);
+    }
+    assert!(operations >= PAIRS);
+    assert!(requested >= PAIRS * SIZE);
+    println!(
+        "QUIC_FALLBACK packets={PAIRS} bytes_per_packet={SIZE} discarded_operations={operations} discarded_requested_bytes={requested}"
+    );
+    Ok(())
+}
+
 fn tcp_cycle() -> Result<()> {
     let (cc, sc) = tls::configs(false, false)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;

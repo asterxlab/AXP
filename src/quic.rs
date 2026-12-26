@@ -239,19 +239,22 @@ async fn follow_client_route(
 }
 
 fn try_datagram(conn: &Connection, payload: Payload<'_>) -> Result<bool> {
-    if payload.delivery(conn.max_datagram_size()) == Delivery::Datagram {
-        use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Poll, Waker};
 
-        // Poll once so admission is atomic without evicting older datagrams.
-        // On backpressure drop the pending send before taking the stream path.
-        let send = std::pin::pin!(conn.send_datagram_wait(payload.bytes().to_vec().into()));
-        match send.poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(())) => return Ok(true),
-            Poll::Pending | Poll::Ready(Err(quinn::SendDatagramError::TooLarge)) => {}
-            Poll::Ready(Err(e)) => return Err(e.into()),
-        }
+    let bytes = payload.bytes();
+    if payload.delivery(conn.max_datagram_size()) != Delivery::Datagram
+        || conn.datagram_send_buffer_space() < bytes.len()
+    {
+        return Ok(false);
     }
-    Ok(false)
+    // Capacity can change after the check. Poll once for atomic admission
+    // without evicting older datagrams, then fall back to a stream if needed.
+    let send = std::pin::pin!(conn.send_datagram_wait(bytes.to_vec().into()));
+    match send.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(())) => Ok(true),
+        Poll::Pending | Poll::Ready(Err(quinn::SendDatagramError::TooLarge)) => Ok(false),
+        Poll::Ready(Err(error)) => Err(error.into()),
+    }
 }
 
 pub async fn send(conn: &Connection, payload: Payload<'_>) -> Result<Delivery> {

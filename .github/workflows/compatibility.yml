@@ -50,6 +50,13 @@ jobs:
         env:
           AXP_HEAP_EXTENDED: "1"
         run: cargo +stable test --locked --test session_heap -- --nocapture --test-threads=1
+      - name: Measure discarded QUIC allocations under DATAGRAM backpressure
+        shell: bash
+        run: |
+          cargo +stable test --locked --test session_heap -- quic_saturated_fallback_allocations --ignored --exact --nocapture |
+            tee "$RUNNER_TEMP/quic-fallback-allocations.txt"
+          row=$(grep '^QUIC_FALLBACK ' "$RUNNER_TEMP/quic-fallback-allocations.txt")
+          printf '::notice title=QUIC fallback allocations::%s\n' "$row"
       - name: Verify reconnects
         run: cargo +stable run --locked --bin axp-lab -- check
       - name: Check out v0.20.0
