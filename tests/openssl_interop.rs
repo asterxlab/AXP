@@ -1,7 +1,7 @@
 #![cfg(all(feature = "pqc-lab", target_os = "linux"))]
 
 use axp_lab::{
-    Result, tls,
+    Result, quic, tls,
     transport::tcp::{self, Mode},
 };
 use rcgen::{
@@ -33,9 +33,9 @@ impl Drop for FixtureDir {
     }
 }
 
-struct OpenSslServer(Child);
+struct OpenSslProcess(Child);
 
-impl Drop for OpenSslServer {
+impl Drop for OpenSslProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -85,9 +85,115 @@ fn verify_session(conn: &Connection, leaf: &CertificateDer<'_>) {
     );
 }
 
+async fn verify_quic_client(
+    dir: &Path,
+    server: Arc<rustls::ServerConfig>,
+    client_cert: &CertificateDer<'_>,
+) -> Result<()> {
+    const REQUEST: &[u8] = b"AXP QUIC request\n";
+    const RESPONSE: &[u8] = b"AXP QUIC response\n";
+    let mut config = quic::server_config(server)?;
+    // The OpenSSL CLI uses a single bidirectional stream for stdin and stdout.
+    // Keep the AXP TLS configuration and ALPN for this handshake fixture.
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_bidi_streams(1u32.into());
+    config.transport_config(Arc::new(transport));
+    let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
+    let alpn = std::str::from_utf8(axp_core::ip::quic::ALPN)?;
+    let mut process = OpenSslProcess(
+        openssl(dir)
+            .args([
+                "s_client",
+                "-connect",
+                &endpoint.local_addr()?.to_string(),
+                "-quic",
+                "-alpn",
+                alpn,
+            ])
+            .args([
+                "-groups",
+                "X25519MLKEM768",
+                "-sigalgs",
+                "mldsa65",
+                "-CAfile",
+                "ca.pem",
+                "-no-CApath",
+                "-no-CAstore",
+                "-verify_return_error",
+                "-servername",
+                "server.axp.test",
+                "-verify_hostname",
+                "server.axp.test",
+                "-cert",
+                "client.pem",
+                "-key",
+                "client-key.pem",
+                "-quiet",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    process
+        .0
+        .stdin
+        .as_mut()
+        .ok_or("missing QUIC client stdin")?
+        .write_all(REQUEST)?;
+    let mut stdout = process
+        .0
+        .stdout
+        .take()
+        .ok_or("missing QUIC client stdout")?;
+    let reply = tokio::task::spawn_blocking(move || {
+        let mut bytes = [0; RESPONSE.len()];
+        stdout.read_exact(&mut bytes)?;
+        std::io::Result::Ok(bytes)
+    });
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let conn = endpoint
+            .accept()
+            .await
+            .ok_or("AXP QUIC endpoint closed")?
+            .await?;
+        let handshake = conn
+            .handshake_data()
+            .ok_or("missing QUIC handshake data")?
+            .downcast::<quinn::crypto::rustls::HandshakeData>()
+            .map_err(|_| "unexpected QUIC handshake provider")?;
+        assert_eq!(
+            handshake.protocol.as_deref(),
+            Some(axp_core::ip::quic::ALPN)
+        );
+        assert_eq!(
+            handshake.negotiated_key_exchange_group,
+            NamedGroup::X25519MLKEM768
+        );
+        let chain = conn
+            .peer_identity()
+            .ok_or("missing QUIC client certificate")?
+            .downcast::<Vec<CertificateDer<'static>>>()
+            .map_err(|_| "unexpected QUIC certificate type")?;
+        assert!(
+            chain.first() == Some(client_cert),
+            "unexpected QUIC client leaf"
+        );
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let mut request = [0; REQUEST.len()];
+        recv.read_exact(&mut request).await?;
+        assert_eq!(&request, REQUEST);
+        send.write_all(RESPONSE).await?;
+        send.finish()?;
+        assert_eq!(&reply.await??, RESPONSE);
+        Result::Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires an OpenSSL CLI with ML-DSA TLS support"]
-async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
+async fn openssl_mldsa_mutual_tls_with_axp() -> Result<()> {
     let dir = FixtureDir(std::env::temp_dir().join(format!("axp-openssl-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&dir.0)?;
     let version = openssl(&dir.0).arg("version").output()?;
@@ -180,7 +286,7 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
     };
     let socket = socket.into_std()?;
     socket.set_nonblocking(false)?;
-    let (conn, socket) = match tcp::accept(Mode::Legacy.server(server), socket) {
+    let (conn, socket) = match tcp::accept(Mode::Legacy.server(server.clone()), socket) {
         Ok(session) => session,
         Err(error) => {
             let output = openssl_client.wait_with_output()?;
@@ -209,7 +315,7 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
     );
     assert_eq!(output.stdout, b"AXP TLS ready\n");
 
-    let mut openssl_server = OpenSslServer(
+    let mut openssl_server = OpenSslProcess(
         openssl(&dir.0)
             .args(["s_server", "-accept", "127.0.0.1:0"])
             .args(tls_options)
@@ -267,6 +373,10 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
     println!(
         "AXP_OPENSSL_INTEROP algorithm=ML_DSA_65 group=X25519MLKEM768 roles=both version={}",
         String::from_utf8(version.stdout)?.trim()
+    );
+    verify_quic_client(&dir.0, server, &client_cert).await?;
+    println!(
+        "AXP_OPENSSL_INTEROP transport=quic algorithm=ML_DSA_65 group=X25519MLKEM768 role=axp_server"
     );
     Ok(())
 }
