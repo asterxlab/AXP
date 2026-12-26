@@ -49,11 +49,11 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có số đo mốc, thử 57–59 và xác thực danh tính ở 55. Dùng kết quả đó để quyết định phạm vi thử nghiệm 60 và SDK ở 65.
 
-**AXP-55 đang thử trong `pqc-lab`.** So sánh hai CA thử và chứng chỉ của cả hai đầu, dùng ECDSA P-256 hoặc ML-DSA-65 với cùng nhóm trao đổi khóa X25519MLKEM768. Ghi kích thước DER, trung vị thời gian thiết lập TCP/QUIC trên loopback và kiểm tra từ chối CA không tin cậy ở từng vai trò. Còn đo riêng chi phí xác minh, khả năng tương tác với thư viện khác và vòng đời gia hạn/thu hồi. [Bài thử](tests/quic.rs) · [Định dạng X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
+**AXP-55 đang thử trong `pqc-lab`.** So sánh hai CA thử và chứng chỉ của cả hai đầu, dùng ECDSA P-256 hoặc ML-DSA-65 với cùng nhóm trao đổi khóa X25519MLKEM768. Ghi kích thước DER, trung vị thời gian thiết lập TCP/QUIC trên loopback và kiểm tra từ chối CA không tin cậy ở từng vai trò. [Bài thử](tests/quic.rs) · [Định dạng X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 Tại `20bb0fe`, Linux x64, ARM64 và Windows x64 đều qua thử nghiệm. Chứng chỉ máy chủ thử tăng từ 389–390 lên 5.515 byte DER. Trên Linux x64, trung vị thiết lập TCP từ 1.129 lên 1.251 µs và QUIC từ 867 lên 1.062 µs. Mỗi cặp thuật toán và transport có 10 lượt loopback. Đây là thời gian thiết lập cả phiên, gồm xác thực hai đầu. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51924227838)
 
-Tại `e63f56a`, bài vòng đời trên Linux x64, ARM64 và Windows x64 dùng danh sách thu hồi (CRL) do CA ML-DSA-65 ký. Hai chứng chỉ cũ được thay bằng khóa và số sê-ri mới dưới cùng CA, giữ tên danh tính. Bắt tay TCP/QUIC chấp nhận chứng chỉ mới và từ chối chứng chỉ cũ ở cả hai vai trò. Phạm vi CRL hiện là bài thử bắt tay mới. [Bài thử](tests/quic.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51925196386)
+Tại `e63f56a`, bài vòng đời trên Linux x64, ARM64 và Windows x64 dùng danh sách thu hồi (CRL) do CA ML-DSA-65 ký. Hai chứng chỉ cũ được thay bằng khóa và số sê-ri mới dưới cùng CA, giữ tên danh tính. Bắt tay TCP/QUIC chấp nhận chứng chỉ mới và từ chối chứng chỉ cũ ở cả hai vai trò. [Bài thử](tests/quic.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51925196386)
 
 Bộ đo gọi trực tiếp WebPKI đối với cùng chứng chỉ có và không có CRL, với 200 mẫu mỗi nhóm. Phép đo gồm kiểm tra chuỗi, tên máy chủ và CRL nếu bật. Các bước tạo khóa, dựng trình xác minh, bắt tay và xác minh CertificateVerify nằm ngoài khoảng đo. [Bài thử](tests/quic.rs)
 
@@ -62,6 +62,8 @@ Tại `f9ed59a`, phép đo chạy thành công trên Linux x64, ARM64 và Window
 Hồ sơ client Linux và Windows hỗ trợ `server_crl` dạng DER khi dùng `server_ca`. TCP, QUIC và máy dự phòng dùng cùng trình xác minh. Hồ sơ bật CRL từ chối ghim chứng chỉ riêng cho máy dự phòng để giữ chính sách thu hồi. CRL hết hạn hoặc không xác định được trạng thái thu hồi làm lần bắt tay thất bại. Áp dụng bản CRL mới khi khởi động lại kết nối quản lý. [Cấu hình](axp-core/README.md#optional-offline-ca-for-managed-tunnels)
 
 Listener Linux hỗ trợ `client-crl` trong manifest CA. TCP và QUIC dùng cùng trình xác minh. Reload hợp lệ ngắt phiên của các peer bị thu hồi và giữ các dòng tương ứng để thay chứng chỉ. [Nạp manifest](src/bin/service/tun_peers.rs)
+
+Tại `8b2e70d`, rustls 0.23.49 với aws-lc-rs 1.20.0 và OpenSSL 3.5.5 đã xác thực lẫn nhau ở cả hai vai trò trên Ubuntu 26.04 x64. Bài thử dùng TLS 1.3 qua TCP, ALPN AXP-IP, nhóm X25519MLKEM768 và CA ký trực tiếp chứng chỉ đầu cuối X.509 ML-DSA-65. OpenSSL đọc PEM và AXP đọc DER. Hai vai đều trao đổi dữ liệu ứng dụng qua TLS sau bắt tay. Kiểm chứng với OpenSSL hiện giới hạn ở TCP, còn QUIC dùng bài thử AXP hai đầu. [Bài thử](tests/openssl_interop.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51930678365/job/160558737323)
 
 **AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
 
