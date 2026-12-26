@@ -238,10 +238,11 @@ async fn hybrid_key_exchange_works_through_axp_tcp_and_quic() -> Result<()> {
 #[tokio::test(flavor = "current_thread")]
 async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
     use rcgen::{
-        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-        KeyUsagePurpose,
+        BasicConstraints, CertificateParams, CertificateRevocationListParams,
+        ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
+        RevokedCertParams,
     };
-    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use rustls::pki_types::{CertificateRevocationListDer, PrivatePkcs8KeyDer};
     use rustls::{ClientConfig, NamedGroup, RootCertStore, ServerConfig};
     use std::sync::Arc;
 
@@ -257,52 +258,65 @@ async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
         let ca_key = KeyPair::generate_for(algorithm)?;
         let mut ca = CertificateParams::default();
         ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let ca_cert = ca.self_signed(&ca_key)?;
         let issuer = Issuer::new(ca.clone(), ca_key);
         let mut roots = RootCertStore::empty();
         roots.add(ca_cert.der().clone())?;
         let roots = Arc::new(roots);
-        let leaf = |usage, name: &str, issuer: &Issuer<'_, KeyPair>| -> Result<_> {
+        let leaf = |usage, name: &str, serial: u64, issuer: &Issuer<'_, KeyPair>| -> Result<_> {
             let mut params = CertificateParams::new(vec![name.to_owned()])?;
             params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
             params.extended_key_usages = vec![usage];
+            params.serial_number = Some(serial.into());
             let key = KeyPair::generate_for(algorithm)?;
             Ok((
                 params.signed_by(&key, issuer)?.der().clone(),
                 PrivatePkcs8KeyDer::from(key.serialize_der()),
             ))
         };
-        let client_config = |cert, key| -> Result<_> {
-            let mut config = ClientConfig::builder_with_provider(provider.clone())
-                .with_protocol_versions(&[&rustls::version::TLS13])?
-                .with_root_certificates(roots.clone())
-                .with_client_auth_cert(vec![cert], key)?;
-            config.resumption = rustls::client::Resumption::disabled();
-            Ok(Arc::new(config))
-        };
-        let server_config = |cert, key| -> Result<_> {
-            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-                roots.clone(),
-                provider.clone(),
-            )
-            .build()?;
-            let mut config = ServerConfig::builder_with_provider(provider.clone())
-                .with_protocol_versions(&[&rustls::version::TLS13])?
-                .with_client_cert_verifier(verifier)
-                .with_single_cert(vec![cert], key)?;
-            config.send_tls13_tickets = 0;
-            Ok(Arc::new(config))
-        };
+        let client_config =
+            |cert, key, crl: Option<CertificateRevocationListDer<'static>>| -> Result<_> {
+                let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    roots.clone(),
+                    provider.clone(),
+                )
+                .with_crls(crl)
+                .enforce_revocation_expiration()
+                .build()?;
+                let mut config = ClientConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(&[&rustls::version::TLS13])?
+                    .with_webpki_verifier(verifier)
+                    .with_client_auth_cert(vec![cert], key)?;
+                config.resumption = rustls::client::Resumption::disabled();
+                Ok(Arc::new(config))
+            };
+        let server_config =
+            |cert, key, crl: Option<CertificateRevocationListDer<'static>>| -> Result<_> {
+                let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    roots.clone(),
+                    provider.clone(),
+                )
+                .with_crls(crl)
+                .enforce_revocation_expiration()
+                .build()?;
+                let mut config = ServerConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(&[&rustls::version::TLS13])?
+                    .with_client_cert_verifier(verifier)
+                    .with_single_cert(vec![cert], key)?;
+                config.send_tls13_tickets = 0;
+                Ok(Arc::new(config))
+            };
         let (server_cert, server_key) =
-            leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", &issuer)?;
+            leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", 1, &issuer)?;
         let (client_cert, client_key) = leaf(
             ExtendedKeyUsagePurpose::ClientAuth,
             "client.axp.test",
+            2,
             &issuer,
         )?;
-        let client = client_config(client_cert.clone(), client_key.into())?;
-        let server = server_config(server_cert.clone(), server_key.into())?;
+        let client = client_config(client_cert.clone(), client_key.clone_key().into(), None)?;
+        let server = server_config(server_cert.clone(), server_key.clone_key().into(), None)?;
         let mut tcp = Vec::new();
         let mut quic = Vec::new();
         for _ in 0..10 {
@@ -323,26 +337,72 @@ async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
             let (unknown_client, key) = leaf(
                 ExtendedKeyUsagePurpose::ClientAuth,
                 "client.axp.test",
+                2,
                 &other,
             )?;
-            let unknown_client = client_config(unknown_client, key.into())?;
+            let unknown_client = client_config(unknown_client, key.into(), None)?;
             let (unknown_server, key) =
-                leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", &other)?;
-            let unknown_server = server_config(unknown_server, key.into())?;
-            for configs in [(unknown_client, server), (client, unknown_server)] {
+                leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", 1, &other)?;
+            let unknown_server = server_config(unknown_server, key.into(), None)?;
+
+            let issued = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+            let crl = CertificateRevocationListParams {
+                this_update: issued,
+                next_update: issued + time::Duration::days(1),
+                crl_number: 1u64.into(),
+                issuing_distribution_point: None,
+                revoked_certs: [1u64, 2]
+                    .map(|serial| RevokedCertParams {
+                        serial_number: serial.into(),
+                        revocation_time: issued,
+                        reason_code: None,
+                        invalidity_date: None,
+                    })
+                    .into(),
+                key_identifier_method: KeyIdMethod::Sha256,
+            }
+            .signed_by(&issuer)?;
+            let crl = crl.der().clone();
+            let revoked_client = client_config(client_cert, client_key.into(), Some(crl.clone()))?;
+            let revoked_server = server_config(server_cert, server_key.into(), Some(crl.clone()))?;
+            let (new_client, key) = leaf(
+                ExtendedKeyUsagePurpose::ClientAuth,
+                "client.axp.test",
+                3,
+                &issuer,
+            )?;
+            let new_client = client_config(new_client, key.into(), Some(crl.clone()))?;
+            let (new_server, key) =
+                leaf(ExtendedKeyUsagePurpose::ServerAuth, "axp.test", 4, &issuer)?;
+            let new_server = server_config(new_server, key.into(), Some(crl.clone()))?;
+
+            tcp_setup_time((new_client.clone(), new_server.clone())).await?;
+            quic_setup_time((new_client.clone(), new_server.clone())).await?;
+            for (case, configs) in [
+                ("unknown_client", (unknown_client, server)),
+                ("unknown_server", (client, unknown_server)),
+                ("revoked_client", (revoked_client, new_server)),
+                ("revoked_server", (new_client, revoked_server)),
+            ] {
                 assert_eq!(
                     axp_lab::transport::classify(
                         tcp_setup_time(configs.clone()).await.unwrap_err().as_ref()
                     ),
-                    axp_lab::transport::Failure::Authentication
+                    axp_lab::transport::Failure::Authentication,
+                    "TCP {case}"
                 );
                 assert_eq!(
                     axp_lab::transport::classify(
                         quic_setup_time(configs).await.unwrap_err().as_ref()
                     ),
-                    axp_lab::transport::Failure::Authentication
+                    axp_lab::transport::Failure::Authentication,
+                    "QUIC {case}"
                 );
             }
+            println!(
+                "AXP_IDENTITY_LIFECYCLE algorithm=ML_DSA_65 crl_der_bytes={} replacement=accepted revoked_client=rejected revoked_server=rejected",
+                crl.len()
+            );
         }
     }
     Ok(())
