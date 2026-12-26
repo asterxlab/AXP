@@ -703,7 +703,11 @@ impl Managed {
                     if !self.dual && data[0] >> 4 == 6 {
                         return Ok(());
                     }
-                    write(data)
+                    write(data)?;
+                    if let Some(sample) = observation {
+                        sample.inbound_delivered();
+                    }
+                    Ok(())
                 };
                 let measured = std::cell::OnceCell::new();
                 let report = |connection: &Connection, sample: &crate::failover::Observation| {

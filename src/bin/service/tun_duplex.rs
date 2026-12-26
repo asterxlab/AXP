@@ -65,6 +65,20 @@ fn drive<Tun: Read + Write + AsRawFd>(
         Ok(Duration::from_millis(n))
     };
     let version = stream.version();
+    let mut deliver_v4 = |tun: &mut Tun, packet: Packet<'_>| {
+        deliver(tun, packet)?;
+        if let Some(sample) = observation {
+            sample.inbound_delivered();
+        }
+        Ok(())
+    };
+    let deliver_v6 = |tun: &mut Tun, bytes: &[u8]| {
+        let delivered = write_v6(tun, bytes)?;
+        if delivered && let Some(sample) = observation {
+            sample.inbound_delivered();
+        }
+        Ok::<bool, io::Error>(delivered)
+    };
     let dual = version == ip::duplex::Version::V5;
     let v4 = version.has_settings();
     let settings = stream.settings();
@@ -162,7 +176,7 @@ fn drive<Tun: Read + Write + AsRawFd>(
                                 continue;
                             }
                         }
-                        if !write_v6(tun, p.bytes())? {
+                        if !deliver_v6(tun, p.bytes())? {
                             deferred_v6.extend_from_slice(p.bytes());
                         }
                     }
@@ -170,7 +184,7 @@ fn drive<Tun: Read + Write + AsRawFd>(
                         if p.bytes().len() > settings.mtu {
                             return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                         }
-                        delivery.submit(p, |packet| deliver(tun, packet))?;
+                        delivery.submit(p, |packet| deliver_v4(tun, packet))?;
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -248,10 +262,10 @@ fn drive<Tun: Read + Write + AsRawFd>(
             return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
         }
         if fds[1].revents & 4 != 0 {
-            if !deferred_v6.is_empty() && write_v6(tun, &deferred_v6)? {
+            if !deferred_v6.is_empty() && deliver_v6(tun, &deferred_v6)? {
                 deferred_v6.clear();
             }
-            delivery.retry(|packet| deliver(tun, packet))?;
+            delivery.retry(|packet| deliver_v4(tun, packet))?;
         }
         if fds[0].revents & (1 | 8 | 16) != 0 {
             stream.receive_ready()?;

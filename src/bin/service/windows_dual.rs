@@ -69,6 +69,13 @@ fn drive(
     let mut frame = [0; duplex::MAX_FRAME_LEN];
     let mut stats = super::shutdown_stats::ShutdownStats::default();
     let mut pending = Vec::new();
+    let deliver = |data: &[u8]| -> io::Result<()> {
+        adapter.write(data)?;
+        if let Some(sample) = observation {
+            sample.inbound_delivered();
+        }
+        Ok(())
+    };
     let clock = stream.is_client().then(SessionClock::default);
     let protocol = if version == duplex::Version::V5 {
         "0.5"
@@ -101,7 +108,7 @@ fn drive(
             busy |= stream.receive_ready()?;
         }
         if !pending.is_empty() {
-            match adapter.write(&pending) {
+            match deliver(&pending) {
                 Ok(()) => {
                     pending.clear();
                     busy = true;
@@ -154,7 +161,7 @@ fn drive(
                     if data.len() > settings.mtu {
                         return stream.reject(Fault::InvalidMtu, shutdown.deadline());
                     }
-                    match adapter.write(data) {
+                    match deliver(data) {
                         Ok(()) => {}
                         Err(e) if e.raw_os_error() == Some(ERROR_BUFFER_OVERFLOW) => {
                             pending.extend_from_slice(data)

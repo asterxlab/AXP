@@ -724,12 +724,16 @@ sent, received, duplicates = re.search(
 replies = [int(seconds) * 1000 + int(micros) // 1000 for seconds, micros in
            re.findall(r"^\[(\d+)\.(\d{6})\].*icmp_seq=\d+.*time[=<]", text, re.MULTILINE)]
 first = next(at for at in replies if at >= int(restored))
-setup_ms = re.search(r"server=2 setup_recovery_ms=(\d+)", Path(client_log).read_text())[1]
+health = Path(client_log).read_text()
+setup_ms = int(re.search(r"server=2 setup_recovery_ms=(\d+)", health)[1])
+data_samples = re.findall(r"^AXP health server=2 data_recovery_ms=(\d+)$", health, re.MULTILINE)
+assert len(data_samples) == 1 and int(data_samples[0]) >= setup_ms, health
 sent, received, duplicates = int(sent), int(received), int(duplicates or 0)
 lost = sent - received
 print(json.dumps(dict(scenario="quic_underlay_change", interval_ms=200, sent=sent,
                       received=received, lost=lost, duplicates=duplicates,
-                      outage_to_echo_ms=first - int(outage), setup_recovery_ms=int(setup_ms))))
+                      outage_to_echo_ms=first - int(outage), setup_recovery_ms=setup_ms,
+                      data_recovery_ms=int(data_samples[0]))))
 assert replies[0] <= int(outage) and 0 < lost < sent and duplicates == 0, text
 PY
 rm "$trace"

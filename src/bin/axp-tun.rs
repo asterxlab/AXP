@@ -404,6 +404,9 @@ mod linux {
                 if let Some(reply) = exchange.receive(&mut storage)? {
                     client_clock.as_ref().unwrap().check()?;
                     deliver(&mut *tunnel, reply.bytes())?;
+                    if let Some(sample) = observation {
+                        sample.inbound_delivered();
+                    }
                 } else if outbound.is_empty() {
                     std::thread::sleep(Duration::from_millis(5));
                 }

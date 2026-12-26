@@ -304,6 +304,7 @@ impl Adapter {
         &self,
         mut wire: axp_lab::transport::tcp::LegacySession,
         stop: impl Fn() -> Result<bool>,
+        observation: Option<&axp_lab::failover::Observation>,
     ) -> Result<()> {
         let server = !wire.is_client();
         let clock = (!server).then(axp_lab::transport::SessionClock::default);
@@ -329,6 +330,9 @@ impl Adapter {
                 if let Some(p) = wire.receive(&mut buf)? {
                     clock.as_ref().unwrap().check()?;
                     self.write(p.bytes())?;
+                    if let Some(sample) = observation {
+                        sample.inbound_delivered();
+                    }
                 } else if n == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }

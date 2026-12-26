@@ -320,7 +320,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     if let Some(sample) = observation {
                         sample.connected();
                     }
-                    adapter.pump(stream, || stop.wait(0))
+                    adapter.pump(stream, || stop.wait(0), observation)
                 }
             };
             use axp_lab::quic::{Managed, Transport};

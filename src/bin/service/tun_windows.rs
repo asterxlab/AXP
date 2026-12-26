@@ -130,7 +130,7 @@ pub fn run() -> Result<()> {
                 None,
             );
         }
-        return adapter.pump(tcp::LegacySession::new(conn, socket)?, || Ok(false));
+        return adapter.pump(tcp::LegacySession::new(conn, socket)?, || Ok(false), None);
     }
     let [role, dir, endpoint] = args.as_slice() else {
         return Err(HELP.into());

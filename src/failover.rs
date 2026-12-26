@@ -292,6 +292,7 @@ fn loss_basis_points(lost: u64, sent: u64) -> Option<u64> {
 pub struct Observation {
     started: Instant,
     recovery_started: Option<Instant>,
+    data_recovery_started: std::cell::Cell<Option<Instant>>,
     index: usize,
     cost: std::cell::Cell<Option<u64>>,
     path_rtt: PathRtt,
@@ -303,6 +304,7 @@ impl Observation {
         Self {
             started: Instant::now(),
             recovery_started: None,
+            data_recovery_started: std::cell::Cell::new(None),
             index: index + 1,
             cost: std::cell::Cell::new(None),
             path_rtt: PathRtt::default(),
@@ -322,6 +324,18 @@ impl Observation {
             );
         }
     }
+
+    /// Complete a recovery sample only once a packet has reached the adapter.
+    pub fn inbound_delivered(&self) {
+        if let Some(interruption) = self.data_recovery_started.take() {
+            eprintln!(
+                "AXP health server={} data_recovery_ms={}",
+                self.index,
+                interruption.elapsed().as_millis()
+            );
+        }
+    }
+
     /// Scores the path using Quinn's RTT estimate and cumulative QUIC packet counters.
     pub(crate) fn path(&self, rtt: Duration, lost: u64, sent: u64) {
         let loss = (u128::from(lost) * 10_000 / u128::from(sent.max(1))).min(10_000) as u64;
@@ -545,6 +559,7 @@ pub fn run_indexed_with_history<T>(
     let mut order: Vec<_> = (0..targets.len()).collect();
     let mut preference_changes = 0u64;
     let mut recovery_started = None;
+    let mut data_recovery_started = None;
     loop {
         if selection == Selection::Adaptive {
             if let Some(store) = store {
@@ -567,6 +582,7 @@ pub fn run_indexed_with_history<T>(
             let observation = (selection == Selection::Adaptive).then(|| {
                 let mut observation = Observation::new(index);
                 observation.recovery_started = recovery_started;
+                observation.data_recovery_started.set(data_recovery_started);
                 observation
             });
             let Err(error) = session(index + 1, target, observation.as_ref()) else {
@@ -593,8 +609,13 @@ pub fn run_indexed_with_history<T>(
             }
             if let Some(sample) = observation {
                 let cost = sample.cost.get();
+                let interrupted = Instant::now();
+                data_recovery_started = sample
+                    .data_recovery_started
+                    .get()
+                    .or_else(|| cost.map(|_| interrupted));
                 if cost.is_some() || recovery_started.is_none() {
-                    recovery_started = Some(Instant::now());
+                    recovery_started = Some(interrupted);
                 }
                 if !crate::transport::clock_discontinuity(error.as_ref()) {
                     history[index].record(cost);
@@ -766,6 +787,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tried, [1, 2, 2]);
+    }
+
+    #[test]
+    fn data_recovery_spans_connections_that_never_deliver() {
+        let reset = || Err(io::Error::from(io::ErrorKind::ConnectionReset).into());
+        let mut interruption = None;
+        run_selected(
+            &[1, 2, 3],
+            Selection::Adaptive,
+            false,
+            || Ok(false),
+            |target, sample| {
+                let sample = sample.unwrap();
+                sample.connected();
+                match target {
+                    1 => {
+                        assert!(sample.data_recovery_started.get().is_none());
+                        reset()
+                    }
+                    2 => {
+                        interruption = sample.data_recovery_started.get();
+                        assert!(interruption.is_some());
+                        reset()
+                    }
+                    _ => {
+                        assert_eq!(sample.data_recovery_started.get(), interruption);
+                        sample.inbound_delivered();
+                        assert!(sample.data_recovery_started.get().is_none());
+                        Ok(())
+                    }
+                }
+            },
+        )
+        .unwrap();
     }
 
     #[test]
