@@ -422,6 +422,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
     let pinned = fields.remove("server_cert_der");
     let next = fields.remove("next_server_cert");
     let ca = fields.remove("server_ca");
+    let crl = fields.remove("server_crl");
     let mut crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
     let security = (command == "probe-profile" || (command == "connect" && security_report))
         .then(|| crypto.observe_security());
@@ -459,7 +460,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         backups,
         &dir,
         name,
-        failover::ServerTrust::parse(cert, next, ca)?,
+        failover::ServerTrust::parse_with_crl(cert, next, ca, crl)?,
         crypto,
         |addr| {
             let std::net::SocketAddr::V4(v4) = addr else {

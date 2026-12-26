@@ -96,6 +96,10 @@ pub enum ServerTrust<'a> {
         next: Option<&'a str>,
     },
     Authority(&'a str),
+    AuthorityWithCrl {
+        ca: &'a str,
+        crl: &'a str,
+    },
 }
 
 impl<'a> ServerTrust<'a> {
@@ -104,11 +108,24 @@ impl<'a> ServerTrust<'a> {
         next: Option<&'a str>,
         ca: Option<&'a str>,
     ) -> Result<Self> {
+        Self::parse_with_crl(pinned, next, ca, None)
+    }
+
+    pub fn parse_with_crl(
+        pinned: Option<Vec<u8>>,
+        next: Option<&'a str>,
+        ca: Option<&'a str>,
+        crl: Option<&'a str>,
+    ) -> Result<Self> {
         match ca {
             Some(_) if pinned.is_some() || next.is_some() => {
                 Err("server_ca conflicts with server_cert_der or next_server_cert".into())
             }
-            Some(file) => Ok(Self::Authority(file)),
+            Some(file) => Ok(match crl {
+                Some(crl) => Self::AuthorityWithCrl { ca: file, crl },
+                None => Self::Authority(file),
+            }),
+            None if crl.is_some() => Err("server_crl requires server_ca".into()),
             None => Ok(Self::Pins { pinned, next }),
         }
     }
@@ -143,6 +160,11 @@ pub fn profile_targets_with_crypto(
     validate: impl Fn(SocketAddr) -> Result<()>,
 ) -> Result<Vec<Target>> {
     let entries = parse(primary, backups)?;
+    if matches!(trust, ServerTrust::AuthorityWithCrl { .. })
+        && entries.iter().any(|(_, pin)| pin.is_some())
+    {
+        return Err("server_crl conflicts with pinned backup certificates".into());
+    }
     for (addr, _) in &entries {
         validate(*addr)?;
     }
@@ -163,6 +185,13 @@ pub fn profile_targets_with_crypto(
         ServerTrust::Authority(file) => {
             tls::tunnel_client_ca_with_crypto(dir, name, read(file, "server_ca")?, &crypto)?
         }
+        ServerTrust::AuthorityWithCrl { ca, crl } => tls::tunnel_client_ca_with_crl(
+            dir,
+            name,
+            read(ca, "server_ca")?,
+            read(crl, "server_crl")?.into(),
+            &crypto,
+        )?,
     };
     entries
         .into_iter()

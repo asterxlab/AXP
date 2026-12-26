@@ -153,6 +153,29 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             .unwrap()
     };
     let valid = check("10.0.0.1/30", "");
+    fs::write(identity.join("malformed.der"), [0xff]).unwrap();
+    for (settings, error) in [
+        (
+            "server_crl=revocations.der\n",
+            "server_crl requires server_ca",
+        ),
+        (
+            "server_ca=server.cert\nserver_crl=../revocations.der\n",
+            "expected server_crl filename",
+        ),
+        ("server_ca=server.cert\nserver_crl=malformed.der\n", "CRL"),
+        (
+            "server_ca=server.cert\nserver_crl=revocations.der\nbackup_servers=203.0.113.10:9380@server.cert\n",
+            "server_crl conflicts with pinned backup certificates",
+        ),
+    ] {
+        let result = check("10.0.0.1/30", settings);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(error),
+            "{result:?}"
+        );
+    }
     let security_report = check("10.0.0.1/30", "security_report=on\n");
     assert!(security_report.status.success(), "{security_report:?}");
     let invalid_report = check("10.0.0.1/30", "security_report=maybe\n");

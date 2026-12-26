@@ -608,4 +608,9 @@ the primary server pin. Omit server_cert_der and next_server_cert.
 Without server_ca the existing pin behavior remains. CA mode requires manual
 profiles. Peer export supports pinned profiles only. Renewing a client requires
 registering its new leaf. Remove revoked leaves from the peer registry.
-There is no CRL, OCSP or automatic CA rollover.
+
+For a client using `server_ca`, set `server_crl=revocations.der` to check a DER
+certificate revocation list from the identity directory. TCP, QUIC and backup
+endpoints use the same CA and CRL. With this setting, use backup addresses
+without `@certificate` overrides. An expired CRL or unknown revocation status
+fails authentication. Restart the managed connection to load a replacement CRL.

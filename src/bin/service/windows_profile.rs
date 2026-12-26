@@ -68,6 +68,7 @@ struct Profile {
     backups: Option<String>,
     next_server_cert: Option<String>,
     server_ca: Option<String>,
+    server_crl: Option<String>,
     crypto: axp_lab::tls::ClientCrypto,
     selection: failover::Selection,
     quality_history: bool,
@@ -122,6 +123,7 @@ impl Profile {
         let quality_history =
             failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
         let server_ca = fields.remove("server_ca").map(str::to_owned);
+        let server_crl = fields.remove("server_crl").map(str::to_owned);
         let crypto = axp_lab::tls::ClientCrypto::profile(fields.remove("tls_kx_group"))?;
         let next_server_cert = fields.remove("next_server_cert").map(str::to_owned);
         let backups = fields.remove("backup_servers").map(str::to_owned);
@@ -148,6 +150,7 @@ impl Profile {
             backups,
             next_server_cert,
             server_ca,
+            server_crl,
             crypto,
             selection,
             quality_history,
@@ -202,10 +205,11 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
         profile.backups.as_deref(),
         &profile.identity,
         &profile.name,
-        failover::ServerTrust::parse(
+        failover::ServerTrust::parse_with_crl(
             None,
             profile.next_server_cert.as_deref(),
             profile.server_ca.as_deref(),
+            profile.server_crl.as_deref(),
         )?,
         crypto,
         |addr| {

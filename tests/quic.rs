@@ -415,16 +415,47 @@ async fn mldsa_identities_authenticate_over_axp_tcp_and_quic() -> Result<()> {
             }
             let revoked_client = client_config(client_cert, client_key.into(), Some(crl.clone()))?;
             let revoked_server = server_config(server_cert, server_key.into(), Some(crl.clone()))?;
-            let new_client = client_config(new_client, new_client_key.into(), Some(crl.clone()))?;
+            // Load exactly the same CA and CRL as a managed tunnel profile.
+            let profile =
+                std::env::temp_dir().join(format!("axp-mldsa-crl-{}", std::process::id()));
+            tls::initialize_peer(&profile, axp_lab::Role::Client)?;
+            let load_profiles = || -> Result<_> {
+                use axp_lab::failover::{ServerTrust, profile_targets_with_crypto};
+                std::fs::write(profile.join("client.cert"), new_client.as_ref())?;
+                std::fs::write(
+                    profile.join("client.key"),
+                    new_client_key.secret_pkcs8_der(),
+                )?;
+                std::fs::write(profile.join("ca.der"), ca_cert.der().as_ref())?;
+                std::fs::write(profile.join("crl.der"), crl.as_ref())?;
+                profile_targets_with_crypto(
+                    "127.0.0.1:9380".parse()?,
+                    Some("127.0.0.1:9381"),
+                    &profile,
+                    "axp.test",
+                    ServerTrust::parse_with_crl(None, None, Some("ca.der"), Some("crl.der"))?,
+                    tls::ClientCrypto::profile(Some("x25519mlkem768"))?,
+                    |_| Ok(()),
+                )
+            };
+            let profiles = load_profiles();
+            for name in ["client.cert", "client.key", "ca.der", "crl.der"] {
+                let _ = std::fs::remove_file(profile.join(name));
+            }
+            std::fs::remove_dir(&profile)?;
+            let profiles = profiles?;
+            let primary = profiles[0].config.0.clone();
+            let backup = profiles[1].config.0.clone();
+            assert!(Arc::ptr_eq(&primary, &backup));
             let new_server = server_config(new_server, new_server_key.into(), Some(crl.clone()))?;
 
-            tcp_setup_time((new_client.clone(), new_server.clone())).await?;
-            quic_setup_time((new_client.clone(), new_server.clone())).await?;
+            tcp_setup_time((primary, new_server.clone())).await?;
+            quic_setup_time((backup.clone(), new_server.clone())).await?;
             for (case, configs) in [
                 ("unknown_client", (unknown_client, server)),
                 ("unknown_server", (client, unknown_server)),
                 ("revoked_client", (revoked_client, new_server)),
-                ("revoked_server", (new_client, revoked_server)),
+                ("revoked_server", (backup, revoked_server)),
             ] {
                 assert_eq!(
                     axp_lab::transport::classify(

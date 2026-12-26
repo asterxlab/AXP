@@ -2,7 +2,9 @@ use super::Result;
 use rustls::{
     ClientConfig, NamedGroup, ProtocolVersion, RootCertStore, ServerConfig,
     crypto::CryptoProvider,
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime},
+    pki_types::{
+        CertificateDer, CertificateRevocationListDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime,
+    },
     server::WebPkiClientVerifier,
 };
 use std::{io, net::TcpStream, sync::Arc, time::Duration};
@@ -302,7 +304,7 @@ pub(crate) fn tunnel_client_transition_with_crypto(
         roots.add(bytes.into())?;
     }
     Ok((
-        profile_client_config(load(dir, "client")?, roots, crypto)?,
+        profile_client_config(load(dir, "client")?, roots, crypto, None)?,
         name,
     ))
 }
@@ -321,10 +323,30 @@ pub(crate) fn tunnel_client_ca_with_crypto(
     ca: Vec<u8>,
     crypto: &ClientCrypto,
 ) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    tunnel_client_ca_config(dir, name, ca, crypto, None)
+}
+
+pub(crate) fn tunnel_client_ca_with_crl(
+    dir: &Path,
+    name: &str,
+    ca: Vec<u8>,
+    crl: CertificateRevocationListDer<'static>,
+    crypto: &ClientCrypto,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
+    tunnel_client_ca_config(dir, name, ca, crypto, Some(crl))
+}
+
+fn tunnel_client_ca_config(
+    dir: &Path,
+    name: &str,
+    ca: Vec<u8>,
+    crypto: &ClientCrypto,
+    crl: Option<CertificateRevocationListDer<'static>>,
+) -> Result<(Arc<ClientConfig>, rustls::pki_types::ServerName<'static>)> {
     use rustls::pki_types::{DnsName, ServerName};
     let name = ServerName::DnsName(DnsName::try_from(name.to_owned())?);
     Ok((
-        profile_client_config(load(dir, "client")?, trust(ca.into())?, crypto)?,
+        profile_client_config(load(dir, "client")?, trust(ca.into())?, crypto, crl)?,
         name,
     ))
 }
@@ -333,25 +355,31 @@ fn profile_client_config(
     identity: Identity,
     roots: RootCertStore,
     crypto: &ClientCrypto,
+    crl: Option<CertificateRevocationListDer<'static>>,
 ) -> Result<Arc<ClientConfig>> {
-    let Some(security) = &crypto.1 else {
+    if crypto.1.is_none() && crl.is_none() {
         return client_with_roots(identity, roots, crypto.0.clone(), SessionPolicy::Full);
-    };
+    }
     let provider = crypto.0.clone();
     let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         provider.clone(),
     )
+    .with_crls(crl)
+    .enforce_revocation_expiration()
     .build()?;
-    let verifier = tls_probe::ProbeVerifier {
-        webpki,
-        security: security.clone(),
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?;
+    let config = match &crypto.1 {
+        Some(security) => config
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(tls_probe::ProbeVerifier {
+                webpki,
+                security: security.clone(),
+            })),
+        None => config.with_webpki_verifier(webpki),
     };
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(vec![identity.0], identity.1)?;
+    let mut config = config.with_client_auth_cert(vec![identity.0], identity.1)?;
     config.resumption = rustls::client::Resumption::disabled();
     config.enable_early_data = false;
     Ok(Arc::new(config))
