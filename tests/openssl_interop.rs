@@ -5,7 +5,7 @@ use axp_lab::{
     transport::tcp::{self, Mode},
 };
 use rcgen::{
-    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, PKCS_ML_DSA_65,
 };
 use rustls::{
@@ -56,6 +56,10 @@ fn issue(
 ) -> Result<(CertificateDer<'static>, PrivatePkcs8KeyDer<'static>)> {
     let key = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
     let mut params = CertificateParams::new(vec![format!("{role}.axp.test")])?;
+    params
+        .distinguished_name
+        .push(DnType::CommonName, format!("{role}.axp.test"));
+    params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![usage];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let cert = params.signed_by(&key, issuer)?;
@@ -87,6 +91,8 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
     assert!(version.status.success(), "openssl version failed");
     let ca_key = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
     let mut ca = CertificateParams::default();
+    ca.distinguished_name
+        .push(DnType::CommonName, "AXP OpenSSL interoperability root");
     ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     let ca_cert = ca.self_signed(&ca_key)?;
@@ -171,7 +177,17 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
     };
     let socket = socket.into_std()?;
     socket.set_nonblocking(false)?;
-    let (conn, socket) = tcp::accept(Mode::Legacy.server(server), socket)?;
+    let (conn, socket) = match tcp::accept(Mode::Legacy.server(server), socket) {
+        Ok(session) => session,
+        Err(error) => {
+            let output = openssl_client.wait_with_output()?;
+            return Err(format!(
+                "AXP server handshake failed ({error}): {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+    };
     verify_session(&conn, &client_cert);
     let Connection::Server(conn) = conn else {
         return Err("AXP accept did not return a server connection".into());
