@@ -15,13 +15,20 @@ parser.add_argument("axp")
 parser.add_argument("profile")
 parser.add_argument("server", type=int)
 parser.add_argument("transport", choices=("tcp", "quic"))
-parser.add_argument("--stream-workload", action="store_true")
+workloads = parser.add_mutually_exclusive_group()
+workloads.add_argument("--stream-workload", action="store_true")
+workloads.add_argument("--datagram-workload", action="store_true")
 args = parser.parse_args()
 AXP, PROFILE, SERVER, TRANSPORT = args.axp, args.profile, args.server, args.transport
 DEST = "10.98.0.2"
 COUNT = 64
-PAYLOAD_BYTES = 1372 if args.stream_workload else 1024
-WORKLOAD = "stream-mtu" if args.stream_workload else "standard"
+if args.stream_workload:
+    WORKLOAD, PAYLOAD_BYTES = "stream-mtu", 1372
+elif args.datagram_workload:
+    WORKLOAD, PAYLOAD_BYTES = "datagram-mtu", 996
+else:
+    WORKLOAD, PAYLOAD_BYTES = "standard", 1024
+PING_INTERVAL_SECONDS = 0.002 if args.datagram_workload else 0.01
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
@@ -66,7 +73,7 @@ def dropped_packets():
 
 
 def probe(stall, count, client):
-    command = ["ping", "-n", "-i", "0.01", "-M", "do", "-s", str(PAYLOAD_BYTES),
+    command = ["ping", "-n", "-i", str(PING_INTERVAL_SECONDS), "-M", "do", "-s", str(PAYLOAD_BYTES),
                "-W", "1", "-c", str(count), DEST]
     processes = {"client": client.pid, "server": SERVER}
     endpoints = {name: resources(pid) for name, pid in processes.items()}
@@ -132,7 +139,7 @@ def probe(stall, count, client):
 
 
 def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
-    stall = index == 2 and not args.stream_workload
+    stall = index == 2 and WORKLOAD == "standard"
     with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
         try:
             for _ in range(100):
@@ -175,7 +182,8 @@ def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
     time.sleep(0.35)
     closed = resources(SERVER)
     print(json.dumps(dict(transport=TRANSPORT, cycle=index, workload=WORKLOAD,
-                          icmp_payload_bytes=PAYLOAD_BYTES, stall_ms=150 if stall else 0,
+                          icmp_payload_bytes=PAYLOAD_BYTES, probe_interval_ms=PING_INTERVAL_SECONDS * 1000,
+                          stall_ms=150 if stall else 0,
                           delay_ms=delay, variation_ms=variation, loss_pct=loss, netem_drops=drops,
                           active_rss_kib=metrics["server"]["rss_kib"], closed_rss_kib=closed["rss_kib"],
                           closed_fds=closed["fds"], closed_threads=closed["threads"], **metrics)), flush=True)
@@ -183,16 +191,18 @@ def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
         assert metrics["p95_ms"] >= delay - variation, "underlay delay missing"
     if loss:
         assert drops > 0, "loss scenario dropped no underlay packets"
-    assert metrics["lost"] <= (metrics["sent"] // 10 if loss else 2), "probe loss exceeds CI budget"
+    loss_budget = metrics["sent"] // 100 if args.datagram_workload else 2
+    assert metrics["lost"] <= (metrics["sent"] // 10 if loss else loss_budget), "probe loss exceeds CI budget"
     return closed
 
 
 def main():
-    if args.stream_workload:
+    if WORKLOAD != "standard":
         link, = json.loads(sp.check_output(["ip", "-j", "link", "show", "dev", "underlay"]))
-        assert link["mtu"] == 1280, "stream workload requires an underlay MTU of 1280"
-        for index in range(1, 4):
-            cycle(index, count=256)
+        mtu, cycles, count = (1280, 3, 256) if args.stream_workload else (1500, 5, 2048)
+        assert link["mtu"] == mtu, f"{WORKLOAD} requires an underlay MTU of {mtu}"
+        for index in range(1, cycles + 1):
+            cycle(index, count=count)
         return
 
     baseline = cycle(0)

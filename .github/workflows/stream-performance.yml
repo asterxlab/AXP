@@ -107,3 +107,71 @@ jobs:
           path: target/stream-performance/
           if-no-files-found: warn
           retention-days: 7
+
+  compare-datagram:
+    name: DATAGRAM admission / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      BEFORE: 9d4f201bddb1f8171aab767eabb543b947d01a86
+      PREFLIGHT: 8b9924cf499cbbbd4cf14d7c8f509c49c7430830
+      AXP_METRICS_WORKLOAD: datagram-mtu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build and measure both DATAGRAM implementations
+        run: |
+          output=target/datagram-performance
+          mkdir -p "$output"
+          variants=(BEFORE PREFLIGHT)
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            variants=(PREFLIGHT BEFORE)
+          fi
+          for variant in "${variants[@]}"; do
+            source_dir="$RUNNER_TEMP/axp-datagram-source-$variant"
+            build_dir="$RUNNER_TEMP/axp-datagram-build-$variant"
+            mkdir "$source_dir"
+            git archive "${!variant}" | tar -x -C "$source_dir"
+            cargo +stable build --release --locked --manifest-path "$source_dir/Cargo.toml" \
+              --target-dir "$build_dir" \
+              --bin axp --bin axp-tun --bin axp-client --bin axp-server
+            sha256sum "$build_dir/release/axp-tun" |
+              awk -v variant="$variant" -v commit="${!variant}" '{ print variant, commit, $1 }' \
+              >> "$output/binaries.txt"
+            log="$output/$variant.log"
+            if ! sudo env "AXP_BIN_DIR=$build_dir/release" \
+              bash .github/tun.sh --datagram-workload-only > "$log" 2>&1; then
+              cat "$log"
+              exit 1
+            fi
+            grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
+              jq -c --arg variant "$variant" --arg commit "${!variant}" \
+                '. + {variant: $variant, commit: $commit}' >> "$output/cycles.jsonl"
+          done
+          test "$(cut -d ' ' -f 3 "$output/binaries.txt" | sort -u | wc -l)" -eq 2
+          jq -cs -f .github/stream-metrics.jq "$output/cycles.jsonl" > "$output/summary.jsonl"
+          test "$(wc -l < "$output/summary.jsonl")" -eq 4
+          while IFS= read -r row; do
+            printf '::notice file=.github/tun-load.py,title=DATAGRAM admission comparison::%s\n' "$row"
+          done < "$output/summary.jsonl"
+          {
+            printf '```json\n'
+            cat "$output/summary.jsonl"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain DATAGRAM and TCP measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: datagram-performance-${{ matrix.runner }}
+          path: target/datagram-performance/
+          if-no-files-found: warn
+          retention-days: 7

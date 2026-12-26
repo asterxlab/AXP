@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only ) ]]; then
-    echo "Usage: bash .github/tun.sh [--stream-workload-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only]" >&2
     exit 2
 fi
 work=$(mktemp -d)
@@ -72,9 +72,13 @@ stream_workload() {
     ip -n "$client" link set dev underlay mtu 1500
     ip -n "$server" link set dev other mtu 1500
 }
-if [[ ${1:-} == --stream-workload-only ]]; then
+if [[ $# -eq 1 ]]; then
     ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
-    stream_workload
+    if [[ $1 == --stream-workload-only ]]; then
+        stream_workload
+    else
+        load_profiles --datagram-workload
+    fi
     exit
 fi
 
