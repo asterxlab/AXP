@@ -175,6 +175,9 @@ After detecting a retryable interruption in an established session, the
 adaptive client logs `data_recovery_ms` once, when it first writes a received
 IP packet to TUN or Wintun. The timer continues across candidate sessions that
 end before delivering a packet. `setup_recovery_ms` reports setup separately.
+The `recovery_from_server` event identifies the server before the interruption.
+Compare it with the event's `server` field to distinguish reconnecting to the
+same profile entry from recovering through another entry.
 An in-place QUIC migration that keeps the session active does not trigger this
 reconnect measurement.
 
