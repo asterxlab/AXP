@@ -141,7 +141,7 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
         "-verify_return_error",
     ];
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let openssl_client = openssl(&dir.0)
+    let mut openssl_client = openssl(&dir.0)
         .args(["s_client", "-connect", &listener.local_addr()?.to_string()])
         .args(tls_options)
         .args([
@@ -159,11 +159,23 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let (socket, _) = tokio::time::timeout(IO_TIMEOUT, listener.accept()).await??;
+    let accepted = tokio::time::timeout(IO_TIMEOUT, listener.accept()).await;
+    let Ok(Ok((socket, _))) = accepted else {
+        let _ = openssl_client.kill();
+        let output = openssl_client.wait_with_output()?;
+        return Err(format!(
+            "s_client did not connect: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    };
     let socket = socket.into_std()?;
     socket.set_nonblocking(false)?;
     let (conn, socket) = tcp::accept(Mode::Legacy.server(server), socket)?;
     verify_session(&conn, &client_cert);
+    let Connection::Server(conn) = conn else {
+        return Err("AXP accept did not return a server connection".into());
+    };
     socket.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut stream = StreamOwned::new(conn, socket);
     stream.write_all(b"AXP TLS ready\n")?;
@@ -223,6 +235,9 @@ async fn openssl_mldsa_mutual_tls_over_axp_tcp() -> Result<()> {
         Mode::Legacy,
     )?;
     verify_session(&conn, &server_cert);
+    let Connection::Client(conn) = conn else {
+        return Err("AXP dial did not return a client connection".into());
+    };
     socket.set_read_timeout(Some(IO_TIMEOUT))?;
     socket.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut stream = StreamOwned::new(conn, socket);
