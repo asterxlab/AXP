@@ -22,11 +22,36 @@ on:
       - '.github/tun.sh'
       - 'tests/profiles.rs'
       - 'tests/quic.rs'
+      - 'tests/openssl_interop.rs'
 
 permissions:
   contents: read
 
 jobs:
+  openssl-interop:
+    name: OpenSSL ML-DSA mutual TLS
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build AXP and OpenSSL interoperability test
+        run: cargo +stable test --locked --features pqc-lab --test openssl_interop --no-run
+      - name: Verify ML-DSA authentication in both TCP roles
+        run: |
+          set -o pipefail
+          openssl version
+          timeout 60s cargo +stable test --locked --features pqc-lab --test openssl_interop \
+            openssl_mldsa_mutual_tls_over_axp_tcp -- --ignored --exact --nocapture |
+            tee openssl-interop.txt
+          grep -q '^AXP_OPENSSL_INTEROP ' openssl-interop.txt
+          while IFS= read -r result; do
+            printf '::notice file=tests/openssl_interop.rs,title=AXP OpenSSL interoperability::%s\n' "$result"
+          done < <(grep '^AXP_OPENSSL_INTEROP ' openssl-interop.txt)
+
   hybrid:
     name: Hybrid TLS / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
