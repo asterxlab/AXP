@@ -32,7 +32,7 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 | Mục | Ưu tiên | Công việc và tiêu chí nghiệm thu | Phụ thuộc |
 | --- | --- | --- | --- |
-| [ ] **AXP-53** | P0 | **Chi phí bắt tay hybrid trên đường truyền.** Đo TCP/QUIC với X25519 và X25519MLKEM768 trên cùng nhà cung cấp. Báo p50/p95/p99, tỷ lệ hoàn tất, byte TLS và chi phí CPU/RSS. Lưu số liệu theo mức trễ/mất gói và theo kiến trúc. | 13, 38, 48 |
+| [x] **AXP-53** | P0 | **Chi phí bắt tay hybrid trên đường truyền.** Đo TCP/QUIC với X25519 và X25519MLKEM768 trên cùng nhà cung cấp. Báo p50/p95/p99, tỷ lệ hoàn tất, byte TLS và chi phí CPU/RSS. Lưu số liệu theo mức trễ/mất gói và theo kiến trúc. | 13, 38, 48 |
 | [ ] **AXP-54** | P0 | **Chính sách bắt buộc trao đổi khóa hybrid.** Thử hồ sơ chỉ chấp nhận nhóm chuẩn đã chọn. Kiểm chứng TCP, QUIC, Auto và máy dự phòng đều dùng cùng chính sách. Khi thiếu nhóm tương thích, dừng trước khi mở adapter hoặc chuyển dữ liệu. | 01, 31, 38, 53 |
 | [ ] **AXP-55** | P0 | **Xác thực danh tính hậu lượng tử.** Thử chuỗi chứng chỉ ML-DSA qua thư viện hỗ trợ. Đo kích thước, thời gian kiểm tra, tương tác hai chiều, gia hạn và thu hồi. Công bố khả năng tương tác theo từng phiên bản thư viện và định dạng chứng chỉ. | 05, 38, 54 |
 | [ ] **AXP-56** | P0 | **Kiểm tra tham số bảo mật thực tế.** Xuất nhóm trao đổi khóa, thuật toán chữ ký và chế độ bắt tay thành trường có cấu trúc. Kiểm tra cả phiên chính, phiên dự phòng và lần đổi transport. Giữ khóa và nội dung bản tin ngoài báo cáo. | 01, 31, 54 |
@@ -49,7 +49,9 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có số đo mốc, thử 57–59 và xác thực danh tính ở 55. Dùng kết quả đó để quyết định phạm vi thử nghiệm 60 và SDK ở 65.
 
-**AXP-53 đang đo.** CI chạy từng tổ hợp transport, nhóm khóa và mức mất gói trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được giữ qua các lần kết nối, còn bắt tay luôn đầy đủ. Mỗi lượt QUIC đợi hai endpoint dọn xong trước khi bắt đầu lượt sau. CPU/RSS là số đo của toàn tiến trình chứa cả client và server, gồm runtime, thao tác socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
+**AXP-53 đã đo trong mạng Linux cô lập.** CI chạy từng tổ hợp trong tiến trình riêng, với một lần làm nóng và 60 kết nối được tính vào phân vị. Chứng chỉ Lab được tái sử dụng qua các lần bắt tay đầy đủ. CPU/RSS gồm cả client, server, runtime, socket và dọn phiên. Phân vị thời gian bắt tay dừng trước khi dọn. [Workflow](.github/workflows/pqc-lab.yml)
+
+Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mức mất gói 0% hoặc 3%, hybrid đạt 480/480 lần bắt tay và X25519 đạt 479/480. Khi không mất gói, chênh trung vị hybrid và X25519 dưới 3 ms ở cả TCP và QUIC. Trên ARM64 ở 3% mất gói, QUIC dùng 0,24 → 0,25 giây CPU và 18.276 → 21.324 KiB RSS đỉnh từ X25519 sang hybrid. Các lượt khác cho mức chênh RSS khác nhau. Đây là ngân sách đo của tiến trình thử, cần đo thêm với tải dài và nhiều peer trước khi đặt ngưỡng phát hành. [Số liệu x64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481829135) · [Số liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51906547074/job/160481828968)
 
 ## Thứ tự triển khai
 
