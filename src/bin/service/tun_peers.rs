@@ -116,12 +116,7 @@ impl AsRawFd for AuthorizedTunnel<'_> {
 struct SessionGuard<'a>(&'a Mutex<Access>);
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        let mut access = self.0.lock().unwrap();
-        access.socket.take();
-        if let Some(connection) = access.quic.take() {
-            // Stream tasks can still own clones while cancellation is being processed.
-            connection.close(0u32.into(), b"session ended");
-        }
+        self.0.lock().unwrap().socket.take();
     }
 }
 
@@ -665,35 +660,6 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn releasing_a_quic_peer_closes_connection_with_live_clones() -> Result<()> {
-        let (client_tls, server_tls) = tls::configs(false, false)?;
-        let addr = "127.0.0.1:0".parse()?;
-        let server = axp_lab::quic::server(addr, server_tls)?;
-        let client = axp_lab::quic::client(addr, client_tls)?;
-        let dial = client.connect(server.local_addr()?, "axp.test")?;
-        let accept = async { server.accept().await.expect("incoming client").await };
-        let (remote, local) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::try_join!(dial, accept)
-        })
-        .await??;
-
-        let access = Mutex::new(Access {
-            quic: Some(local.clone()),
-            ..Access::default()
-        });
-        drop(SessionGuard(&access));
-
-        assert!(access.lock().unwrap().quic.is_none());
-        assert!(local.close_reason().is_some());
-        let reason = tokio::time::timeout(Duration::from_secs(5), remote.closed()).await?;
-        assert_eq!(
-            axp_lab::transport::classify(&reason),
-            axp_lab::transport::Failure::RemoteClose
-        );
-        Ok(())
-    }
 
     #[test]
     fn replacement_peer_discards_queued_packets_before_admission() -> io::Result<()> {

@@ -18,7 +18,7 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục
 
-Có 43 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 9 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 44 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 8 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
@@ -229,7 +229,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-45 · Điều khiển tắc nghẽn** — So sánh các chế độ của thư viện trên cùng điều kiện mạng.
   - Hồ sơ Linux và Windows có thể đặt `quic_congestion=cubic|newreno|bbr` với transport QUIC hoặc Auto. CUBIC là mặc định. Tùy chọn điều khiển chiều gửi của client QUIC và được áp dụng lại khi kết nối lại. [Cấu hình QUIC](src/quic.rs)
   - Tại `21d33f0`, [Ubuntu x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413464876) và [Ubuntu ARM64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413465259) chạy cả ba bộ điều khiển với cùng MTU 1.280, độ trễ 20 ± 5 ms và mức mất gói cấu hình 0% hoặc 3%. Dữ liệu ghi RTT, phân vị độ trễ giao gói, số gói gửi/mất và cửa sổ tắc nghẽn cuối lượt. Máy chủ dùng CUBIC, lưu lượng có nhịp gửi cố định. [Dữ liệu x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/artifacts/17765910974) · [Dữ liệu ARM64](https://github.com/asterxlab/AXP/actions/runs/51578226219/artifacts/17764547968). [Windows x64](https://github.com/asterxlab/AXP/actions/runs/51578226219/job/159413465600) đạt hồ sơ BBR qua Wintun.
-- [ ] **AXP-46 · Tái sử dụng kết nối** — Xác nhận cách ly danh tính và loại bỏ kết nối đã hết quyền.
+- [x] **AXP-46 · Tái sử dụng kết nối** — Xác nhận cách ly danh tính và loại bỏ kết nối đã hết quyền.
+  - Phạm vi nghiệm thu là kết nối đang hoạt động của một danh tính. Linux x64 và ARM64 giữ cùng phiên QUIC khi đổi địa chỉ nguồn, từ chối phiên trùng khi phiên hiện tại còn hoạt động, đóng phiên bị thu hồi và giữ lưu lượng của peer còn quyền. TCP tiếp tục truyền HTTP cho peer còn lại khi peer kia bị thu hồi. Mỗi lần mở kết nối dịch vụ mới xác thực mTLS đầy đủ. [Kiểm thử tích hợp](https://github.com/asterxlab/AXP/actions/runs/51890476512) · [Chính sách TLS](src/tls.rs)
+  - QUIC nhận phiên đã xác thực kế tiếp khi kết nối cũ của cùng peer đã đóng. Đọc, ghi và dọn phiên đối chiếu mã kết nối đang giữ quyền TUN. Tác vụ của phiên cũ không thể dùng TUN hoặc xóa phiên thay thế. [Triển khai](src/bin/service/quic_peers.rs)
   - Khi phiên QUIC kết thúc, máy chủ đóng kết nối trước khi nhận phiên tiếp theo của peer, kể cả khi tác vụ gửi còn giữ tham chiếu. Client bật `reconnect` có thể thử lại khi hàng đợi TUN đang dọn. Trường hợp chứng chỉ bị thu hồi hoặc chưa đăng ký vẫn là lỗi xác thực.
   - Khi cấp thiết bị TUN đang có cho chứng chỉ hoặc cấu hình danh tính khác, TCP và QUIC dọn gói còn trong hàng đợi trước khi mở phiên. Phiên mới chỉ được nhận sau khi quan sát hàng đợi rỗng. Một lượt dọn giới hạn 1.024 lần đọc, phiên thử tiếp sẽ tiếp tục dọn nếu hàng đợi còn bận. [Triển khai](src/bin/service/tun_peers.rs)
   - Phiên TCP được cấp quyền theo danh tính đã xác thực. Đọc và ghi TUN kiểm tra lại cùng trạng thái quyền của peer, kể cả khi xử lý IPv6 hoặc thử ghi lại một gói đã chờ trong bộ đệm. Thu hồi đóng phiên của peer liên quan. Ca kiểm thử dùng hai thiết bị riêng để xác nhận peer còn quyền vẫn truyền được. [Triển khai](src/bin/service/tun_peers.rs)

@@ -1,5 +1,5 @@
 //! Linux QUIC peer sessions share the TCP manifest and administrative socket format.
-use super::{Generation, Peer, Registry, SessionGuard, update};
+use super::{Access, Generation, Peer, Registry, update};
 use axp_core::ip::quic::Payload;
 use axp_lab::{Result, quic};
 use std::{
@@ -7,10 +7,51 @@ use std::{
     net::{SocketAddr, UdpSocket},
     os::unix::net::UnixListener,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{task::JoinSet, time::timeout};
+
+impl Access {
+    fn quic_available(&self) -> bool {
+        !self.revoked
+            && self
+                .quic
+                .as_ref()
+                .is_none_or(|conn| conn.close_reason().is_some())
+    }
+
+    fn owns_quic(&self, id: usize) -> bool {
+        self.quic
+            .as_ref()
+            .is_some_and(|conn| conn.stable_id() == id)
+    }
+
+    fn check_quic(&self, id: usize) -> io::Result<()> {
+        self.check()?;
+        if !self.owns_quic(id) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        Ok(())
+    }
+}
+
+struct SessionGuard<'a> {
+    access: &'a Mutex<Access>,
+    id: usize,
+}
+
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        let mut access = self.access.lock().unwrap();
+        if access.owns_quic(self.id)
+            && let Some(conn) = access.quic.take()
+        {
+            // Stream tasks can still own clones while cancellation is being processed.
+            conn.close(0u32.into(), b"session ended");
+        }
+    }
+}
 
 fn authenticated_peer(conn: &quinn::Connection, peers: &Registry) -> Result<Arc<Peer>> {
     let chain = conn
@@ -29,9 +70,10 @@ fn authenticated_peer(conn: &quinn::Connection, peers: &Registry) -> Result<Arc<
 }
 
 async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
+    let id = conn.stable_id();
     {
         let mut access = peer.access.lock().unwrap();
-        if access.revoked || access.quic.is_some() {
+        if !access.quic_available() {
             eprintln!("AXP QUIC peer unavailable");
             conn.close(2u32.into(), b"peer unavailable");
             return Err("peer revoked or already connected".into());
@@ -46,12 +88,15 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         }
         access.quic = Some(conn.clone());
     }
-    let _session = SessionGuard(&peer.access);
+    let _session = SessionGuard {
+        access: &peer.access,
+        id,
+    };
     quic::pump(
         conn,
         |buf| {
             let access = peer.access.lock().unwrap();
-            access.check()?;
+            access.check_quic(id)?;
             let n = peer.tunnel.lock().unwrap().read(buf)?;
             let allowed = match Payload::parse(&buf[..n]) {
                 Ok(Payload::V4(p)) => p.destination() == peer.address,
@@ -65,7 +110,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         },
         |bytes| {
             let access = peer.access.lock().unwrap();
-            access.check()?;
+            access.check_quic(id)?;
             let allowed = match Payload::parse(bytes)? {
                 Payload::V4(p) => {
                     if p.source() != peer.address {
@@ -160,4 +205,66 @@ pub(super) fn serve(
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn connect(
+        client: &quinn::Endpoint,
+        server: &quinn::Endpoint,
+    ) -> Result<(quinn::Connection, quinn::Connection)> {
+        let dial = client.connect(server.local_addr()?, "axp.test")?;
+        let accept = async { server.accept().await.expect("incoming client").await };
+        Ok(timeout(Duration::from_secs(5), async {
+            tokio::try_join!(dial, accept)
+        })
+        .await??)
+    }
+
+    #[tokio::test]
+    async fn closed_session_can_be_replaced_before_its_guard_exits() -> Result<()> {
+        let (client_tls, server_tls) = axp_lab::tls::configs(false, false)?;
+        let addr = "127.0.0.1:0".parse()?;
+        let server = quic::server(addr, server_tls)?;
+        let client = quic::client(addr, client_tls)?;
+        let (_old_remote, old) = connect(&client, &server).await?;
+        let access = Mutex::new(Access {
+            quic: Some(old.clone()),
+            ..Access::default()
+        });
+        let old_guard = SessionGuard {
+            access: &access,
+            id: old.stable_id(),
+        };
+        assert!(!access.lock().unwrap().quic_available());
+
+        old.close(0u32.into(), b"reconnecting");
+        let (remote, replacement) = connect(&client, &server).await?;
+        let id = replacement.stable_id();
+        {
+            let mut state = access.lock().unwrap();
+            assert!(state.quic_available());
+            state.quic = Some(replacement.clone());
+            assert!(state.check_quic(old_guard.id).is_err());
+        }
+        let guard = SessionGuard {
+            access: &access,
+            id,
+        };
+        drop(old_guard);
+        assert!(access.lock().unwrap().check_quic(id).is_ok());
+        assert!(replacement.close_reason().is_none());
+        drop(guard);
+
+        assert!(access.lock().unwrap().quic.is_none());
+        assert!(replacement.close_reason().is_some());
+        let reason = timeout(Duration::from_secs(5), remote.closed()).await?;
+        assert_eq!(
+            axp_lab::transport::classify(&reason),
+            axp_lab::transport::Failure::RemoteClose
+        );
+        Ok(())
+    }
 }
