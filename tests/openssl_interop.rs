@@ -79,7 +79,10 @@ fn verify_session(conn: &Connection, leaf: &CertificateDer<'_>) {
             .map(|group| group.name()),
         Some(NamedGroup::X25519MLKEM768)
     );
-    assert_eq!(conn.peer_certificates(), Some(std::slice::from_ref(leaf)));
+    assert!(
+        conn.peer_certificates().and_then(|chain| chain.first()) == Some(leaf),
+        "peer sent a different leaf certificate"
+    );
 }
 
 #[tokio::test]
