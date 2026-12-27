@@ -1,5 +1,5 @@
 """Measure repeated AXP-IP sessions on the private Linux CI link."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import argparse
 import json
 import os
@@ -18,6 +18,7 @@ parser.add_argument("transport", choices=("tcp", "quic"))
 workloads = parser.add_mutually_exclusive_group()
 workloads.add_argument("--stream-workload", action="store_true")
 workloads.add_argument("--datagram-workload", action="store_true")
+workloads.add_argument("--queue-workload", choices=("fifo", "priority"))
 args = parser.parse_args()
 AXP, PROFILE, SERVER, TRANSPORT = args.axp, args.profile, args.server, args.transport
 DEST = "10.98.0.2"
@@ -32,6 +33,12 @@ PING_INTERVAL_SECONDS = 0.002 if args.datagram_workload else 0.01
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
+MIXED_RATE_KBIT = 3000
+MIXED_DELAY_MS = 10
+MIXED_PROBES = (
+    ("priority", 200, 64, "0.01", "0xb8"),
+    ("bulk", 1000, 1372, "0.002", "0x00"),
+)
 os.environ["LC_ALL"] = "C"
 
 
@@ -49,7 +56,7 @@ def cpu_ticks(pid):
 
 
 @contextmanager
-def impaired_link(delay, variation, loss):
+def impaired_link(delay, variation, loss, rate=None):
     # Only the client namespace's private veth. Never replace an existing qdisc.
     if not delay:
         yield
@@ -59,6 +66,8 @@ def impaired_link(delay, variation, loss):
         args += [f"{variation}ms"]
     if loss:
         args += ["loss", f"{loss}%"]
+    if rate:
+        args += ["rate", f"{rate}kbit", "limit", "256"]
     sp.run(args, check=True)
     try:
         yield
@@ -70,6 +79,20 @@ def dropped_packets():
     output = sp.check_output(["tc", "-s", "-j", "qdisc", "show", "dev", "underlay"])
     queue, = [q for q in json.loads(output) if q["kind"] == "netem"]
     return queue["drops"]
+
+
+def probe_samples(output, count):
+    samples = {}
+    for seq, ms in re.findall(r"icmp_seq=(\d+).*?time[=<]([0-9.]+) ms", output):
+        seq = int(seq)
+        assert 1 <= seq <= count
+        assert seq not in samples, "duplicate ICMP response"
+        samples[seq] = float(ms)
+    return samples
+
+
+def percentiles(values):
+    return {f"p{rank}_ms": values[(len(values) * rank + 99) // 100 - 1] for rank in (50, 95, 99)}
 
 
 def probe(stall, count, client):
@@ -116,40 +139,124 @@ def probe(stall, count, client):
         ticks = cpu_ticks(pid) - before[name]
         endpoints[name]["cpu_ticks"] = ticks
         endpoints[name]["cpu_ms"] = round(ticks * 1000 / CPU_TICKS_PER_SECOND, 3)
-    samples = {}
-    for seq, ms in re.findall(r"icmp_seq=(\d+).*?time[=<]([0-9.]+) ms", output):
-        seq = int(seq)
-        assert 1 <= seq <= count
-        assert seq not in samples, "duplicate ICMP response"
-        samples[seq] = float(ms)
+    samples = probe_samples(output, count)
     assert ping.returncode == 0 and samples, output
     for sample in endpoints.values():
         sample["cpu_ms_per_1000_replies"] = round(sample["cpu_ms"] * 1000 / len(samples), 3)
     values = sorted(samples.values())
     # Mean absolute RTT change for adjacent probe numbers, excluding gaps.
     changes = [abs(ms - samples[n - 1]) for n, ms in samples.items() if n - 1 in samples]
-    percentiles = {f"p{rank}_ms": values[(len(values) * rank + 99) // 100 - 1] for rank in (50, 95, 99)}
     return dict(sent=count, received=len(values), lost=count - len(values), max_ms=values[-1],
                 rss_samples=rss_samples, rss_sample_interval_ms=50,
                 cpu_tick_hz=CPU_TICKS_PER_SECOND,
                 probe_elapsed_ms=round(elapsed * 1000, 3),
                 acknowledged_payload_bytes_per_second=round(len(values) * PAYLOAD_BYTES / elapsed),
                 mean_rtt_delta_ms=round(sum(changes) / len(changes), 3)
-                if changes else None, **percentiles, **endpoints)
+                if changes else None, **percentiles(values), **endpoints)
+
+
+def mixed_probe(client):
+    processes = {"client": client.pid, "server": SERVER}
+    endpoints = {name: resources(pid) for name, pid in processes.items()}
+    before = {name: cpu_ticks(pid) for name, pid in processes.items()}
+    for sample in endpoints.values():
+        sample["peak_sampled_rss_kib"] = sample["rss_kib"]
+    started = time.monotonic()
+    rss_samples = 1
+    classes = {}
+    with ExitStack() as stack:
+        probes = []
+        for name, count, payload, interval, tos in MIXED_PROBES:
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
+            command = ["ping", "-n", "-i", interval, "-M", "do", "-Q", tos,
+                       "-s", str(payload), "-W", "1", "-c", str(count), DEST]
+            ping = stack.enter_context(sp.Popen(command, stdout=log, stderr=sp.STDOUT))
+            probes.append((name, count, payload, interval, ping, log))
+        try:
+            while any(ping.poll() is None for _, _, _, _, ping, _ in probes):
+                assert client.poll() is None, "client exited under mixed load"
+                if time.monotonic() - started > 10:
+                    raise TimeoutError("mixed workload exceeded its deadline")
+                for name, pid in processes.items():
+                    sample = endpoints[name]
+                    sample["peak_sampled_rss_kib"] = max(sample["peak_sampled_rss_kib"],
+                                                         resources(pid)["rss_kib"])
+                rss_samples += 1
+                time.sleep(RSS_SAMPLE_SECONDS)
+            for name, count, payload, interval, ping, log in probes:
+                log.seek(0)
+                text = log.read()
+                transmitted = re.search(r"^(\d+) packets transmitted", text, re.M)
+                samples = sorted(probe_samples(text, count).values())
+                assert ping.returncode == 0 and samples and transmitted and int(transmitted[1]) == count, text
+                classes[name] = dict(sent=count, received=len(samples), lost=count - len(samples),
+                                     payload_bytes=payload, interval_ms=float(interval) * 1000,
+                                     **percentiles(samples))
+        finally:
+            for _, _, _, _, ping, _ in probes:
+                if ping.poll() is None:
+                    ping.kill()
+    elapsed = time.monotonic() - started
+    for name, pid in processes.items():
+        endpoints[name]["cpu_ms"] = round((cpu_ticks(pid) - before[name]) * 1000 / CPU_TICKS_PER_SECOND, 3)
+    return dict(elapsed_ms=round(elapsed * 1000), rss_samples=rss_samples,
+                cpu_tick_hz=CPU_TICKS_PER_SECOND, classes=classes, **endpoints)
+
+
+def queue_counters(log):
+    counters = {}
+    for line in log.splitlines():
+        if line.startswith("AXP QUIC queue class="):
+            fields = dict(field.split("=", 1) for field in line.split()[3:])
+            counters[fields.pop("class")] = {
+                key: int(value) if value.isdigit() else value for key, value in fields.items()
+            }
+    return counters
+
+
+def mixed_cycle():
+    with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
+        try:
+            wait_for_adapter(client)
+            with impaired_link(MIXED_DELAY_MS, 0, 0, MIXED_RATE_KBIT):
+                metrics = mixed_probe(client)
+                drops = dropped_packets()
+            sp.run([AXP, "disconnect", PROFILE], check=True, timeout=6)
+            assert client.wait(timeout=4) == 0
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait()
+            log.seek(0)
+            client_log = log.read()
+            print(client_log, end="", flush=True)
+    counters = queue_counters(client_log)
+    if args.queue_workload == "priority":
+        assert set(counters) == {"priority", "bulk"}, client_log
+        assert all(lane["dispatched"] > 0 for lane in counters.values()), client_log
+    else:
+        assert not counters, client_log
+    assert not Path("/sys/class/net/load1").exists(), "adapter still present"
+    print(json.dumps(dict(scenario="quic_queue_comparison", queue=args.queue_workload,
+                          rate_kbit=MIXED_RATE_KBIT, delay_ms=MIXED_DELAY_MS, netem_drops=drops,
+                          sender_queue=counters or None, **metrics)), flush=True)
+
+
+def wait_for_adapter(client):
+    for _ in range(100):
+        assert client.poll() is None, "client exited during setup"
+        route = sp.run(["ip", "route", "get", DEST], capture_output=True, text=True, timeout=5)
+        if "dev load1 " in route.stdout:
+            return
+        time.sleep(0.05)
+    raise TimeoutError("missing load1 route")
 
 
 def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
     stall = index == 2 and WORKLOAD == "standard"
     with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
         try:
-            for _ in range(100):
-                assert client.poll() is None, "client exited during setup"
-                route = sp.run(["ip", "route", "get", DEST], capture_output=True, text=True)
-                if "dev load1 " in route.stdout:
-                    break
-                time.sleep(0.05)
-            else:
-                raise TimeoutError("missing load1 route")
+            wait_for_adapter(client)
             sp.run(["ping", "-n", "-q", "-M", "do", "-s", str(PAYLOAD_BYTES), "-c", "1",
                     "-w", "4", DEST], check=True, timeout=6)
             with impaired_link(delay, variation, loss):
@@ -197,6 +304,11 @@ def cycle(index, delay=0, variation=0, loss=0, count=COUNT):
 
 
 def main():
+    if args.queue_workload:
+        link, = json.loads(sp.check_output(["ip", "-j", "link", "show", "dev", "underlay"]))
+        assert TRANSPORT == "quic" and link["mtu"] == 1280
+        mixed_cycle()
+        return
     if WORKLOAD != "standard":
         link, = json.loads(sp.check_output(["ip", "-j", "link", "show", "dev", "underlay"]))
         mtu, cycles, count = (1280, 3, 256) if args.stream_workload else (1500, 5, 2048)

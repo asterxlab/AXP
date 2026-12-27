@@ -23,8 +23,37 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - name: Build tunnel binaries
+        id: build
         run: cargo +stable build --release --locked --bin axp --bin axp-tun --bin axp-server --bin axp-client
+      - name: Compare QUIC queues under a constrained mixed workload
+        if: steps.build.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          if ! command -v tc; then
+            sudo apt-get update
+            sudo apt-get install -y iproute2
+          fi
+          status=0
+          sudo bash .github/tun.sh --priority-workload-only 2>&1 |
+            tee target/quic-queue-comparison.log || status=$?
+          grep -E '^\{"scenario": "quic_queue_comparison"' target/quic-queue-comparison.log > target/quic-queue-comparison.jsonl || true
+          test "$status" -eq 0
+          test "$(wc -l < target/quic-queue-comparison.jsonl)" -eq 4
+          while IFS= read -r row; do
+            printf '::notice title=QUIC queue comparison::%s\n' "$row"
+          done < target/quic-queue-comparison.jsonl
+      - name: Retain queue comparison samples
+        if: always() && hashFiles('target/quic-queue-comparison.log') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quic-queue-comparison-${{ matrix.runner }}
+          path: |
+            target/quic-queue-comparison.log
+            target/quic-queue-comparison.jsonl
+          retention-days: 7
       - name: Compare three QUIC recovery strategies on the same fault
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -o pipefail
           if ! command -v nft; then

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --pqc-policy-only ) ]]; then
-    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--pqc-policy-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --priority-workload-only && "$1" != --pqc-policy-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--priority-workload-only|--pqc-policy-only]" >&2
     exit 2
 fi
 work=$(mktemp -d)
@@ -38,7 +38,9 @@ cp "$work/client/client.cert" "$work/server/"
 cp "$work/server/server.cert" "$work/client/"
 load_profiles() {
     local transport role load_pid i
-    for transport in tcp quic; do
+    local transports=(tcp quic)
+    if [[ ${1:-} == --queue-workload ]]; then transports=(quic); fi
+    for transport in "${transports[@]}"; do
         role=server
         if [[ "$transport" == quic ]]; then role=quic-server; fi
         ip netns exec "$server" "$bin/axp-tun" "$role" "$work/server" 10.93.0.2:9392 load0 >"$work/load.log" 2>&1 &
@@ -56,6 +58,9 @@ reconnect=off
 transport=$transport
 server_selection=adaptive
 EOF
+        if [[ ${1:-} == --queue-workload ]]; then
+            printf 'quic_queue=%s\n' "$2" >>"$work/load-profile"
+        fi
         if ! ip netns exec "$client" python3 .github/tun-load.py "$bin/axp" "$work/load-profile" "$load_pid" "$transport" "$@"; then
             cat "$work/load.log"
             exit 1
@@ -213,6 +218,13 @@ if [[ $# -eq 1 ]]; then
     ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
     if [[ $1 == --stream-workload-only ]]; then
         stream_workload
+    elif [[ $1 == --priority-workload-only ]]; then
+        ip -n "$client" link set dev underlay mtu 1280
+        ip -n "$server" link set dev other mtu 1280
+        # Reverse the order in the second pair so both modes run first once.
+        for queue in fifo priority priority fifo; do
+            load_profiles --queue-workload "$queue"
+        done
     else
         load_profiles --datagram-workload
     fi
