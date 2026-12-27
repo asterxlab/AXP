@@ -107,6 +107,9 @@ jobs:
         run: python -B -m unittest discover -s .github -p test_axp_wire_reference.py
       - name: Test workspace
         run: cargo +stable test --workspace --locked
+      - name: Verify handoff between Rust and Python
+        timeout-minutes: 2
+        run: cargo +stable test --locked --test handoff python_and_rust_interoperate_in_both_handoff_roles -- --ignored --exact
       - name: Report decoder heap budgets
         run: cargo +stable test --locked -p axp-core --test heap_budget -- --nocapture --test-threads=1
       - name: Measure Rust heap for a saturated TCP and QUIC session

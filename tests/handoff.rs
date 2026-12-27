@@ -118,13 +118,12 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
-    let (client_tls, server_tls) = tls::configs(false, false)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = listener.local_addr()?;
-    let scratch = Scratch::new()?;
-    let worker = std::thread::spawn(move || -> Result<Vec<u8>> {
+fn start_server(
+    listener: TcpListener,
+    server_tls: std::sync::Arc<rustls::ServerConfig>,
+    scratch: Scratch,
+) -> std::thread::JoinHandle<Result<Vec<u8>>> {
+    std::thread::spawn(move || -> Result<Vec<u8>> {
         let path = scratch.0.join("job");
         let mut pinned_client = None;
         let mut authorize = |leaf: &[u8]| {
@@ -153,7 +152,13 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
         let mut bytes = Vec::new();
         journal.copy_payload(&mut bytes)?;
         Ok(bytes)
-    });
+    })
+}
+
+fn run_client(
+    client_tls: std::sync::Arc<rustls::ClientConfig>,
+    address: std::net::SocketAddr,
+) -> Result<()> {
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
     let mut first = dial(client_tls.clone(), address, name.clone())?;
     let Reply::Applied(at) = exchange(
@@ -217,9 +222,82 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
             committed_bytes: 11
         })
     );
+    Ok(())
+}
+
+#[test]
+fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
+    let (client_tls, server_tls) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let worker = start_server(listener, server_tls, Scratch::new()?);
+    run_client(client_tls, address)?;
     assert_eq!(
         worker.join().map_err(|_| "handoff listener panicked")??,
         b"firstsecond"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Python standard-library peer"]
+fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
+    use std::{
+        io::BufRead,
+        process::{Command, Stdio},
+    };
+
+    let identity = Scratch::new()?;
+    for role in ["client", "server"] {
+        let certificate = rcgen::generate_simple_self_signed(vec!["axp.test".into()])?;
+        fs::write(
+            identity.0.join(format!("{role}.cert")),
+            certificate.cert.der(),
+        )?;
+        fs::write(
+            identity.0.join(format!("{role}.key")),
+            certificate.signing_key.serialize_der(),
+        )?;
+        fs::write(
+            identity.0.join(format!("{role}.pem")),
+            certificate.cert.pem(),
+        )?;
+        fs::write(
+            identity.0.join(format!("{role}-key.pem")),
+            certificate.signing_key.serialize_pem(),
+        )?;
+    }
+    let python = std::env::var_os("AXP_PYTHON").unwrap_or_else(|| "python".into());
+    let command = |role: &str| {
+        let mut cmd = Command::new(&python);
+        cmd.arg("-B").arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/handoff_peer.py"
+        ));
+        cmd.arg(role).arg(&identity.0);
+        cmd
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let worker = start_server(listener, tls::server(&identity.0)?, Scratch::new()?);
+    assert!(command("client").arg(port.to_string()).status()?.success());
+    assert_eq!(
+        worker.join().map_err(|_| "handoff listener panicked")??,
+        b"firstsecond"
+    );
+
+    let mut peer = command("server").stdout(Stdio::piped()).spawn()?;
+    let exercise = (|| -> Result<()> {
+        let mut port = String::new();
+        io::BufReader::new(peer.stdout.take().unwrap()).read_line(&mut port)?;
+        let port: u16 = port.trim().parse()?;
+        run_client(tls::client(&identity.0)?, ([127, 0, 0, 1], port).into())
+    })();
+    if exercise.is_err() {
+        let _ = peer.kill();
+    }
+    let status = peer.wait()?;
+    exercise?;
+    assert!(status.success(), "Python handoff server returned {status}");
     Ok(())
 }
