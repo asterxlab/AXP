@@ -382,6 +382,22 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         upload(address, &["--max-chunks", "1"])?
             .contains(&format!("PAUSED committed_bytes={MAX_APPEND_BYTES}"))
     );
+    for _ in 0..2 {
+        let status = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+            .arg(peer.identity.path())
+            .arg(address.to_string())
+            .args(["axp.test", JOB_HEX, "--status"])
+            .output()?;
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(status.stdout)?.trim(),
+            format!("STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}")
+        );
+    }
     drop(first);
 
     let (restarted, address) = launch()?;

@@ -250,6 +250,8 @@ Run the upload command on the client. Each job is tied to one immutable source f
 
 For a pilot, set `--max-bytes LIMIT` on the server to cap committed payload bytes per job. Allow extra disk space for journal records. With the server stopped, `axp-handoff-server status JOB_ID JOURNAL` prints the durable generation and byte offset.
 
+With the server running, use `axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID --status` to read the checkpoint over mTLS without claiming write access. The pilot server processes one session at a time, so query between upload sessions.
+
 ## Tiếng Việt
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.

@@ -1,6 +1,6 @@
 use axp_lab::{
     Result, cli,
-    handoff::{MAX_APPEND_BYTES, Outcome},
+    handoff::{Checkpoint, MAX_APPEND_BYTES, Outcome},
     tls,
     transport::handoff::Client,
 };
@@ -10,7 +10,15 @@ use std::{
 };
 
 const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT]\n\
+axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
+
+fn print_status(at: Checkpoint) {
+    println!(
+        "STATUS generation={} committed_bytes={}",
+        at.generation, at.committed_bytes
+    );
+}
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -21,13 +29,24 @@ fn run() -> Result<()> {
     let [directory, address, name, job, path, options @ ..] = args.as_slice() else {
         return Err(USAGE.into());
     };
+    let job = cli::handoff_job_id(job)?;
+    let address = address.parse()?;
+    if path == "--status" {
+        if !options.is_empty() {
+            return Err(USAGE.into());
+        }
+        let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
+        let mut client = Client::connect(config, address, name, job)?;
+        let at = client.status()?;
+        client.close()?;
+        print_status(at);
+        return Ok(());
+    }
     let max_chunks = match options {
         [] => None,
         [flag, count] if flag == "--max-chunks" => Some(count.parse::<std::num::NonZeroUsize>()?),
         _ => return Err(USAGE.into()),
     };
-    let job = cli::handoff_job_id(job)?;
-    let address = address.parse()?;
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -40,10 +59,7 @@ fn run() -> Result<()> {
     if observed.committed_bytes > size {
         return Err("server checkpoint is beyond the end of the source file".into());
     }
-    println!(
-        "STATUS generation={} committed_bytes={}",
-        observed.generation, observed.committed_bytes
-    );
+    print_status(observed);
     if observed.committed_bytes == size {
         client.close()?;
         println!("COMPLETE committed_bytes={size}");

@@ -103,6 +103,8 @@ def main(qemu, base):
             wait_for(guest, log, "READY 10.0.2.15:9395")
             paused = sp.check_output([*upload, "--max-chunks", "1"], timeout=15, text=True)
             assert "PAUSED committed_bytes=16384" in paused, paused
+            status = sp.check_output([*upload[:-1], "--status"], timeout=15, text=True)
+            assert status.strip() == "STATUS generation=1 committed_bytes=16384", status
             resumed = sp.check_output(upload, timeout=15, text=True)
             assert "STATUS generation=1 committed_bytes=16384" in resumed, resumed
             assert f"COMPLETE committed_bytes={len(SOURCE)}" in resumed, resumed

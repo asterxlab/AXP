@@ -28,6 +28,8 @@ if [ -f /windows-handoff ]; then
     else
         endpoint="10.0.2.2:$(cat /host-port)"
         axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin --max-chunks 1
+        status=$(axp-handoff-upload /identity "$endpoint" axp.test "$job" --status)
+        test "$status" = "STATUS generation=1 committed_bytes=16384"
         axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin
     fi
     echo "PASS $role windows-handoff"
