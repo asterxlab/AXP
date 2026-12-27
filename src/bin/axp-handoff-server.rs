@@ -1,6 +1,6 @@
 use axp_lab::{
     Result, cli,
-    handoff::{JobId, Store},
+    handoff::{Checkpoint, JobId, Store},
     tls,
     transport::handoff::{Server, journal::Journal},
 };
@@ -11,14 +11,53 @@ use std::{
 };
 
 const USAGE: &str = "axp-handoff-server init JOB_ID_HEX NEW_JOURNAL\n\
-axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL\n\
+axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL [--max-bytes LIMIT]\n\
+axp-handoff-server status JOB_ID_HEX JOURNAL\n\
 axp-handoff-server export JOB_ID_HEX JOURNAL\n\
 Serve one job to one pinned client certificate, one session at a time. Stop serving before exporting the committed bytes to stdout.";
 
-fn serve(directory: &Path, address: SocketAddr, job: JobId, path: &Path) -> Result<()> {
+struct LimitedJournal {
+    journal: Journal,
+    max_bytes: u64,
+}
+
+impl Store for LimitedJournal {
+    fn load(&mut self, job: JobId) -> io::Result<Option<Checkpoint>> {
+        self.journal.load(job)
+    }
+
+    fn compare_and_append(
+        &mut self,
+        job: JobId,
+        expected: Checkpoint,
+        next: Checkpoint,
+        bytes: &[u8],
+    ) -> io::Result<bool> {
+        if next.committed_bytes > self.max_bytes {
+            return Err(io::Error::other(
+                "handoff payload exceeds the configured byte limit",
+            ));
+        }
+        self.journal.compare_and_append(job, expected, next, bytes)
+    }
+}
+
+fn serve(
+    directory: &Path,
+    address: SocketAddr,
+    job: JobId,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<()> {
     let client_leaf = tls::read_der(directory, "client.cert")?;
     let config = tls::server(directory)?;
-    let mut journal = Journal::open(path, job)?;
+    let mut journal = LimitedJournal {
+        journal: Journal::open(path, job)?,
+        max_bytes,
+    };
+    if checkpoint(&mut journal, job)?.committed_bytes > max_bytes {
+        return Err("existing handoff payload exceeds the configured byte limit".into());
+    }
     let listener = TcpListener::bind(address)?;
     println!("READY {}", listener.local_addr()?);
     io::stdout().flush()?;
@@ -53,6 +92,10 @@ fn serve(directory: &Path, address: SocketAddr, job: JobId, path: &Path) -> Resu
     Ok(())
 }
 
+fn checkpoint(store: &mut impl Store, job: JobId) -> Result<Checkpoint> {
+    Ok(store.load(job)?.ok_or("handoff journal job not found")?)
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
@@ -60,13 +103,28 @@ fn run() -> Result<()> {
         [command, job, path] if command == "init" => {
             Journal::create(path.as_ref(), cli::handoff_job_id(job)?)?;
         }
-        [command, directory, address, job, path] if command == "serve" => {
+        [command, directory, address, job, path, options @ ..] if command == "serve" => {
+            let max_bytes = match options {
+                [] => u64::MAX,
+                [flag, limit] if flag == "--max-bytes" => limit.parse()?,
+                _ => return Err(USAGE.into()),
+            };
             serve(
                 directory.as_ref(),
                 address.parse()?,
                 cli::handoff_job_id(job)?,
                 path.as_ref(),
+                max_bytes,
             )?;
+        }
+        [command, job, path] if command == "status" => {
+            let job = cli::handoff_job_id(job)?;
+            let mut journal = Journal::open(path.as_ref(), job)?;
+            let at = checkpoint(&mut journal, job)?;
+            println!(
+                "STATUS generation={} committed_bytes={}",
+                at.generation, at.committed_bytes
+            );
         }
         [command, job, path] if command == "export" => {
             let mut journal = Journal::open(path.as_ref(), cli::handoff_job_id(job)?)?;

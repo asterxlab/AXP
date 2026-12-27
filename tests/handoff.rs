@@ -335,12 +335,14 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
             .success()
     );
     let launch = || -> Result<(RunningServer, SocketAddr)> {
+        let limit = data.len().to_string();
         let mut child = RunningServer(
             server_command()
                 .arg("serve")
                 .arg(peer.identity.path())
                 .args(["127.0.0.1:0", JOB_HEX])
                 .arg(&journal)
+                .args(["--max-bytes", &limit])
                 .stdout(Stdio::piped())
                 .spawn()?,
         );
@@ -388,8 +390,32 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         "STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}"
     )));
     assert!(stdout.contains(&format!("COMPLETE committed_bytes={}", data.len())));
+    let config = tls::client(peer.identity.path())?;
+    let name = rustls::pki_types::ServerName::try_from("axp.test")?;
+    let mut excess = Client::connect(config.clone(), address, name.clone(), JOB)?;
+    let complete = excess.status()?;
+    let Outcome::Applied(at) = excess.claim(complete.generation)? else {
+        panic!("claim failed before checking quota");
+    };
+    assert!(excess.append(at, vec![0]).is_err());
+    let mut check = Client::connect(config, address, name, JOB)?;
+    assert_eq!(check.status()?, at);
+    check.close()?;
     drop(restarted);
 
+    let status = server_command()
+        .args(["status", JOB_HEX])
+        .arg(&journal)
+        .output()?;
+    assert!(status.status.success(), "{:?}", status.stderr);
+    assert_eq!(
+        String::from_utf8(status.stdout)?.trim(),
+        format!(
+            "STATUS generation={} committed_bytes={}",
+            at.generation,
+            data.len()
+        )
+    );
     let export = server_command()
         .args(["export", JOB_HEX])
         .arg(&journal)
