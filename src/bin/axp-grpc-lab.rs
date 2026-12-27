@@ -471,7 +471,10 @@ mod tests {
                 "AXP_GRPC_CANCEL cycles={cycles} remaining_streams=0 max_observed_cleanup_us={}",
                 slowest.as_micros()
             );
+            drop(replies);
+            drop(client);
             server.abort();
+            let _ = server.await;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await??;
@@ -487,16 +490,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "measure the whole process in a dedicated invocation"]
     async fn grpc_cancellation_resource_budget() -> Result<()> {
-        const WARMUP: usize = 128;
         const CYCLES: usize = 384;
         const MAX_HEAP_GROWTH: usize = 128 * 1024;
         const MAX_RSS_GROWTH_KIB: usize = 8 * 1024;
 
-        let mut warm = None;
-        cycle_cancellations(CYCLES, |cycle| {
-            if cycle < WARMUP || !cycle.is_multiple_of(64) {
-                return Ok(());
-            }
+        fn descriptors() -> std::io::Result<usize> {
+            // Exclude the descriptor opened by read_dir itself.
+            Ok(std::fs::read_dir("/proc/self/fd")?
+                .try_fold(0usize, |count, item| item.map(|_| count + 1))?
+                - 1)
+        }
+
+        fn snapshot() -> Result<(usize, usize, usize)> {
             let heap = allocation_meter::LIVE.load(Ordering::Relaxed);
             let status = std::fs::read_to_string("/proc/self/status")?;
             let rss: usize = status
@@ -505,28 +510,48 @@ mod tests {
                 .and_then(|value| value.split_whitespace().next())
                 .ok_or("missing VmRSS in /proc/self/status")?
                 .parse()?;
-            let fds = std::fs::read_dir("/proc/self/fd")?
-                .try_fold(0usize, |count, item| item.map(|_| count + 1))?
-                - 1;
-            let (warm_heap, warm_rss, warm_fds) = *warm.get_or_insert((heap, rss, fds));
+            Ok((heap, rss, descriptors()?))
+        }
+
+        let initial_fds = descriptors()?;
+        let mut warm = None;
+        for channel in 1..=3 {
+            let mut open_fds = None;
+            cycle_cancellations(CYCLES, |cycle| {
+                if cycle.is_multiple_of(64) {
+                    let (heap, rss, fds) = snapshot()?;
+                    let baseline = *open_fds.get_or_insert(fds);
+                    assert_eq!(fds, baseline, "descriptor count changed on the open channel");
+                    println!("AXP_GRPC_RESOURCES phase=channel_open channel={channel} cycle={cycle} live_heap_bytes={heap} rss_kib={rss} fds={fds}");
+                }
+                Ok(())
+            }).await?;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while descriptors()? > initial_fds {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                std::io::Result::Ok(())
+            })
+            .await??;
+            let (heap, rss, fds) = snapshot()?;
+            let (warm_heap, warm_rss) = *warm.get_or_insert((heap, rss));
             println!(
-                "AXP_GRPC_RESOURCES cycle={cycle} live_heap_bytes={heap} rss_kib={rss} fds={fds}"
+                "AXP_GRPC_RESOURCES phase=channel_closed channel={channel} live_heap_bytes={heap} rss_kib={rss} fds={fds}"
             );
             assert!(
                 heap <= warm_heap + MAX_HEAP_GROWTH,
-                "idle Rust heap exceeded budget at cycle {cycle}"
+                "Rust heap after closing channel {channel} exceeded budget"
             );
             assert!(
                 rss <= warm_rss + MAX_RSS_GROWTH_KIB,
-                "idle RSS exceeded budget at cycle {cycle}"
+                "RSS after closing channel {channel} exceeded budget"
             );
             assert!(
-                fds <= warm_fds,
-                "idle descriptor count exceeded warm baseline at cycle {cycle}"
+                fds <= initial_fds,
+                "file descriptors after closing channel {channel} exceeded baseline"
             );
-            Ok(())
-        })
-        .await
+        }
+        Ok(())
     }
 
     #[tokio::test]
