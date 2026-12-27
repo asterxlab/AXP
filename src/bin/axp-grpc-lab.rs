@@ -521,6 +521,7 @@ mod tests {
             let accepted = echo.accepted_connections.clone();
             let server = tokio::spawn(serve(listener, echo, Some(credentials.grpc_server())));
             let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
+            let workload_started = std::time::Instant::now();
             let mut slowest = Duration::ZERO;
             for cycle in 1..=cycles {
                 let (send, receive) = tokio::sync::mpsc::channel(1);
@@ -559,8 +560,8 @@ mod tests {
                 sample_idle("after_probe", cycles)?;
             }
             println!(
-                "AXP_GRPC_CANCEL cycles={cycles} connections=1 remaining_streams=0 max_observed_cleanup_us={}",
-                slowest.as_micros()
+                "AXP_GRPC_CANCEL cycles={cycles} connections=1 remaining_streams=0 elapsed_ms={} max_observed_cleanup_us={}",
+                workload_started.elapsed().as_millis(), slowest.as_micros()
             );
             drop(client);
             server.abort();
@@ -580,7 +581,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "measure the whole process in a dedicated invocation"]
     async fn grpc_cancellation_resource_budget() -> Result<()> {
-        const CHANNEL_CYCLES: [usize; 3] = [2048, 384, 384];
+        const CHANNEL_CYCLES: [usize; 3] = [8192, 384, 384];
         const MAX_HEAP_GROWTH: usize = 128 * 1024;
         const MAX_RSS_GROWTH_KIB: usize = 8 * 1024;
 
@@ -608,6 +609,8 @@ mod tests {
         for (index, cycles) in CHANNEL_CYCLES.into_iter().enumerate() {
             let channel = index + 1;
             let mut open_fds = None;
+            let initial_heap = allocation_meter::LIVE.load(Ordering::Relaxed);
+            allocation_meter::PEAK.store(initial_heap, Ordering::Relaxed);
             // Leave time for HTTP/2 reset tracking to expire before traffic resumes.
             let idle = if index == 0 {
                 Duration::from_secs(8)
@@ -615,7 +618,7 @@ mod tests {
                 Duration::ZERO
             };
             cycle_cancellations(cycles, idle, |phase, cycle| {
-                if matches!(cycle, 128 | 256 | 512 | 1024 | 1536) || cycle == cycles {
+                if matches!(cycle, 128 | 256 | 512 | 1024 | 2048 | 4096 | 6144) || cycle == cycles {
                     let (heap, rss, fds) = snapshot()?;
                     let baseline = *open_fds.get_or_insert(fds);
                     assert_eq!(fds, baseline, "descriptor count changed on the open channel");
@@ -623,6 +626,7 @@ mod tests {
                 }
                 Ok(())
             }).await?;
+            let peak_heap = allocation_meter::PEAK.load(Ordering::Relaxed);
             tokio::time::timeout(Duration::from_secs(3), async {
                 while descriptors()? > initial_fds {
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -633,7 +637,7 @@ mod tests {
             let (heap, rss, fds) = snapshot()?;
             let (warm_heap, warm_rss) = *warm.get_or_insert((heap, rss));
             println!(
-                "AXP_GRPC_RESOURCES phase=channel_closed channel={channel} live_heap_bytes={heap} rss_kib={rss} fds={fds}"
+                "AXP_GRPC_RESOURCES phase=channel_closed channel={channel} live_heap_bytes={heap} peak_heap_bytes={peak_heap} rss_kib={rss} fds={fds}"
             );
             assert!(
                 heap <= warm_heap + MAX_HEAP_GROWTH,
