@@ -41,6 +41,13 @@ impl Drop for Scratch {
 struct Job {
     journal: Journal,
     interrupt_reply: Option<TcpStream>,
+    interrupt_at: InterruptAt,
+}
+
+enum InterruptAt {
+    Append,
+    ClaimBeforeCommit,
+    ClaimAfterCommit,
 }
 
 impl Store for Job {
@@ -55,15 +62,26 @@ impl Store for Job {
         next: Checkpoint,
         bytes: &[u8],
     ) -> io::Result<bool> {
+        let interrupt_after_commit = match self.interrupt_at {
+            InterruptAt::Append => !bytes.is_empty(),
+            InterruptAt::ClaimBeforeCommit => {
+                if bytes.is_empty()
+                    && let Some(socket) = self.interrupt_reply.take()
+                {
+                    socket.shutdown(Shutdown::Both)?;
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                false
+            }
+            InterruptAt::ClaimAfterCommit => bytes.is_empty(),
+        };
         if !self
             .journal
             .compare_and_append(job, expected, next, bytes)?
         {
             return Ok(false);
         }
-        if !bytes.is_empty()
-            && let Some(socket) = self.interrupt_reply.take()
-        {
+        if interrupt_after_commit && let Some(socket) = self.interrupt_reply.take() {
             socket.shutdown(Shutdown::Both)?;
         }
         Ok(true)
@@ -162,6 +180,7 @@ fn start_server(
         let mut job = Job {
             journal: Journal::create(&path, JOB)?,
             interrupt_reply: Some(socket.try_clone()?),
+            interrupt_at: InterruptAt::Append,
         };
         let mut first = Server::accept(server_tls.clone(), socket, &mut authorize)?;
         for _ in 0..before_drop {
@@ -307,6 +326,75 @@ fn upload_command_can_resume_automatically_after_a_lost_reply() -> Result<()> {
 #[test]
 fn upload_command_retries_when_the_first_reconnect_loses_its_checkpoint() -> Result<()> {
     check_upload_after_lost_reply(Some(2))
+}
+
+#[test]
+fn upload_command_retries_unconfirmed_claim_only_if_checkpoint_is_unchanged() -> Result<()> {
+    use std::process::Command;
+
+    let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
+    let server_tls = tls::server(peer.identity.path())?;
+    let source_dir = Scratch::new()?;
+    let source = source_dir.0.join("source.bin");
+    let payload = b"resume after a lost claim reply";
+    fs::write(&source, payload)?;
+
+    for claim_committed in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?.to_string();
+        let scratch = Scratch::new()?;
+        let config = server_tls.clone();
+        let worker = std::thread::spawn(move || -> Result<(Checkpoint, Vec<u8>)> {
+            let (socket, _) = listener.accept()?;
+            let mut job = Job {
+                journal: Journal::create(&scratch.0.join("journal"), JOB)?,
+                interrupt_reply: Some(socket.try_clone()?),
+                interrupt_at: if claim_committed {
+                    InterruptAt::ClaimAfterCommit
+                } else {
+                    InterruptAt::ClaimBeforeCommit
+                },
+            };
+            let session = Server::accept(config.clone(), socket, |_| Some(JOB))?;
+            let session = session.exchange(&mut job)?;
+            assert!(
+                session.exchange(&mut job).is_err(),
+                "the claim reply was lost"
+            );
+            let (socket, _) = listener.accept()?;
+            let session = Server::accept(config, socket, |_| Some(JOB))?;
+            let mut session = session.exchange(&mut job.journal)?;
+            if !claim_committed {
+                session = session
+                    .exchange(&mut job.journal)?
+                    .exchange(&mut job.journal)?;
+            }
+            assert!(session.exchange(&mut job.journal).is_err());
+            let checkpoint = job.journal.load(JOB)?.unwrap();
+            let mut bytes = Vec::new();
+            job.journal.copy_payload(&mut bytes)?;
+            Ok((checkpoint, bytes))
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+            .arg(peer.identity.path())
+            .args([&address, "axp.test", JOB_HEX])
+            .arg(&source)
+            .args(["--resume-retries", "1"])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("claim outcome unknown"), "{stderr}");
+        assert_eq!(output.status.success(), !claim_committed, "{stderr}");
+        let (checkpoint, bytes) = worker.join().map_err(|_| "handoff listener panicked")??;
+        assert_eq!(checkpoint.generation, 1);
+        assert_eq!(checkpoint.committed_bytes, bytes.len() as u64);
+        if claim_committed {
+            assert!(stderr.contains("job changed after an unconfirmed claim"));
+            assert!(bytes.is_empty());
+        } else {
+            assert_eq!(bytes, payload);
+        }
+    }
+    Ok(())
 }
 
 fn check_upload_after_lost_reply(retries: Option<usize>) -> Result<()> {

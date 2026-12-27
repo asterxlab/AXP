@@ -105,15 +105,31 @@ fn run() -> Result<()> {
     let mut chunks = 0;
     while at.committed_bytes < size && max_chunks.is_none_or(|limit| chunks < limit.get()) {
         if let Some(max_offset) = claim_up_to.take() {
-            at = match client.claim(at.generation)? {
-                Outcome::Applied(next)
+            at = match client.claim(at.generation) {
+                Ok(Outcome::Applied(next))
                     if (at.committed_bytes..=max_offset).contains(&next.committed_bytes) =>
                 {
                     next
                 }
-                Outcome::Applied(_) | Outcome::Conflict(_) => {
+                Ok(Outcome::Applied(_) | Outcome::Conflict(_)) => {
                     return Err("job changed during claim; inspect the job before retrying".into());
                 }
+                Err(error) if remaining_retries > 0 && classify(&error).retryable() => {
+                    eprintln!(
+                        "claim outcome unknown: {error}; reconnecting to read the checkpoint"
+                    );
+                    let (reconnected, recovered) =
+                        recover_checkpoint(&connect, &mut remaining_retries)?;
+                    // A newer generation could belong to a different writer.
+                    if recovered != at {
+                        return Err("job changed after an unconfirmed claim; inspect the job before retrying".into());
+                    }
+                    print_status(recovered);
+                    client = reconnected;
+                    claim_up_to = Some(recovered.committed_bytes);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
             };
             if at.committed_bytes == size {
                 break;
