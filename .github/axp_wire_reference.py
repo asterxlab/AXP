@@ -1,4 +1,4 @@
-"""Offline AXP-IP TCP and QUIC reference decoder from axp-core/README.md."""
+"""AXP-IP TCP and QUIC wire reference from axp-core/README.md."""
 
 from dataclasses import dataclass
 
@@ -75,6 +75,14 @@ class Negotiation:
     peer_error: int | None = None
 
 
+def encode_settings(role: str, mtu: int, heartbeat: bool) -> bytes:
+    """Encode a local HELLO or ACCEPT with the heartbeat capability."""
+    if not 576 <= mtu <= 1400:
+        raise ValueError("local MTU must be 576..1400")
+    tag = {"client": 6, "server": 7}[role]
+    return bytes([0, 5, tag]) + mtu.to_bytes(2, "big") + int(heartbeat).to_bytes(2, "big")
+
+
 def process_settings(
     version: str, role: str, wire: bytes, *, local_mtu: int, local_heartbeat: bool
 ) -> Negotiation:
@@ -101,7 +109,7 @@ def process_settings(
     if version == "0.5" and mtu < 1280:
         raise NegotiationFault(2, "negotiated MTU too small for IPv6")
     flags = peer_flags & local_flags
-    reply = None if is_client else b"\x00\x05\x07" + mtu.to_bytes(2, "big") + flags.to_bytes(2, "big")
+    reply = None if is_client else encode_settings("server", mtu, bool(flags))
     return Negotiation(mtu, bool(flags), reply)
 
 

@@ -2,9 +2,10 @@
 
 from pathlib import Path
 import socket
-import ssl
 import struct
 import sys
+
+from tls_peer import tls_context
 
 
 JOB = bytes([1]) * 16
@@ -36,17 +37,6 @@ def exchange(stream, tag, body, expected):
     kind, length = read_header(stream)
     assert length == CHECKPOINT.size
     assert (kind, *CHECKPOINT.unpack(read_exact(stream, length))) == expected
-
-
-def tls_context(directory, serving):
-    purpose = ssl.Purpose.CLIENT_AUTH if serving else ssl.Purpose.SERVER_AUTH
-    local, remote = ("server", "client") if serving else ("client", "server")
-    context = ssl.create_default_context(purpose, cafile=directory / f"{remote}.pem")
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.verify_mode = ssl.CERT_REQUIRED
-    context.load_cert_chain(directory / f"{local}.pem", directory / f"{local}-key.pem")
-    context.set_alpn_protocols(["axp-handoff/0.1"])
-    return context
 
 
 def client(context, port):
@@ -115,7 +105,7 @@ def server(context):
 
 if __name__ == "__main__":
     role, path, *args = sys.argv[1:]
-    context = tls_context(Path(path), role == "server")
+    context = tls_context(Path(path), role == "server", "axp-handoff/0.1")
     if role == "server":
         server(context)
     elif role == "client":
