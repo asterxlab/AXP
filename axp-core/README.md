@@ -45,7 +45,13 @@ The Core codec and session handler use `Read + Write`. The workspace TCP
 adapter in `axp_lab::transport::handoff` negotiates the handoff ALPN over
 TLS 1.3 and maps the authenticated client certificate to a job using an
 application callback. The integrating application supplies the TLS trust
-configuration, authorization and durable storage.
+configuration and authorization.
+
+`axp_lab::transport::handoff::journal::Journal` is a local disk-backed store
+for one job. The writer holds an exclusive file lock. An append syncs its
+record and data before writing and syncing the commit marker. On reopen the
+store replays committed records and truncates a partial final record. Give
+each job a file in an operator-owned directory on a local filesystem.
 
 ## Run from the workspace root
 

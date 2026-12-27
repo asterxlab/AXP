@@ -1,5 +1,8 @@
 //! AXP job handoff over mutually authenticated TCP/TLS.
 
+#[path = "handoff_journal.rs"]
+pub mod journal;
+
 use super::tcp::authenticate_tls;
 use crate::Result;
 use axp_core::handoff::{

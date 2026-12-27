@@ -5,25 +5,46 @@ use axp_lab::{
         wire::{Reply, Request},
     },
     tls,
-    transport::handoff::{Server, dial},
+    transport::handoff::{Server, dial, journal::Journal},
 };
 use std::{
-    io,
+    fs, io,
     net::{Shutdown, TcpListener, TcpStream},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const JOB: JobId = [1; 16];
 
-#[derive(Default)]
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self> {
+        let name = format!(
+            "axp-handoff-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Job {
-    bytes: Vec<u8>,
-    checkpoint: Checkpoint,
+    journal: Journal,
     interrupt_reply: Option<TcpStream>,
 }
 
 impl Store for Job {
     fn load(&mut self, job: JobId) -> io::Result<Option<Checkpoint>> {
-        Ok((job == JOB).then_some(self.checkpoint))
+        self.journal.load(job)
     }
 
     fn compare_and_append(
@@ -33,11 +54,12 @@ impl Store for Job {
         next: Checkpoint,
         bytes: &[u8],
     ) -> io::Result<bool> {
-        if self.load(job)? != Some(expected) {
+        if !self
+            .journal
+            .compare_and_append(job, expected, next, bytes)?
+        {
             return Ok(false);
         }
-        self.bytes.extend_from_slice(bytes);
-        self.checkpoint = next;
         if !bytes.is_empty()
             && let Some(socket) = self.interrupt_reply.take()
         {
@@ -53,11 +75,57 @@ fn exchange(stream: &mut (impl io::Read + io::Write), request: Request) -> Resul
 }
 
 #[test]
+fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
+    use axp_lab::handoff::{Outcome, append, claim};
+
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("partial");
+    let mut journal = Journal::create(&path, JOB)?;
+    let Outcome::Applied(at) = claim(&mut journal, JOB, 0)? else {
+        panic!("claim failed")
+    };
+    let Outcome::Applied(first) = append(&mut journal, JOB, at.generation, 0, b"saved")? else {
+        panic!("append failed")
+    };
+    let boundary = fs::metadata(&path)?.len();
+    append(
+        &mut journal,
+        JOB,
+        first.generation,
+        first.committed_bytes,
+        b"second",
+    )?;
+    assert!(
+        matches!(Journal::open(&path, JOB), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    );
+    drop(journal);
+    let committed = fs::read(&path)?;
+
+    for end in boundary as usize..committed.len() {
+        fs::write(&path, &committed[..end])?;
+        let mut recovered = Journal::open(&path, JOB)?;
+        assert_eq!(recovered.load(JOB)?, Some(first), "cut at {end}");
+        assert_eq!(fs::metadata(&path)?.len(), boundary);
+        let mut bytes = Vec::new();
+        recovered.copy_payload(&mut bytes)?;
+        assert_eq!(bytes, b"saved");
+    }
+    fs::write(&path, &committed)?;
+    let mut recovered = Journal::open(&path, JOB)?;
+    let mut bytes = Vec::new();
+    recovered.copy_payload(&mut bytes)?;
+    assert_eq!(bytes, b"savedsecond");
+    Ok(())
+}
+
+#[test]
 fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
     let (client_tls, server_tls) = tls::configs(false, false)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
+    let scratch = Scratch::new()?;
     let worker = std::thread::spawn(move || -> Result<Vec<u8>> {
+        let path = scratch.0.join("job");
         let mut pinned_client = None;
         let mut authorize = |leaf: &[u8]| {
             let expected: &Vec<u8> = pinned_client.get_or_insert_with(|| leaf.to_vec());
@@ -65,8 +133,8 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
         };
         let (socket, _) = listener.accept()?;
         let mut job = Job {
+            journal: Journal::create(&path, JOB)?,
             interrupt_reply: Some(socket.try_clone()?),
-            ..Job::default()
         };
         let first =
             Server::accept(server_tls.clone(), socket, &mut authorize)?.exchange(&mut job)?;
@@ -74,13 +142,17 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
             first.exchange(&mut job).is_err(),
             "reply should fail after shutdown"
         );
+        drop(job);
+        let mut journal = Journal::open(&path, JOB)?;
 
         let (socket, _) = listener.accept()?;
         let mut resumed = Server::accept(server_tls, socket, &mut authorize)?;
         for _ in 0..3 {
-            resumed = resumed.exchange(&mut job)?;
+            resumed = resumed.exchange(&mut journal)?;
         }
-        Ok(job.bytes)
+        let mut bytes = Vec::new();
+        journal.copy_payload(&mut bytes)?;
+        Ok(bytes)
     });
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
     let mut first = dial(client_tls.clone(), address, name.clone())?;
