@@ -28,7 +28,21 @@ pub struct Packet {
 
 include!(concat!(env!("OUT_DIR"), "/axp.lab.v1.PacketLab.rs"));
 
-struct Echo(Duration);
+struct Echo {
+    deadline: Duration,
+    #[cfg(test)]
+    live_streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Echo {
+    fn new(deadline: Duration) -> Self {
+        Self {
+            deadline,
+            #[cfg(test)]
+            live_streams: Default::default(),
+        }
+    }
+}
 
 struct DeadlineStream {
     inner: Option<BoxStream<Packet>>,
@@ -48,7 +62,21 @@ impl Stream for DeadlineStream {
                 "gRPC lab stream deadline",
             ))));
         }
-        self.inner.as_mut().unwrap().as_mut().poll_next(cx)
+        let next = self.inner.as_mut().unwrap().as_mut().poll_next(cx);
+        if matches!(next, Poll::Ready(None | Some(Err(_)))) {
+            self.inner = None;
+        }
+        next
+    }
+}
+
+#[cfg(test)]
+struct StreamLease(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(test)]
+impl Drop for StreamLease {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -61,8 +89,16 @@ impl packet_lab_server::PacketLab for Echo {
         request: Request<Streaming<Packet>>,
     ) -> std::result::Result<Response<Self::ExchangeStream>, Status> {
         let incoming = request.into_inner();
+        #[cfg(test)]
+        let lease = {
+            self.live_streams
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            StreamLease(self.live_streams.clone())
+        };
         // The response body pulls requests as HTTP/2 grants send capacity.
-        let reply = incoming.map(|message| {
+        let reply = incoming.map(move |message| {
+            #[cfg(test)]
+            let _lease = &lease;
             let packet = message?;
             ip::Packet::parse(&packet.data)
                 .map_err(|_| Status::invalid_argument("expected an AXP IPv4 packet"))?;
@@ -70,16 +106,12 @@ impl packet_lab_server::PacketLab for Echo {
         });
         Ok(Response::new(Box::pin(DeadlineStream {
             inner: Some(Box::pin(reply)),
-            timer: Box::pin(tokio::time::sleep(self.0)),
+            timer: Box::pin(tokio::time::sleep(self.deadline)),
         })))
     }
 }
 
-async fn serve(
-    listener: TcpListener,
-    deadline: Duration,
-    tls: Option<ServerTlsConfig>,
-) -> Result<()> {
+async fn serve(listener: TcpListener, echo: Echo, tls: Option<ServerTlsConfig>) -> Result<()> {
     let server = Server::builder();
     let server = match tls {
         Some(tls) => server.tls_config(tls)?,
@@ -90,7 +122,7 @@ async fn serve(
         .initial_connection_window_size(STREAM_WINDOW * 4)
         .max_concurrent_streams(4)
         .add_service(
-            packet_lab_server::PacketLabServer::new(Echo(deadline))
+            packet_lab_server::PacketLabServer::new(echo)
                 .max_decoding_message_size(MESSAGE_LIMIT)
                 .max_encoding_message_size(MESSAGE_LIMIT),
         )
@@ -131,7 +163,7 @@ async fn run() -> Result<()> {
     }
     let listener = TcpListener::bind(address).await?;
     println!("READY {}", listener.local_addr()?);
-    serve(listener, RPC_DEADLINE, None).await
+    serve(listener, Echo::new(RPC_DEADLINE), None).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -239,7 +271,7 @@ mod tests {
     )> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = endpoint(listener.local_addr()?, false)?;
-        let server = tokio::spawn(serve(listener, deadline, None));
+        let server = tokio::spawn(serve(listener, Echo::new(deadline), None));
         let channel = endpoint.connect().await?;
         let client = packet_lab_client::PacketLabClient::new(channel);
         Ok((client, server))
@@ -313,7 +345,7 @@ mod tests {
             endpoint(listener.local_addr()?, true)?.tls_config(credentials.grpc_client())?;
         let server = tokio::spawn(serve(
             listener,
-            RPC_DEADLINE,
+            Echo::new(RPC_DEADLINE),
             Some(credentials.grpc_server()),
         ));
         let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
@@ -350,7 +382,7 @@ mod tests {
             let endpoint = endpoint(listener.local_addr()?, true)?;
             let server = tokio::spawn(serve(
                 listener,
-                RPC_DEADLINE,
+                Echo::new(RPC_DEADLINE),
                 Some(credentials.grpc_server()),
             ));
 
@@ -393,8 +425,16 @@ mod tests {
     #[tokio::test]
     async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            let (mut client, server) = client(RPC_DEADLINE).await?;
-            for _ in 0..5 {
+            let credentials = Credentials::new()?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint =
+                endpoint(listener.local_addr()?, true)?.tls_config(credentials.grpc_client())?;
+            let echo = Echo::new(RPC_DEADLINE);
+            let live = echo.live_streams.clone();
+            let server = tokio::spawn(serve(listener, echo, Some(credentials.grpc_server())));
+            let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
+            let mut slowest = Duration::ZERO;
+            for _ in 0..32 {
                 let (send, receive) = tokio::sync::mpsc::channel(1);
                 let mut replies = client
                     .exchange(ReceiverStream::new(receive))
@@ -402,8 +442,14 @@ mod tests {
                     .into_inner();
                 send.send(packet(7)).await?;
                 assert_eq!(replies.message().await?, Some(packet(7)));
+                assert_eq!(live.load(Ordering::Relaxed), 1);
+                let started = std::time::Instant::now();
                 drop(replies);
                 drop(send);
+                while live.load(Ordering::Relaxed) != 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                slowest = slowest.max(started.elapsed());
             }
             let mut replies = client
                 .exchange(tokio_stream::iter((0..128).map(packet)))
@@ -413,6 +459,11 @@ mod tests {
                 assert_eq!(replies.message().await?, Some(packet(sequence)));
             }
             assert!(replies.message().await?.is_none());
+            assert_eq!(live.load(Ordering::Relaxed), 0);
+            println!(
+                "AXP_GRPC_CANCEL cycles=32 remaining_streams=0 max_observed_cleanup_us={}",
+                slowest.as_micros()
+            );
             server.abort();
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
