@@ -3,12 +3,9 @@ mod python_peer;
 
 use axp_lab::{
     Result,
-    handoff::{
-        Checkpoint, JobId, Store,
-        wire::{Reply, Request},
-    },
+    handoff::{Checkpoint, JobId, Outcome, Store},
     tls,
-    transport::handoff::{Server, dial, journal::Journal},
+    transport::handoff::{Client, Server, journal::Journal},
 };
 use std::{
     fs, io,
@@ -72,14 +69,9 @@ impl Store for Job {
     }
 }
 
-fn exchange(stream: &mut (impl io::Read + io::Write), request: Request) -> Result<Reply> {
-    request.write(stream)?;
-    Ok(Reply::read(stream)?)
-}
-
 #[test]
 fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
-    use axp_lab::handoff::{Outcome, append, claim};
+    use axp_lab::handoff::{append, claim};
 
     let scratch = Scratch::new()?;
     let path = scratch.0.join("partial");
@@ -163,45 +155,33 @@ fn run_client(
     address: std::net::SocketAddr,
 ) -> Result<()> {
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
-    let mut first = dial(client_tls.clone(), address, name.clone())?;
-    let Reply::Applied(at) = exchange(
-        &mut first,
-        Request::Claim {
-            job: JOB,
-            expected_generation: 0,
-        },
-    )?
-    else {
+    let mut first = Client::connect(client_tls.clone(), address, name.clone(), JOB)?;
+    let Outcome::Applied(at) = first.claim(0)? else {
         panic!("initial claim failed")
     };
-    Request::Append {
-        job: JOB,
-        at,
-        bytes: b"first".to_vec(),
-    }
-    .write(&mut first)?;
+    assert_eq!(
+        first.append(at, Vec::new()).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
     assert!(
-        Reply::read(&mut first).is_err(),
+        first.append(at, b"first".to_vec()).is_err(),
         "client received a committed reply"
     );
-    drop(first);
-
-    let mut resumed = dial(client_tls, address, name)?;
     assert_eq!(
-        exchange(&mut resumed, Request::Status(JOB))?,
-        Reply::Status(Checkpoint {
-            generation: 1,
-            committed_bytes: 5,
-        })
+        first.status().unwrap_err().kind(),
+        io::ErrorKind::NotConnected
     );
-    let Reply::Applied(at) = exchange(
-        &mut resumed,
-        Request::Claim {
-            job: JOB,
-            expected_generation: 1,
+    first.close()?;
+
+    let mut resumed = Client::connect(client_tls, address, name, JOB)?;
+    assert_eq!(
+        resumed.status()?,
+        Checkpoint {
+            generation: 1,
+            committed_bytes: 5
         },
-    )?
-    else {
+    );
+    let Outcome::Applied(at) = resumed.claim(1)? else {
         panic!("handoff claim failed")
     };
     assert_eq!(
@@ -212,19 +192,14 @@ fn run_client(
         }
     );
     assert_eq!(
-        exchange(
-            &mut resumed,
-            Request::Append {
-                job: JOB,
-                at,
-                bytes: b"second".to_vec()
-            }
-        )?,
-        Reply::Applied(Checkpoint {
+        resumed.append(at, b"second".to_vec())?,
+        Outcome::Applied(Checkpoint {
             generation: 2,
             committed_bytes: 11
-        })
+        }),
     );
+    // The fixture may already have closed after acknowledging the last write.
+    drop(resumed);
     Ok(())
 }
 

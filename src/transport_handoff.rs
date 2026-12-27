@@ -6,15 +6,15 @@ pub mod journal;
 use super::tcp::authenticate_tls;
 use crate::Result;
 use axp_core::handoff::{
-    JobId, Store,
-    wire::{ALPN, ServerSession},
+    Checkpoint, JobId, Outcome, Store,
+    wire::{ALPN, Reply, Request, ServerSession},
 };
 use rustls::{
     ClientConfig, ClientConnection, Connection, ProtocolVersion, ServerConfig, ServerConnection,
     StreamOwned, pki_types::ServerName,
 };
 use std::{
-    io,
+    io::{self, Write},
     net::{SocketAddr, TcpStream},
     sync::Arc,
     time::Duration,
@@ -51,6 +51,111 @@ pub fn dial(
         unreachable!()
     };
     Ok(StreamOwned::new(conn, socket))
+}
+
+/// Blocking application client for one job over mutual TLS.
+/// A failed exchange closes the session. After an uncertain append, reconnect
+/// and query the checkpoint before deciding which bytes to send.
+pub struct Client {
+    job: JobId,
+    stream: Option<StreamOwned<ClientConnection, TcpStream>>,
+}
+
+impl Client {
+    /// The caller supplies the trusted server identity and client credentials.
+    pub fn connect(
+        config: Arc<ClientConfig>,
+        address: SocketAddr,
+        name: ServerName<'static>,
+        job: JobId,
+    ) -> Result<Self> {
+        Ok(Self {
+            job,
+            stream: Some(dial(config, address, name)?),
+        })
+    }
+
+    pub fn status(&mut self) -> io::Result<Checkpoint> {
+        self.exchange(Request::Status(self.job), |reply| match reply {
+            Reply::Status(at) => Some(at),
+            _ => None,
+        })
+    }
+
+    pub fn claim(&mut self, expected_generation: u64) -> io::Result<Outcome> {
+        self.exchange(
+            Request::Claim {
+                job: self.job,
+                expected_generation,
+            },
+            |reply| match reply {
+                Reply::Applied(at) if Some(at.generation) == expected_generation.checked_add(1) => {
+                    Some(Outcome::Applied(at))
+                }
+                Reply::Conflict(at) => Some(Outcome::Conflict(at)),
+                _ => None,
+            },
+        )
+    }
+
+    /// Append using the checkpoint returned by claim or the previous append.
+    pub fn append(&mut self, at: Checkpoint, bytes: Vec<u8>) -> io::Result<Outcome> {
+        if at.generation == 0 || !(1..=axp_core::handoff::MAX_APPEND_BYTES).contains(&bytes.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid handoff append",
+            ));
+        }
+        let committed = at
+            .committed_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "handoff offset overflow")
+            })?;
+        self.exchange(
+            Request::Append {
+                job: self.job,
+                at,
+                bytes,
+            },
+            |reply| match reply {
+                Reply::Applied(next)
+                    if next.generation == at.generation && next.committed_bytes == committed =>
+                {
+                    Some(Outcome::Applied(next))
+                }
+                Reply::Conflict(current) => Some(Outcome::Conflict(current)),
+                _ => None,
+            },
+        )
+    }
+
+    /// Send TLS close_notify and release the socket. An already closed client
+    /// has no connection left to notify.
+    pub fn close(mut self) -> io::Result<()> {
+        if let Some(mut stream) = self.stream.take() {
+            stream.conn.send_close_notify();
+            stream.flush()?;
+        }
+        Ok(())
+    }
+
+    fn exchange<T>(
+        &mut self,
+        request: Request,
+        check: impl FnOnce(Reply) -> Option<T>,
+    ) -> io::Result<T> {
+        let mut stream = self
+            .stream
+            .take()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        request.write(&mut stream)?;
+        let reply = check(Reply::read(&mut stream)?).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "unexpected handoff reply")
+        })?;
+        self.stream = Some(stream);
+        Ok(reply)
+    }
 }
 
 pub struct Server {
