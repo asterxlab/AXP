@@ -22,6 +22,9 @@ use std::{
 };
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
+#[path = "quic_expiry.rs"]
+pub mod expiry;
+
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
 
@@ -159,7 +162,7 @@ impl From<CongestionControl> for ProfileOptions {
     }
 }
 
-fn transport(options: ProfileOptions) -> Arc<TransportConfig> {
+fn transport(options: ProfileOptions) -> TransportConfig {
     use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
     let mut t = TransportConfig::default();
     t.congestion_controller_factory(match options.congestion {
@@ -180,14 +183,26 @@ fn transport(options: ProfileOptions) -> Arc<TransportConfig> {
         .keep_alive_interval(Some(Duration::from_secs(
             u64::from(options.idle_seconds) / 3,
         )));
-    Arc::new(t)
+    t
 }
 
-pub fn server_config(mut tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
-    Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec(), DATAGRAM_ALPN.to_vec()];
+fn server_config_for(
+    mut tls: Arc<rustls::ServerConfig>,
+    protocols: Vec<Vec<u8>>,
+    transport: TransportConfig,
+) -> Result<quinn::ServerConfig> {
+    Arc::make_mut(&mut tls).alpn_protocols = protocols;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport(CongestionControl::default().into()));
+    config.transport_config(Arc::new(transport));
     Ok(config)
+}
+
+pub fn server_config(tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
+    server_config_for(
+        tls,
+        vec![ALPN.to_vec(), DATAGRAM_ALPN.to_vec()],
+        transport(CongestionControl::default().into()),
+    )
 }
 
 pub fn server(addr: SocketAddr, tls: Arc<rustls::ServerConfig>) -> Result<Endpoint> {
@@ -208,7 +223,7 @@ pub fn client_with_congestion(
 
 pub(crate) fn client_with_options(
     addr: SocketAddr,
-    mut tls: Arc<rustls::ClientConfig>,
+    tls: Arc<rustls::ClientConfig>,
     options: ProfileOptions,
 ) -> Result<Endpoint> {
     let alpn = if options.datagram_only {
@@ -216,18 +231,31 @@ pub(crate) fn client_with_options(
     } else {
         ALPN
     };
+    client_for(addr, tls, alpn, transport(options))
+}
+
+fn client_for(
+    addr: SocketAddr,
+    mut tls: Arc<rustls::ClientConfig>,
+    alpn: &[u8],
+    transport: TransportConfig,
+) -> Result<Endpoint> {
     Arc::make_mut(&mut tls).alpn_protocols = vec![alpn.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(transport(options));
+    config.transport_config(Arc::new(transport));
     let mut endpoint = Endpoint::client(addr)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }
 
-fn datagram_only(conn: &Connection) -> bool {
+fn negotiated_protocol(conn: &Connection, alpn: &[u8]) -> bool {
     conn.handshake_data()
         .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
-        .is_some_and(|data| data.protocol.as_deref() == Some(DATAGRAM_ALPN))
+        .is_some_and(|data| data.protocol.as_deref() == Some(alpn))
+}
+
+fn datagram_only(conn: &Connection) -> bool {
+    negotiated_protocol(conn, DATAGRAM_ALPN)
 }
 
 pub(crate) fn validate_datagram_profile(conn: &Connection, options: ProfileOptions) -> Result<()> {
@@ -358,7 +386,15 @@ pub async fn send_datagram_before(
         .into());
     }
 
-    let mut send = std::pin::pin!(conn.send_datagram_wait(payload.bytes().to_vec().into()));
+    admit_before(conn, payload.bytes().to_vec(), deadline).await
+}
+
+async fn admit_before(
+    conn: &Connection,
+    frame: Vec<u8>,
+    deadline: Instant,
+) -> Result<DatagramAdmission> {
+    let mut send = std::pin::pin!(conn.send_datagram_wait(frame.into()));
     let admission = std::future::poll_fn(|cx| {
         if Instant::now() >= deadline {
             return std::task::Poll::Ready(Ok(DatagramAdmission::Expired));

@@ -349,6 +349,71 @@ async fn compare_short_packets_during_bulk_quic_traffic() -> Result<()> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn expiring_application_datagrams_reject_stale_payloads_and_legacy_peers() -> Result<()> {
+    use quic::DatagramAdmission;
+    use quic::expiry::{self, ExpiringDatagrams, Received};
+
+    let (cc, sc) = tls::configs(false, false)?;
+    let address = "127.0.0.1:0".parse()?;
+    let server = expiry::server(address, sc.clone())?;
+    let client = expiry::client(address, cc)?;
+    let dial = client.connect(server.local_addr()?, "axp.test")?;
+    let accept = async { server.accept().await.unwrap().await };
+    let (c, s) = timeout(Duration::from_secs(5), async {
+        tokio::try_join!(dial, accept)
+    })
+    .await??;
+    let sender = ExpiringDatagrams::new(c, Duration::ZERO)?;
+    let receiver = ExpiringDatagrams::new(s.clone(), Duration::ZERO)?;
+
+    assert_eq!(
+        sender.send(b"fresh", Duration::from_secs(2)).await?,
+        DatagramAdmission::Queued
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(2), receiver.receive()).await??,
+        Received::Message(b"fresh".to_vec())
+    );
+
+    assert_eq!(
+        sender.send(b"stale", Duration::from_millis(250)).await?,
+        DatagramAdmission::Queued
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        timeout(Duration::from_secs(2), receiver.receive()).await??,
+        Received::Expired
+    );
+    assert_eq!(
+        sender.send(b"never queued", Duration::ZERO).await?,
+        DatagramAdmission::Expired
+    );
+
+    let cautious = ExpiringDatagrams::new(s, Duration::from_secs(5))?;
+    assert_eq!(
+        sender
+            .send(b"inside clock margin", Duration::from_secs(2))
+            .await?,
+        DatagramAdmission::Queued
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(2), cautious.receive()).await??,
+        Received::Expired
+    );
+
+    let legacy = quic::server(address, sc)?;
+    let dial = client.connect(legacy.local_addr()?, "axp.test")?;
+    let accept = async { legacy.accept().await.unwrap().await };
+    let (client_result, server_result) =
+        timeout(Duration::from_secs(5), async { tokio::join!(dial, accept) }).await?;
+    assert!(
+        client_result.is_err() && server_result.is_err(),
+        "legacy AXP-IP negotiated the application ALPN"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn untrusted_peers_are_rejected() {
     for (c, s) in [(true, false), (false, true)] {
         let error = timeout(Duration::from_secs(6), pair(c, s))

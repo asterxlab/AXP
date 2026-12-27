@@ -20,6 +20,7 @@ AXP is a network protocol research project by **asterxlabs**. It explores how au
 | Independent delivery | AXP-IP over QUIC carries one IP packet per DATAGRAM or per unidirectional stream. The default path uses a stream when a DATAGRAM cannot admit the packet. |
 | DATAGRAM-only delivery | IPv4 profiles can require `axp-ip-quic-datagram/0.1`. Both peers must support the mode and a 1,100-byte QUIC DATAGRAM payload. The adapter uses a 1,100-byte MTU. Oversized packets and packets that cannot enter the DATAGRAM queue are dropped. |
 | Deadline-aware queue admission | Rust callers can use `quic::send_datagram_before` with a local monotonic deadline. `Expired` means the packet never entered the send queue. `Queued` confirms local admission. |
+| Expiring application messages | Opt-in `quic::expiry` endpoints negotiate a separate ALPN and expose application bytes only while the message deadline remains valid on the receiver's clock. See [the wire contract and clock policy](axp-core/README.md#expiring-application-datagrams). |
 | Recovery | QUIC can switch its local socket on an active session. Managed clients can reconnect to the same server or try backup endpoints while retaining the adapter and guard. Auto can try TCP after a QUIC handshake timeout. |
 | Private-network policy | Linux TUN and Windows Wintun clients support managed profiles. Linux supports explicit split routes, per-peer destination policy, a route guard and optional split DNS with systemd-resolved. Windows uses connected subnets and an optional Windows Filtering Platform guard. |
 | Peer lifecycle | Linux TCP and QUIC listeners support multi-peer manifests, online status, enrollment export and import, live destination policy changes, certificate rotation, scheduled server identity changes and revocation. |
@@ -231,12 +232,12 @@ gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
 
 ## Roadmap
 
-Current work includes receiver-side expiry, queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, continuous 24-hour hybrid endurance, and independent conformance and security review. Application job handoff and a stable SDK remain roadmap items. [Task list and acceptance criteria](TASKS.md)
+Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, continuous 24-hour hybrid endurance, and independent conformance and security review. Application job handoff and a stable SDK remain roadmap items. [Task list and acceptance criteria](TASKS.md)
 
 ## Tiếng Việt
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.
 
-Bản hiện tại có client quản lý cho Linux và Windows, cùng máy chủ Linux quản lý nhiều peer, quyền đích và vòng đời chứng chỉ. Hỗ trợ X25519MLKEM768 và thử nghiệm chứng chỉ ML-DSA-65 thuộc bản dựng `pqc-lab`. API hạn gửi của DATAGRAM áp dụng ở hàng đợi phía gửi. Hạn ở phía nhận, điều tiết hàng đợi theo lớp, bàn giao công việc và SDK ổn định vẫn nằm trong [roadmap](TASKS.md).
+Bản hiện tại có client quản lý cho Linux và Windows, cùng máy chủ Linux quản lý nhiều peer, quyền đích và vòng đời chứng chỉ. Hỗ trợ X25519MLKEM768 và thử nghiệm chứng chỉ ML-DSA-65 thuộc bản dựng `pqc-lab`. API DATAGRAM ứng dụng có thể kiểm tra hạn ở cả hàng đợi phía gửi và lúc ứng dụng phía nhận lấy bản tin. Điều tiết hàng đợi theo lớp, bàn giao công việc và SDK ổn định vẫn nằm trong [roadmap](TASKS.md).
 
 Bắt đầu ở [Quick start](#quick-start) để chạy kiểm thử cục bộ, hoặc [Managed tunnels](#managed-tunnels) để thử AXP-IP giữa thiết bị trong mạng riêng.

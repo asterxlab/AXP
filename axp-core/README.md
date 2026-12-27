@@ -72,6 +72,28 @@ local monotonic deadline for admission to the QUIC DATAGRAM queue.
 admission. Once admitted, a DATAGRAM is subject to the usual QUIC loss and
 reordering behavior. The deadline covers local admission only.
 
+### Expiring application datagrams
+
+The opt-in Rust API in `axp_lab::quic::expiry` uses ALPN
+`axp-expiring-datagram/0.1`. Create an endpoint with `expiry::client` or
+`expiry::server`, complete the authenticated connection using the supplied
+TLS configuration, then wrap it with `ExpiringDatagrams::new`. Both peers
+require the exact ALPN and at least 1,100 bytes of DATAGRAM payload capacity.
+
+Each QUIC DATAGRAM starts with an eight-byte unsigned big-endian deadline
+in Unix milliseconds, followed by 1–1,092 bytes of application data.
+`send(payload, valid_for)` sets the wire deadline and bounds local queue
+admission with a monotonic timer. `receive()` returns `Received::Expired`
+without payload if the receiver's current time plus its configured clock
+margin is at or beyond the deadline. It reports a malformed frame as an
+error.
+
+Use synchronized clocks and supply a conservative bound on possible
+receiver clock lag. A larger margin can cause earlier expiration. QUIC
+DATAGRAMs may be lost or reordered, and expiry is checked when the
+receiving application reads the message. Managed IP tunnels use their
+own ALPNs and packet formats.
+
 TCP connection setup and the TLS handshake each have a five-second budget.
 Managed clients check for cancellation between TLS socket operations with
 a 200 ms socket timeout. An outstanding TCP connect can still wait for its
