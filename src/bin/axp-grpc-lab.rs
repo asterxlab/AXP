@@ -22,6 +22,7 @@ use tonic::{
 
 const STREAM_WINDOW: u32 = 16 * 1024;
 const RPC_DEADLINE: Duration = Duration::from_secs(10);
+const CONNECTION_AGE: Duration = Duration::from_secs(60);
 const MESSAGE_LIMIT: usize = ip::MTU + 3;
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -120,6 +121,16 @@ impl packet_lab_server::PacketLab for Echo {
 }
 
 async fn serve(listener: TcpListener, echo: Echo, tls: Option<ServerTlsConfig>) -> Result<()> {
+    serve_with_connection_age(listener, echo, tls, CONNECTION_AGE, RPC_DEADLINE).await
+}
+
+async fn serve_with_connection_age(
+    listener: TcpListener,
+    echo: Echo,
+    tls: Option<ServerTlsConfig>,
+    age: Duration,
+    grace: Duration,
+) -> Result<()> {
     let server = Server::builder();
     let server = match tls {
         Some(tls) => server.tls_config(tls)?,
@@ -131,6 +142,8 @@ async fn serve(listener: TcpListener, echo: Echo, tls: Option<ServerTlsConfig>) 
         accepted_connections: echo.accepted_connections.clone(),
     };
     server
+        .max_connection_age(age)
+        .max_connection_age_grace(grace)
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(STREAM_WINDOW * 4)
         .max_concurrent_streams(4)
@@ -389,6 +402,59 @@ mod tests {
         assert!(replies.message().await?.is_none());
         server.abort();
         report("grpc_mtls", times);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aged_connection_closes_open_rpc_and_accepts_a_fresh_channel() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let credentials = Credentials::new()?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint =
+                endpoint(listener.local_addr()?, true)?.tls_config(credentials.grpc_client())?;
+            let echo = Echo::new(RPC_DEADLINE);
+            let accepted = echo.accepted_connections.clone();
+            let live = echo.live_streams.clone();
+            let server = tokio::spawn(serve_with_connection_age(
+                listener,
+                echo,
+                Some(credentials.grpc_server()),
+                Duration::from_secs(1),
+                Duration::from_millis(250),
+            ));
+            let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
+            let (send, receive) = tokio::sync::mpsc::channel(1);
+            let mut responses = client
+                .exchange(ReceiverStream::new(receive))
+                .await?
+                .into_inner();
+            send.send(packet(1)).await?;
+            assert_eq!(responses.message().await?, Some(packet(1)));
+            assert_eq!(live.load(Ordering::Relaxed), 1);
+            assert!(
+                responses.message().await.is_err(),
+                "the open RPC should end when the connection expires"
+            );
+            drop(responses);
+            drop(send);
+            drop(client);
+            while live.load(Ordering::Relaxed) != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            let mut replacement =
+                packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
+            let mut replies = replacement
+                .exchange(tokio_stream::iter([packet(2)]))
+                .await?
+                .into_inner();
+            assert_eq!(replies.message().await?, Some(packet(2)));
+            assert!(replies.message().await?.is_none());
+            assert_eq!(accepted.load(Ordering::Relaxed), 2);
+            server.abort();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
         Ok(())
     }
 
