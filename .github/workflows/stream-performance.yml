@@ -15,6 +15,7 @@ on:
       - '.github/tun-load.py'
       - '.github/tun.sh'
       - 'tests/session_heap.rs'
+      - 'tests/support/allocation_meter.rs'
 
 permissions:
   contents: read
@@ -40,6 +41,7 @@ jobs:
       INLINE_RECEIVE: c39d4db91d5df9b6a779be3231a4f750243a36b2
       STREAM_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
       ALLOCATION_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
+      STREAM_ROUNDS: ${{ inputs.comparison == 'inline-receive' && '2' || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -99,19 +101,26 @@ jobs:
             mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
           fi
           output=target/stream-performance
-          for variant in "${variants[@]}"; do
-            log="$output/$variant.log"
-            if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
-              bash .github/tun.sh --stream-workload-only > "$log" 2>&1; then
-              cat "$log"
-              exit 1
+          for ((round=1; round<=STREAM_ROUNDS; round++)); do
+            if ((round > 1)); then
+              mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
             fi
-            grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
-              jq -c --arg variant "$variant" --arg commit "${!variant}" \
-                '. + {variant: $variant, commit: $commit}' >> "$output/cycles.jsonl"
+            samples="$output/cycles-round-$round.jsonl"
+            for variant in "${variants[@]}"; do
+              log="$output/round-$round-$variant.log"
+              if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
+                bash .github/tun.sh --stream-workload-only > "$log" 2>&1; then
+                cat "$log"
+                exit 1
+              fi
+              grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
+                jq -c --arg variant "$variant" --arg commit "${!variant}" \
+                  '. + {variant: $variant, commit: $commit}' >> "$samples"
+            done
+            jq -cs -f .github/stream-metrics.jq "$samples" |
+              jq -c --argjson round "$round" '. + {round: $round}' >> "$output/summary.jsonl"
           done
-          jq -cs -f .github/stream-metrics.jq "$output/cycles.jsonl" > "$output/summary.jsonl"
-          test "$(wc -l < "$output/summary.jsonl")" -eq "$((2 * ${#variants[@]}))"
+          test "$(wc -l < "$output/summary.jsonl")" -eq "$((2 * ${#variants[@]} * STREAM_ROUNDS))"
           while IFS= read -r row; do
             printf '::notice title=Stream comparison::%s\n' "$row"
           done < "$output/summary.jsonl"
