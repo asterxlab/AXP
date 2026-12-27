@@ -104,6 +104,20 @@ jobs:
       - name: Test native service lifecycle
         timeout-minutes: 3
         run: python .github/service.py
+      - name: Compare three QUIC recovery strategies on the same fault
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          if ! command -v nft; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+          set -o pipefail
+          sudo python3 -B .github/quic-recovery.py | tee target/quic-recovery-comparison.jsonl
+          test "$(grep -c '^{"scenario": "quic_recovery_comparison"' target/quic-recovery-comparison.jsonl)" -eq 6
+          while IFS= read -r row; do
+            printf '::notice title=QUIC recovery comparison::%s\n' "$row"
+          done < target/quic-recovery-comparison.jsonl
       - name: Verify AXP-IP with ping and HTTP through two TUN interfaces
         if: runner.os == 'Linux'
         timeout-minutes: 6
@@ -230,6 +244,7 @@ jobs:
             target/transport-resource-comparison.jsonl
             target/transport-stream-comparison.jsonl
             target/network-recovery.jsonl
+            target/quic-recovery-comparison.jsonl
             target/network-fault-replay.json
             target/transport-setup-metrics.txt
             target/quic-delivery-metrics.txt
