@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --priority-workload-only && "$1" != --pqc-policy-only ) ]]; then
-    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--priority-workload-only|--pqc-policy-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --priority-workload-only && "$1" != --pqc-policy-only && "$1" != --market-workload-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--priority-workload-only|--pqc-policy-only|--market-workload-only]" >&2
     exit 2
 fi
 work=$(mktemp -d)
@@ -17,8 +17,51 @@ cleanup() {
     for ns in "${spaces[@]}"; do ip netns del "$ns"; done
     rm -f "$work"/untrusted/* "$work"/backup/* "$work"/client/* "$work"/server/* "$work"/{http,server,client}.log "$work/body"
     rm -f "$work/load-profile" "$work/load.log"
+    rm -f "$work/market-origin.log" "$work/market-client.log"
     rm -f "$work"/pqc-*
     rmdir "$work"/{client,server,backup,untrusted} "$work" 2>/dev/null || true
+}
+market_workload() {
+    local destination=10.98.0.2:9388 transport role server_pid client_pid
+    ip netns exec "$server" python3 -B .github/market-workload.py serve "$destination" >"$work/market-origin.log" 2>&1 &
+    pids+=("$!")
+    for _ in {1..60}; do grep -q '^READY' "$work/market-origin.log" && break; sleep .05; done
+    grep '^READY' "$work/market-origin.log"
+    ip -n "$client" route add 10.98.0.2/32 via 10.93.0.2
+    ip netns exec "$client" python3 -B .github/market-workload.py measure "$destination" --label direct --security none
+    ip -n "$client" route del 10.98.0.2/32 via 10.93.0.2
+    for transport in tcp quic; do
+        role=server
+        if [[ "$transport" == quic ]]; then role=quic-server; fi
+        ip netns exec "$server" "$bin/axp-tun" "$role" "$work/server" 10.93.0.2:9392 load0 >"$work/load.log" 2>&1 &
+        server_pid=$!
+        pids+=("$server_pid")
+        for _ in {1..60}; do grep -q '^READY' "$work/load.log" && break; sleep .05; done
+        grep '^READY' "$work/load.log"
+        cat >"$work/load-profile" <<EOF
+interface=load1
+identity=client
+address=10.98.0.1/32
+server=10.93.0.2:9392
+routes=10.98.0.2/32
+reconnect=off
+transport=$transport
+EOF
+        ip netns exec "$client" "$bin/axp" connect "$work/load-profile" >"$work/market-client.log" 2>&1 &
+        client_pid=$!
+        pids+=("$client_pid")
+        for _ in {1..60}; do ip -n "$client" link show load1 >/dev/null 2>&1 && break; sleep .05; done
+        if ! ip netns exec "$client" ping -n -c 1 -w 5 10.98.0.2 >/dev/null; then
+            cat "$work/load.log" "$work/market-client.log"
+            return 1
+        fi
+        ip netns exec "$client" python3 -B .github/market-workload.py measure "$destination" \
+            --label "axp-$transport" --security mutual-tls-1.3-default --pid "$client_pid" "$server_pid"
+        ip netns exec "$client" "$bin/axp" disconnect "$work/load-profile"
+        wait "$client_pid"
+        kill "$server_pid"
+        wait "$server_pid" || true
+    done
 }
 trap cleanup EXIT
 for ns in "$client" "$server"; do
@@ -218,6 +261,8 @@ if [[ $# -eq 1 ]]; then
     ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
     if [[ $1 == --stream-workload-only ]]; then
         stream_workload
+    elif [[ $1 == --market-workload-only ]]; then
+        market_workload
     elif [[ $1 == --priority-workload-only ]]; then
         ip -n "$client" link set dev underlay mtu 1280
         ip -n "$server" link set dev other mtu 1280
