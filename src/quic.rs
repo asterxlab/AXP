@@ -24,6 +24,9 @@ use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 
 #[path = "quic_expiry.rs"]
 pub mod expiry;
+#[path = "quic_send_queue.rs"]
+mod send_queue;
+use send_queue::SendQueue;
 
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
@@ -103,6 +106,7 @@ pub struct ProfileOptions {
     idle_seconds: u32,
     migration: bool,
     datagram_only: bool,
+    priority_queue: bool,
 }
 
 impl ProfileOptions {
@@ -135,6 +139,7 @@ impl ProfileOptions {
             idle_seconds,
             migration,
             datagram_only: false,
+            priority_queue: false,
         })
     }
 
@@ -149,6 +154,16 @@ impl ProfileOptions {
     pub fn datagram_mtu(self) -> Option<usize> {
         self.datagram_only.then_some(DATAGRAM_MTU)
     }
+
+    pub fn with_queue(mut self, value: Option<&str>, transport: Transport) -> Result<Self> {
+        self.priority_queue = match value {
+            None | Some("fifo") => false,
+            Some("priority") if transport == Transport::Quic => true,
+            Some("priority") => return Err("quic_queue=priority requires transport=quic".into()),
+            _ => return Err("quic_queue must be fifo or priority".into()),
+        };
+        Ok(self)
+    }
 }
 
 impl From<CongestionControl> for ProfileOptions {
@@ -158,6 +173,7 @@ impl From<CongestionControl> for ProfileOptions {
             idle_seconds: 30,
             migration: false,
             datagram_only: false,
+            priority_queue: false,
         }
     }
 }
@@ -474,7 +490,7 @@ pub async fn pump(
     read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<()> {
-    pump_reserved(conn, read, write, Vec::new(), None).await
+    pump_reserved(conn, read, write, Vec::new(), None, false).await
 }
 
 /// Report once all stream tasks have released their work, including on abort.
@@ -484,22 +500,29 @@ pub async fn pump_with_report(
     write: impl FnMut(&[u8]) -> io::Result<()>,
     report: oneshot::Sender<ShutdownReport>,
 ) -> Result<()> {
-    pump_reserved(conn, read, write, Vec::new(), Some(report)).await
+    pump_reserved(conn, read, write, Vec::new(), Some(report), false).await
+}
+
+fn available_uni(conn: &Connection) -> Result<Option<quinn::SendStream>> {
+    use std::task::{Context, Poll, Waker};
+    let mut opening = std::pin::pin!(conn.open_uni());
+    match opening
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(stream) => Ok(Some(stream?)),
+        Poll::Pending => Ok(None),
+    }
 }
 
 // Keep both streams for real packets. Dropping probe streams would send
 // empty frames to the peer and consume its initial stream credit.
 fn reserve_independent(conn: &Connection) -> Result<Vec<quinn::SendStream>> {
-    use std::task::{Context, Poll, Waker};
     let mut streams = Vec::with_capacity(2);
     for _ in 0..2 {
-        let mut opening = std::pin::pin!(conn.open_uni());
-        match opening
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(stream) => streams.push(stream?),
-            Poll::Pending => {
+        match available_uni(conn)? {
+            Some(stream) => streams.push(stream),
+            None => {
                 conn.close(0u32.into(), b"insufficient stream credit");
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -513,12 +536,47 @@ fn reserve_independent(conn: &Connection) -> Result<Vec<quinn::SendStream>> {
     Ok(streams)
 }
 
+fn start_stream_send(
+    outbound: &mut JoinSet<Result<Box<[u8; MTU]>>>,
+    pending: &Arc<Pending>,
+    conn: &Connection,
+    stream: Option<quinn::SendStream>,
+    buffer: Box<[u8; MTU]>,
+    len: usize,
+) {
+    let connection = conn.clone();
+    pending.outbound_packets.fetch_add(1, Relaxed);
+    pending.outbound_bytes.fetch_add(len, Relaxed);
+    let work = pending.clone();
+    outbound.spawn(async move {
+        let outcome = timeout(Duration::from_secs(5), async {
+            match stream {
+                Some(stream) => write_stream(stream, &buffer[..len]).await,
+                None => send_stream(&connection, &buffer[..len]).await,
+            }
+        })
+        .await?;
+        if let Err(error) = outcome
+            && !matches!(
+                error.downcast_ref::<quinn::WriteError>(),
+                Some(quinn::WriteError::Stopped(_))
+            )
+        {
+            return Err(error);
+        }
+        work.outbound_packets.fetch_sub(1, Relaxed);
+        work.outbound_bytes.fetch_sub(len, Relaxed);
+        Ok(buffer)
+    });
+}
+
 async fn pump_reserved(
     conn: Connection,
     mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
     mut reserved: Vec<quinn::SendStream>,
     report: Option<oneshot::Sender<ShutdownReport>>,
+    priority_queue: bool,
 ) -> Result<()> {
     use std::task::{Context, Poll, Waker};
 
@@ -533,6 +591,7 @@ async fn pump_reserved(
     let mut outbound = JoinSet::new();
     let mut spare_send_buffers = Vec::new();
     let mut buf = Box::new([0; MTU]);
+    let mut scheduled = priority_queue.then(SendQueue::default);
     let mut tick = tokio::time::interval(Duration::from_millis(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     eprintln!("AXP QUIC adapter ready");
@@ -576,8 +635,52 @@ async fn pump_reserved(
                     spare_send_buffers.push(buffer);
                 }
             }
-            _=tick.tick(),if outbound.len()<QUIC_STREAMS as usize=>{
+            _=tick.tick(),if scheduled.is_some() || outbound.len()<QUIC_STREAMS as usize=>{
                 let mut queue_was_full = false;
+                if let Some(queue) = &mut scheduled {
+                    queue.expire(Instant::now());
+                    for _ in 0..QUIC_STREAMS {
+                        match read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => queue.push(&mut buf, n, Instant::now(), &mut spare_send_buffers),
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                    let mut blocked = [false; 2];
+                    for _ in 0..QUIC_STREAMS {
+                        queue.expire(Instant::now());
+                        let Some(packet) = queue.pop(blocked) else { break };
+                        let payload = Payload::parse(&packet.buffer[..packet.len])?;
+                        if strict && !datagram_packet(payload) {
+                            continue;
+                        }
+                        if try_datagram(&conn, payload, &mut queue_was_full)? {
+                            queue.dispatched(&packet, Instant::now());
+                            if spare_send_buffers.len() < IDLE_SEND_BUFFERS {
+                                spare_send_buffers.push(packet.buffer);
+                            }
+                            continue;
+                        }
+                        if !strict && outbound.len() < QUIC_STREAMS as usize {
+                            let stream = match reserved.pop() {
+                                Some(stream) => Some(stream),
+                                None => available_uni(&conn)?,
+                            };
+                            if let Some(stream) = stream {
+                                queue.dispatched(&packet, Instant::now());
+                                start_stream_send(
+                                    &mut outbound, &pending, &conn, Some(stream),
+                                    packet.buffer, packet.len,
+                                );
+                                continue;
+                            }
+                        }
+                        blocked[packet.class as usize] = true;
+                        queue.restore(packet);
+                    }
+                    continue;
+                }
                 for _ in 0..QUIC_STREAMS as usize-outbound.len(){
                     let n=match read(&mut buf){
                         Ok(0)=>break,
@@ -593,27 +696,8 @@ async fn pump_reserved(
                     // A stream owns the adapter buffer until its write completes.
                     let next = spare_send_buffers.pop().unwrap_or_else(|| Box::new([0; MTU]));
                     let owned = std::mem::replace(&mut buf, next);
-                    let connection=conn.clone();
                     let stream=reserved.pop();
-                    pending.outbound_packets.fetch_add(1,Relaxed);
-                    pending.outbound_bytes.fetch_add(n,Relaxed);
-                    let work=pending.clone();
-                    outbound.spawn(async move {
-                        let outcome=timeout(Duration::from_secs(5),async {
-                            match stream {
-                                Some(stream)=>write_stream(stream,&owned[..n]).await,
-                                None=>send_stream(&connection,&owned[..n]).await,
-                            }
-                        }).await?;
-                        if let Err(error)=outcome {
-                            if !matches!(error.downcast_ref::<quinn::WriteError>(), Some(quinn::WriteError::Stopped(_))) {
-                                return Err(error);
-                            }
-                        }
-                        work.outbound_packets.fetch_sub(1,Relaxed);
-                        work.outbound_bytes.fetch_sub(n,Relaxed);
-                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(owned)
-                    });
+                    start_stream_send(&mut outbound, &pending, &conn, stream, owned, n);
                 }
             }
         }
@@ -768,6 +852,9 @@ impl Managed {
         activate: impl Fn(&Connection) -> Result<()>,
         options: ProfileOptions,
     ) -> Result<()> {
+        if options.priority_queue && tcp.is_some() {
+            return Err("quic_queue=priority cannot fall back to TCP".into());
+        }
         if options.datagram_only && (independent || self.dual || tcp.is_some()) {
             return Err(
                 "DATAGRAM-only delivery requires IPv4 QUIC without stream or TCP fallback".into(),
@@ -908,7 +995,7 @@ impl Managed {
                         sample.connected();
                         let connection = measured.get_or_init(|| conn.clone());
                         let transfer =
-                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None);
+                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None, options.priority_queue);
                         tokio::pin!(transfer);
                         loop {
                             tokio::select! {
@@ -917,7 +1004,7 @@ impl Managed {
                             }
                         }
                     } else {
-                        pump_reserved(conn, &mut receive, &mut deliver, reserved, None).await?;
+                        pump_reserved(conn, &mut receive, &mut deliver, reserved, None, options.priority_queue).await?;
                     }
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
                     };

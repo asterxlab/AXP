@@ -101,6 +101,21 @@ own timeout.
 
 ### Per-session resource limits
 
+Managed QUIC clients can opt in to `quic_queue=priority` for outbound packets.
+IPv4 and IPv6 packets marked DSCP EF (46) use the priority lane. Everything
+else uses the bulk lane. These lanes can queue up to 8 packets / 8 KiB and
+24 packets / 24 KiB of IP payload respectively. When both lanes can make
+progress, the scheduler gives bulk a turn after at most three priority
+dispatches. It drops a new packet when its lane is full. Packets still waiting
+in the local queues expire after 50 ms in the priority lane or 250 ms in bulk.
+The queue requires `transport=quic`. Default profiles use the existing FIFO path.
+
+At the end of an opted-in session, `AXP QUIC queue` reports each lane's
+dispatch, full and expired counts, pending packets and bytes, and the upper
+bound of the p95 queue wait histogram. The limits and timings describe the
+application queues before handoff to QUIC. Streams and Quinn's internal
+DATAGRAM buffers have separate limits.
+
 After authentication, AXP-IP sets the rustls outgoing buffer limit to 16 KiB
 on both client and server. Linux TUN readers for TCP use a 1401-byte buffer
 to detect packets larger than 1400 bytes. AXP-IP/0.4 and 0.5 share a five-second

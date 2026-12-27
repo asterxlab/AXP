@@ -118,7 +118,8 @@ impl Profile {
             fields.remove("quic_migration"),
             transport,
         )?
-        .require_datagrams(requirement == Some("datagram"), address6.is_some())?;
+        .require_datagrams(requirement == Some("datagram"), address6.is_some())?
+        .with_queue(fields.remove("quic_queue"), transport)?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let quality_history =

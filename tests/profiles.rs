@@ -284,6 +284,20 @@ fn managed_profile_check_validates_transport_address_and_routes() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("quic_migration"));
         }
     }
+    for (transport, queue, accepted) in [
+        ("quic", "priority", true),
+        ("tcp", "fifo", true),
+        ("tcp", "priority", false),
+        ("auto", "priority", false),
+        ("quic", "unknown", false),
+    ] {
+        let settings = format!("transport={transport}\nquic_queue={queue}\n");
+        let result = check("10.0.0.1/30", &settings);
+        assert_eq!(result.status.success(), accepted, "{settings}: {result:?}");
+        if !accepted {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("quic_queue"));
+        }
+    }
     let dual = if cfg!(target_os = "linux") {
         "address6=fd72::1/128\nroutes6=fd73::/64\n"
     } else {

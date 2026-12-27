@@ -361,7 +361,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         fields.remove("quic_idle_timeout"),
         fields.remove("quic_migration"),
         transport,
-    )?;
+    )?
+    .with_queue(fields.remove("quic_queue"), transport)?;
     let selection = failover::Selection::parse(fields.remove("server_selection"))?;
     let history = failover::QualityHistory::enabled(fields.remove("quality_history"), selection)?;
     let backups = fields.remove("backup_servers");

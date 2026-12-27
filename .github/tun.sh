@@ -840,6 +840,7 @@ routes=10.96.12.2/32
 server=10.93.0.2:9382
 transport=quic
 required_delivery=datagram
+quic_queue=priority
 reconnect=off
 EOF
 ip netns exec "$client" "$bin/axp" probe-profile "$work/datagram-profile" |
@@ -854,9 +855,12 @@ for i in {1..80}; do
 done
 grep -F 'QUIC adapter ready' "$work/client.log"
 ip -n "$client" -o link show axpdg | grep -F 'mtu 1100 '
+ip netns exec "$client" ping -4 -Q 0xb8 -M do -s 1072 -c 1 -W 2 10.96.12.2
 ip netns exec "$client" ping -4 -M do -s 1072 -c 1 -W 2 10.96.12.2
 ip netns exec "$client" "$bin/axp" disconnect "$work/datagram-profile"
 wait "$managed"
+grep -E '^AXP QUIC queue class=priority dispatched=[1-9][0-9]* ' "$work/client.log"
+grep -E '^AXP QUIC queue class=bulk dispatched=[1-9][0-9]* ' "$work/client.log"
 ip -n "$server" -4 addr del 10.96.12.2/30 dev axp0
 rm -f "$work"/datagram-profile*
 kill "$qs"
