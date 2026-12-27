@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import subprocess as sp
 from threading import Event, Thread
 import time
 
@@ -119,29 +120,69 @@ def download(endpoint, proxy):
     }
 
 
+def echo_rtt(stream, header, sequence, budget):
+    payload = header + sequence.to_bytes(4, "big") + bytes(PROBE_BYTES - 4)
+    started = time.perf_counter()
+    stream.send(payload)
+    until = started + budget
+    while (remaining := until - time.perf_counter()) > 0:
+        stream.settimeout(remaining)
+        try:
+            received = stream.recv(len(payload) + 1)
+        except TimeoutError:
+            break
+        if received == payload:
+            return (time.perf_counter() - started) * 1000
+    return None
+
+
 def datagram_probe(endpoint, proxy):
-    samples = []
     with datagrams_to(endpoint, proxy) as (stream, header):
-        for sequence in range(PROBES):
-            payload = sequence.to_bytes(4, "big") + bytes(PROBE_BYTES - 4)
-            started = time.perf_counter()
-            stream.send(header + payload)
-            until = started + 0.5
-            while (remaining := until - time.perf_counter()) > 0:
-                stream.settimeout(remaining)
-                try:
-                    received = stream.recv(len(header) + PROBE_BYTES + 1)
-                except TimeoutError:
-                    break
-                if received == header + payload:
-                    samples.append((time.perf_counter() - started) * 1000)
-                    break
+        samples = [rtt for sequence in range(PROBES)
+                   if (rtt := echo_rtt(stream, header, sequence, 0.5)) is not None]
     samples.sort()
     return {
         "offered": PROBES, "received": len(samples), "payload_bytes": PROBE_BYTES,
         **{f"p{rank}_ms": round(samples[(len(samples) * rank + 99) // 100 - 1], 3) if samples else None
            for rank in (50, 95, 99)},
     }
+
+
+@contextmanager
+def link_outage():
+    namespace = sp.check_output(["ip", "netns", "identify"], text=True, timeout=3).strip()
+    if not namespace.startswith("axpc-"):
+        raise RuntimeError("outage requires the private AXP client namespace")
+    qdisc = ["dev", "underlay", "root"]
+    sp.run(["tc", "qdisc", "add", *qdisc, "netem", "loss", "100%"], check=True, timeout=3)
+    try:
+        yield
+    finally:
+        sp.run(["tc", "qdisc", "del", *qdisc], check=True, timeout=3)
+
+
+def recovery_probe(endpoint, proxy):
+    outage_seconds = 0.5
+    with datagrams_to(endpoint, proxy) as (stream, header):
+        if echo_rtt(stream, header, 0, 1) is None:
+            raise TimeoutError("no echo before the outage")
+        with link_outage():
+            started = time.perf_counter()
+            if echo_rtt(stream, header, 1, 0.15) is not None:
+                raise RuntimeError("UDP echo arrived while the underlay was blocked")
+            time.sleep(max(0, outage_seconds - (time.perf_counter() - started)))
+        restored = time.perf_counter()
+        deadline = restored + 4
+        sequence = 2
+        while (remaining := deadline - time.perf_counter()) > 0:
+            if echo_rtt(stream, header, sequence, min(0.1, remaining)) is not None:
+                return {
+                    "configured_outage_ms": round(outage_seconds * 1000),
+                    "recovery_ms": round((time.perf_counter() - restored) * 1000, 3),
+                    "recovery_probes": sequence - 1,
+                }
+            sequence += 1
+    raise TimeoutError("UDP echo did not recover within four seconds")
 
 
 def resource_snapshot(pid):
@@ -197,11 +238,15 @@ def main():
     measure.add_argument("--label", required=True)
     measure.add_argument("--security", required=True)
     measure.add_argument("--pid", type=int, nargs=2, metavar=("CLIENT", "SERVER"))
+    measure.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     if args.command == "serve":
         serve(args.endpoint)
         return
-    for workload, run in (("tcp_download", download), ("udp_echo", datagram_probe)):
+    workloads = [("tcp_download", download), ("udp_echo", datagram_probe)]
+    if args.recovery:
+        workloads.append(("udp_recovery", recovery_probe))
+    for workload, run in workloads:
         processes = dict(zip(("client", "server"), args.pid)) if args.pid else {}
         metrics = measure_resources(lambda: run(args.endpoint, args.proxy), processes)
         print(json.dumps({

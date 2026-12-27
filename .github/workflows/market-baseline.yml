@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/market-baseline.yml'
       - '.github/market-workload.py'
+      - '.github/market-proxies.py'
       - '.github/tun.sh'
 
 permissions:
@@ -26,19 +27,49 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable build --release --locked --bin axp --bin axp-tun --bin axp-client --bin axp-server
-      - name: Measure direct IPv4, AXP TCP and AXP QUIC
+      - name: Fetch pinned comparison binaries and verify checksums
+        shell: bash
+        run: |
+          case "$RUNNER_ARCH" in
+            X64)
+              xray_asset=Xray-linux-64.zip
+              xray_sha=70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e
+              hysteria_asset=hysteria-linux-amd64
+              hysteria_sha=365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115
+              ;;
+            ARM64)
+              xray_asset=Xray-linux-arm64-v8a.zip
+              xray_sha=8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6
+              hysteria_asset=hysteria-linux-arm64
+              hysteria_sha=01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18
+              ;;
+            *) exit 2 ;;
+          esac
+          tools="$RUNNER_TEMP/axp-market-tools"
+          mkdir "$tools"
+          curl -fsSL --retry 3 "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/$xray_asset" -o "$tools/xray.zip"
+          curl -fsSL --retry 3 "https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/$hysteria_asset" -o "$tools/hysteria"
+          printf '%s  %s\n' "$xray_sha" "$tools/xray.zip" "$hysteria_sha" "$tools/hysteria" | sha256sum -c --strict
+          unzip -p "$tools/xray.zip" xray > "$tools/xray"
+          chmod +x "$tools/xray" "$tools/hysteria"
+      - name: Measure direct IPv4, AXP and comparison proxies
         shell: bash
         run: |
           mkdir -p target/market-baseline
           output=target/market-baseline
           printf 'commit=%s\narchitecture=%s\n' "$GITHUB_SHA" "$RUNNER_ARCH" > "$output/config.txt"
+          tools="$RUNNER_TEMP/axp-market-tools"
+          "$tools/xray" version >> "$output/config.txt"
+          "$tools/hysteria" version >> "$output/config.txt"
           result=0
-          sudo bash .github/tun.sh --market-workload-only 2>&1 | tee "$output/workload.log" || result=$?
+          sudo env AXP_MARKET_XRAY="$tools/xray" AXP_MARKET_HYSTERIA="$tools/hysteria" \
+            bash .github/tun.sh --market-workload-only 2>&1 | tee "$output/workload.log" || result=$?
           grep '^\{"scenario": "market_workload"' "$output/workload.log" > "$output/metrics.jsonl" || true
           test "$result" -eq 0
-          jq -es 'length == 6 and
-            ([.[] | [.implementation, .workload]] | unique | length == 6) and
-            all(.[]; if .workload == "udp_echo" then .received >= 62 else .payload_bytes == 8388608 end) and
+          jq -es 'length == 18 and
+            ([.[].implementation] | unique == ["axp-quic", "axp-tcp", "direct", "hysteria2", "xray-vless", "xray-vmess"]) and
+            ([.[] | [.implementation, .workload]] | unique | length == 18) and
+            all(.[]; if .workload == "udp_echo" then .received >= 62 elif .workload == "udp_recovery" then .recovery_ms < 4000 else .payload_bytes == 8388608 end) and
             all(.[] | select(.implementation != "direct"); .processes | has("server") and has("client"))' \
             "$output/metrics.jsonl"
           while IFS= read -r row; do

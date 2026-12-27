@@ -28,7 +28,7 @@ market_workload() {
     for _ in {1..60}; do grep -q '^READY' "$work/market-origin.log" && break; sleep .05; done
     grep '^READY' "$work/market-origin.log"
     ip -n "$client" route add 10.98.0.2/32 via 10.93.0.2
-    ip netns exec "$client" python3 -B .github/market-workload.py measure "$destination" --label direct --security none
+    ip netns exec "$client" python3 -B .github/market-workload.py measure "$destination" --label direct --security none --recovery
     ip -n "$client" route del 10.98.0.2/32 via 10.93.0.2
     for transport in tcp quic; do
         role=server
@@ -56,12 +56,16 @@ EOF
             return 1
         fi
         ip netns exec "$client" python3 -B .github/market-workload.py measure "$destination" \
-            --label "axp-$transport" --security mutual-tls-1.3-default --pid "$client_pid" "$server_pid"
+            --label "axp-$transport" --security mutual-tls-1.3-default --pid "$client_pid" "$server_pid" --recovery
         ip netns exec "$client" "$bin/axp" disconnect "$work/load-profile"
         wait "$client_pid"
         kill "$server_pid"
         wait "$server_pid" || true
     done
+    if [[ -n ${AXP_MARKET_XRAY:-} || -n ${AXP_MARKET_HYSTERIA:-} ]]; then
+        python3 -B .github/market-proxies.py "$destination" --client-ns "$client" --server-ns "$server" \
+            --xray "${AXP_MARKET_XRAY:?}" --hysteria "${AXP_MARKET_HYSTERIA:?}"
+    fi
 }
 trap cleanup EXIT
 for ns in "$client" "$server"; do
