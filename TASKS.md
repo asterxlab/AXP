@@ -118,7 +118,7 @@ Bài thử QUIC hybrid ghi tài nguyên của tiến trình server khi phiên đ
 Workflow endurance nhận `workload=hybrid-1h` trên `main` và chạy trên runner GitHub `ubuntu-24.04`, cùng môi trường với ca hybrid ngắn trên Linux x64. Bộ xác minh yêu cầu cùng PID listener, nhóm hybrid, đủ chu kỳ và thời lượng, cùng kết quả thu hồi, thử lại, phục hồi và ngân sách idle. Workflow lưu thông tin runner, log, JSONL, kết quả xác minh và SHA-256 binary. [Workflow 1 giờ](.github/workflows/endurance.yml) · [Bộ xác minh](.github/verify-quic-endurance.py)
 
 ```bash
-cargo build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+cargo build --release --locked --features pqc-lab --bin axp --bin axp-tun --bin axp-client --bin axp-server
 set -o pipefail
 sudo env AXP_SOAK_ACTIVE_SECONDS=30 bash .github/tun-peers.sh --soak-seconds 3600 --hybrid 2>&1 | tee target/hybrid-peer-soak-1h.log
 ```

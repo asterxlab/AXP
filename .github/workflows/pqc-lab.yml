@@ -117,7 +117,7 @@ jobs:
         timeout-minutes: 3
         run: |
           set -o pipefail
-          cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+          cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-tun --bin axp-client --bin axp-server
           mkdir -p target/pqc-lab
           status=0
           sudo env AXP_SOAK_ACTIVE_SECONDS=2 bash .github/tun-peers.sh --soak-seconds 12 --hybrid 2>&1 |

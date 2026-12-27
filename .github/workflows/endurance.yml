@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - name: Build the managed peer and fixture binaries
-        run: cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+        run: cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-tun --bin axp-client --bin axp-server
       - name: Run the same listener for one hour and verify the report
         shell: bash
         run: |
@@ -91,7 +91,7 @@ jobs:
           mkdir -p "$output"
           printf 'commit=%s\nrunner=%s\narchitecture=%s\nseconds=%s\nactive_seconds_per_cycle=%s\n' \
             "$GITHUB_SHA" "$RUNNER_NAME" "$RUNNER_ARCH" "$AXP_HYBRID_SECONDS" "$AXP_SOAK_ACTIVE_SECONDS" > "$output/config.txt"
-          sha256sum target/release/{axp,axp-client,axp-server} >> "$output/config.txt"
+          sha256sum target/release/{axp,axp-tun,axp-client,axp-server} >> "$output/config.txt"
           status=0
           sudo -n env "AXP_SOAK_ACTIVE_SECONDS=$AXP_SOAK_ACTIVE_SECONDS" \
             bash .github/tun-peers.sh --soak-seconds "$AXP_HYBRID_SECONDS" --hybrid 2>&1 |
