@@ -1,0 +1,81 @@
+name: AXP Wintun latency comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/wintun-latency.yml'
+      - 'src/quic_windows_ready.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WINTUN_POLLING_REVISION: 88b4800c1c79b126f33fc466d1a755959cc00860
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the Windows polling baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.WINTUN_POLLING_REVISION }}
+          path: target/wintun-polling-source
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build the benchmark and both client revisions
+        run: |
+          cargo +stable test --locked --release --test quic --no-run
+          cargo +stable build --locked --release --manifest-path target/wintun-polling-source/Cargo.toml --target-dir target/wintun-polling --bin axp --bin axp-tun
+      - name: Install the same verified Wintun driver for both builds
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile target/wintun.zip
+          if ((Get-FileHash target/wintun.zip).Hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw 'Unexpected Wintun archive' }
+          Expand-Archive target/wintun.zip target/wintun-driver
+          foreach ($directory in @('target/release', 'target/wintun-polling/release')) {
+            Copy-Item target/wintun-driver/wintun/bin/amd64/wintun.dll $directory
+          }
+      - name: Measure polling and event-driven builds on the same runner
+        run: |
+          $output = New-Item -ItemType Directory target/wintun-latency
+          $identity = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'axp-wintun-latency-id')
+          $env:AXP_TEST_IDENTITIES = $identity.FullName
+          foreach ($role in @('client', 'server')) {
+            & "target/release/axp-$role.exe" init-peer (Join-Path $identity.FullName $role)
+          }
+          Copy-Item (Join-Path $identity.FullName 'client/client.cert') (Join-Path $identity.FullName 'server')
+          Copy-Item (Join-Path $identity.FullName 'server/server.cert') (Join-Path $identity.FullName 'client')
+          @("polling=$env:WINTUN_POLLING_REVISION", "event=$env:GITHUB_SHA", "wintun=0.14.1", "architecture=$env:RUNNER_ARCH") |
+            Set-Content (Join-Path $output 'config.txt')
+          $builds = @{ polling = 'target/wintun-polling/release'; event = 'target/release' }
+          $trial = 0
+          foreach ($variant in @('polling', 'event', 'event', 'polling')) {
+            $trial += 1
+            $env:AXP_WINTUN_BENCH_BUILD = (Resolve-Path $builds[$variant]).Path
+            $log = Join-Path $output "$trial-$variant.log"
+            cargo +stable test --locked --release --test quic windows_quic_adapter -- --ignored --exact --nocapture 2>&1 |
+              Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "Wintun latency trial $trial failed" }
+            $results = @(Select-String -LiteralPath $log -Pattern '^WINTUN_UDP_LATENCY (\{.*\})$')
+            if ($results.Count -ne 1) { throw "Expected one Wintun result in trial $trial" }
+            $result = $results[0].Matches[0].Groups[1].Value | ConvertFrom-Json
+            if ($result.samples -ne 64 -or $result.payload_bytes -ne 1000) { throw "Unexpected workload in trial $trial" }
+            $row = [ordered]@{ trial = $trial; variant = $variant; samples = $result.samples; payload_bytes = $result.payload_bytes;
+              p50_ms = $result.p50_ms; p95_ms = $result.p95_ms; p99_ms = $result.p99_ms } | ConvertTo-Json -Compress
+            Add-Content (Join-Path $output 'metrics.jsonl') $row
+            Write-Output "::notice title=Windows Wintun UDP latency::$row"
+          }
+      - name: Retain paired Wintun measurements
+        if: always() && hashFiles('target/wintun-latency/config.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wintun-latency-windows-x64
+          path: target/wintun-latency/
+          retention-days: 7

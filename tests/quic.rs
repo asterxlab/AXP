@@ -1240,6 +1240,86 @@ async fn compare_tcp_quic() -> Result<()> {
     Ok(())
 }
 #[cfg(windows)]
+async fn windows_wintun_udp_latency(conn: &quinn::Connection) -> Result<()> {
+    const WARMUP: u32 = 4;
+    const SAMPLES: u32 = 64;
+    const PAYLOAD: usize = 1000;
+    const UDP_HEADER: usize = 8;
+    const IPV4_HEADER: usize = 20;
+    const DESTINATION_PORT: u16 = 9388;
+
+    let socket = tokio::net::UdpSocket::bind("10.241.97.1:0").await?;
+    socket.connect(("10.241.97.2", DESTINATION_PORT)).await?;
+    let source_port = socket.local_addr()?.port().to_be_bytes();
+    let destination_port = DESTINATION_PORT.to_be_bytes();
+    let echo = async {
+        for _ in 0..WARMUP + SAMPLES {
+            loop {
+                let mut packet = conn.read_datagram().await?.to_vec();
+                if packet.len() != IPV4_HEADER + UDP_HEADER + PAYLOAD
+                    || packet[0] != 0x45
+                    || packet[9] != 17
+                    || packet[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
+                    || packet[20..22] != source_port
+                    || packet[22..24] != destination_port
+                {
+                    continue;
+                }
+                packet[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
+                packet[20..22].copy_from_slice(&destination_port);
+                packet[22..24].copy_from_slice(&source_port);
+                packet[10..12].fill(0);
+                // IPv4 permits a zero UDP checksum. Recompute the IP checksum
+                // so the fixture does not depend on any adapter offload flags.
+                packet[26..28].fill(0);
+                let mut sum: u32 = packet[..IPV4_HEADER]
+                    .chunks_exact(2)
+                    .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))
+                    .sum();
+                while sum > 0xffff {
+                    sum = (sum >> 16) + (sum & 0xffff);
+                }
+                packet[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+                assert_eq!(
+                    quic::send(conn, Payload::parse(&packet)?).await?,
+                    Delivery::Datagram
+                );
+                break;
+            }
+        }
+        Result::Ok(())
+    };
+    let measure = async {
+        let mut samples = Vec::with_capacity(SAMPLES as usize);
+        let mut request = [0x5a; PAYLOAD];
+        let mut reply = [0; PAYLOAD + 1];
+        for seq in 0..WARMUP + SAMPLES {
+            tokio::time::sleep(Duration::from_millis(4)).await;
+            request[..4].copy_from_slice(&seq.to_be_bytes());
+            let started = Instant::now();
+            assert_eq!(socket.send(&request).await?, PAYLOAD);
+            let count = timeout(Duration::from_secs(2), socket.recv(&mut reply)).await??;
+            let elapsed = started.elapsed();
+            assert_eq!(&reply[..count], &request, "UDP echo for sequence {seq}");
+            if seq >= WARMUP {
+                samples.push(elapsed);
+            }
+        }
+        Result::Ok(samples)
+    };
+    let (_, mut samples) = timeout(Duration::from_secs(15), async {
+        tokio::try_join!(echo, measure)
+    })
+    .await??;
+    let [p50, p95, p99] = latency_percentiles(&mut samples).map(|time| time.as_secs_f64() * 1e3);
+    println!(
+        "WINTUN_UDP_LATENCY {{\"samples\":{},\"payload_bytes\":{PAYLOAD},\"p50_ms\":{p50:.4},\"p95_ms\":{p95:.4},\"p99_ms\":{p99:.4}}}",
+        samples.len()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires elevated Wintun and paired CI identities"]
 async fn windows_quic_adapter() -> Result<()> {
@@ -1252,6 +1332,11 @@ async fn windows_quic_adapter() -> Result<()> {
         }
     }
     let root = std::path::PathBuf::from(std::env::var_os("AXP_TEST_IDENTITIES").unwrap());
+    let benchmark_build = std::env::var_os("AXP_WINTUN_BENCH_BUILD");
+    let cli = benchmark_build.as_ref().map_or_else(
+        || std::path::PathBuf::from(env!("CARGO_BIN_EXE_axp")),
+        |dir| std::path::PathBuf::from(dir).join("axp.exe"),
+    );
     let server = quic::server("127.0.0.1:0".parse()?, tls::server(&root.join("server"))?)?;
     let profile = root.join("quic.conf");
     std::fs::write(
@@ -1262,11 +1347,11 @@ async fn windows_quic_adapter() -> Result<()> {
         ),
     )?;
     for managed in [false, true] {
+        if !managed && benchmark_build.is_some() {
+            continue;
+        }
         let mut client = Stop(if managed {
-            Command::new(env!("CARGO_BIN_EXE_axp"))
-                .arg("connect")
-                .arg(&profile)
-                .spawn()?
+            Command::new(&cli).arg("connect").arg(&profile).spawn()?
         } else {
             Command::new(env!("CARGO_BIN_EXE_axp-tun"))
                 .arg("quic-client")
@@ -1351,11 +1436,13 @@ async fn windows_quic_adapter() -> Result<()> {
             .await??;
             assert!(ping.await??.success());
         }
+        if benchmark_build.is_some() {
+            windows_wintun_udp_latency(&conn).await?;
+        }
         assert!(client.0.try_wait()?.is_none());
         if managed {
-            let cli = env!("CARGO_BIN_EXE_axp");
             assert!(
-                !Command::new(cli)
+                !Command::new(&cli)
                     .args(["tun", "release-guard", "10.241.97.1/30"])
                     .status()?
                     .success()
@@ -1363,6 +1450,7 @@ async fn windows_quic_adapter() -> Result<()> {
             assert!(
                 tokio::task::spawn_blocking({
                     let profile = profile.clone();
+                    let cli = cli.clone();
                     move || Command::new(cli).arg("disconnect").arg(profile).status()
                 })
                 .await??
