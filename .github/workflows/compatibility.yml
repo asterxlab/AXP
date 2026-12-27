@@ -9,6 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  quic-recovery:
+    name: QUIC recovery / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build tunnel binaries
+        run: cargo +stable build --release --locked --bin axp --bin axp-server --bin axp-client
+      - name: Compare three QUIC recovery strategies on the same fault
+        run: |
+          set -o pipefail
+          if ! command -v nft; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+          sudo python3 -B .github/quic-recovery.py | tee target/quic-recovery-comparison.jsonl
+          test "$(grep -c '^{"scenario": "quic_recovery_comparison"' target/quic-recovery-comparison.jsonl)" -eq 6
+          while IFS= read -r row; do
+            printf '::notice title=QUIC recovery comparison::%s\n' "$row"
+          done < target/quic-recovery-comparison.jsonl
+      - name: Retain comparison samples
+        if: always() && hashFiles('target/quic-recovery-comparison.jsonl') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quic-recovery-comparison-${{ matrix.runner }}
+          path: target/quic-recovery-comparison.jsonl
+          retention-days: 7
+
   verify:
     name: AXP / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
@@ -104,20 +139,6 @@ jobs:
       - name: Test native service lifecycle
         timeout-minutes: 3
         run: python .github/service.py
-      - name: Compare three QUIC recovery strategies on the same fault
-        if: runner.os == 'Linux'
-        timeout-minutes: 4
-        run: |
-          if ! command -v nft; then
-            sudo apt-get update
-            sudo apt-get install -y nftables
-          fi
-          set -o pipefail
-          sudo python3 -B .github/quic-recovery.py | tee target/quic-recovery-comparison.jsonl
-          test "$(grep -c '^{"scenario": "quic_recovery_comparison"' target/quic-recovery-comparison.jsonl)" -eq 6
-          while IFS= read -r row; do
-            printf '::notice title=QUIC recovery comparison::%s\n' "$row"
-          done < target/quic-recovery-comparison.jsonl
       - name: Verify AXP-IP with ping and HTTP through two TUN interfaces
         if: runner.os == 'Linux'
         timeout-minutes: 6
@@ -244,7 +265,6 @@ jobs:
             target/transport-resource-comparison.jsonl
             target/transport-stream-comparison.jsonl
             target/network-recovery.jsonl
-            target/quic-recovery-comparison.jsonl
             target/network-fault-replay.json
             target/transport-setup-metrics.txt
             target/quic-delivery-metrics.txt

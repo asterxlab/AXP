@@ -142,7 +142,7 @@ def run_case(binary, strategy, trial):
 
         verify_access()
         probe = stack.enter_context(process(ns(client, "ping", "-D", "-n", "-s", str(PAYLOAD),
-                                                "-i", "0.2", "-c", "55", "-w", "14", SERVER_IP), trace))
+                                                "-i", "0.2", "-c", "55", "-W", "2", SERVER_IP), trace))
         wait_log(trace, r"icmp_seq=\d+.*time[=<]", probe)
         old_port = client_udp_port(client, worker)
         outage = time.time_ns() // 1_000_000
@@ -178,7 +178,7 @@ table ip axp_recovery {{
         assert sent == 55 and duplicates == 0 and 0 < received <= sent, trace.read_text()
         assert health.read_text().count("AXP QUIC adapter ready") == (1 if migration else 2)
         assert output("ip", "-n", client, "-o", "link", "show", "recovery0").split(":", 1)[0] == adapter
-        run(*ns(client, binary / "axp", "disconnect", profile))
+        run(*ns(client, binary / "axp", "disconnect", profile), stdout=subprocess.DEVNULL)
         assert worker.wait(timeout=8) == 0, health.read_text()
         return dict(scenario="quic_recovery_comparison", strategy=strategy, trial=trial,
                     interval_ms=INTERVAL_MS, outage_to_echo_ms=first - outage,
