@@ -5,7 +5,7 @@ use crate::{
 };
 use axp_core::ip::{
     MTU,
-    quic::{ALPN, Delivery, Payload, StreamPacket},
+    quic::{ALPN, DATAGRAM_ALPN, DATAGRAM_MTU, Delivery, Payload, StreamPacket},
 };
 use quinn::{
     Connection, Endpoint, TransportConfig,
@@ -99,6 +99,7 @@ pub struct ProfileOptions {
     congestion: CongestionControl,
     idle_seconds: u32,
     migration: bool,
+    datagram_only: bool,
 }
 
 impl ProfileOptions {
@@ -130,7 +131,20 @@ impl ProfileOptions {
             congestion,
             idle_seconds,
             migration,
+            datagram_only: false,
         })
+    }
+
+    pub fn require_datagrams(mut self, required: bool, ipv6: bool) -> Result<Self> {
+        if required && ipv6 {
+            return Err("required_delivery=datagram currently supports IPv4 profiles only".into());
+        }
+        self.datagram_only = required;
+        Ok(self)
+    }
+
+    pub fn datagram_mtu(self) -> Option<usize> {
+        self.datagram_only.then_some(DATAGRAM_MTU)
     }
 }
 
@@ -140,6 +154,7 @@ impl From<CongestionControl> for ProfileOptions {
             congestion,
             idle_seconds: 30,
             migration: false,
+            datagram_only: false,
         }
     }
 }
@@ -169,7 +184,7 @@ fn transport(options: ProfileOptions) -> Arc<TransportConfig> {
 }
 
 pub fn server_config(mut tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig> {
-    Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
+    Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec(), DATAGRAM_ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(transport(CongestionControl::default().into()));
     Ok(config)
@@ -191,17 +206,55 @@ pub fn client_with_congestion(
     client_with_options(addr, tls, congestion.into())
 }
 
-fn client_with_options(
+pub(crate) fn client_with_options(
     addr: SocketAddr,
     mut tls: Arc<rustls::ClientConfig>,
     options: ProfileOptions,
 ) -> Result<Endpoint> {
-    Arc::make_mut(&mut tls).alpn_protocols = vec![ALPN.to_vec()];
+    let alpn = if options.datagram_only {
+        DATAGRAM_ALPN
+    } else {
+        ALPN
+    };
+    Arc::make_mut(&mut tls).alpn_protocols = vec![alpn.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     config.transport_config(transport(options));
     let mut endpoint = Endpoint::client(addr)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
+}
+
+fn datagram_only(conn: &Connection) -> bool {
+    conn.handshake_data()
+        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .is_some_and(|data| data.protocol.as_deref() == Some(DATAGRAM_ALPN))
+}
+
+pub(crate) fn validate_datagram_profile(conn: &Connection, options: ProfileOptions) -> Result<()> {
+    if options.datagram_only && !datagram_only(conn) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "peer did not negotiate DATAGRAM-only AXP",
+        )
+        .into());
+    }
+    if options.datagram_only {
+        validate_datagram_capacity(conn)?;
+    }
+    Ok(())
+}
+
+fn validate_datagram_capacity(conn: &Connection) -> Result<()> {
+    if conn
+        .max_datagram_size()
+        .is_none_or(|limit| limit < DATAGRAM_MTU)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "required_delivery=datagram needs a negotiated QUIC DATAGRAM payload of at least 1100 bytes",
+        ).into());
+    }
+    Ok(())
 }
 
 fn route_source(bind: SocketAddr, peer: SocketAddr) -> io::Result<SocketAddr> {
@@ -277,6 +330,21 @@ pub async fn send(conn: &Connection, payload: Payload<'_>) -> Result<Delivery> {
         return Ok(Delivery::Datagram);
     }
     send_stream(conn, payload.bytes()).await
+}
+
+fn datagram_packet(payload: Payload<'_>) -> bool {
+    matches!(payload, Payload::V4(_)) && payload.bytes().len() <= DATAGRAM_MTU
+}
+
+fn parse_datagram(data: &[u8], strict: bool) -> io::Result<Payload<'_>> {
+    let packet = Payload::parse(data)?;
+    if strict && !datagram_packet(packet) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid AXP DATAGRAM-only packet",
+        ));
+    }
+    Ok(packet)
 }
 
 async fn send_stream(conn: &Connection, bytes: &[u8]) -> Result<Delivery> {
@@ -376,6 +444,10 @@ async fn pump_reserved(
 ) -> Result<()> {
     use std::task::{Context, Poll, Waker};
 
+    let strict = datagram_only(&conn);
+    if strict {
+        validate_datagram_capacity(&conn)?;
+    }
     let mut pending = Pending::default();
     pending.report = report;
     let pending = Arc::new(pending);
@@ -390,7 +462,7 @@ async fn pump_reserved(
         tokio::select! {
             data=conn.read_datagram()=>{
                 let data=data?;
-                write(Payload::parse(&data)?.bytes())?;
+                write(parse_datagram(&data, strict)?.bytes())?;
                 // Drain only ready packets, then let other branches compete
                 // again even when the DATAGRAM receive queue stays full.
                 for _ in 1..DATAGRAM_RECEIVE_BATCH {
@@ -399,11 +471,15 @@ async fn pump_reserved(
                         break;
                     };
                     let data = data?;
-                    write(Payload::parse(&data)?.bytes())?;
+                    write(parse_datagram(&data, strict)?.bytes())?;
                 }
             }
             stream=conn.accept_uni(),if inbound.len()<QUIC_STREAMS as usize=>{
                 let stream=stream?;
+                if strict {
+                    conn.close(1u32.into(), b"unexpected AXP stream");
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "stream in AXP DATAGRAM-only session").into());
+                }
                 pending.inbound_streams.fetch_add(1,Relaxed);
                 let work=pending.clone();
                 inbound.spawn(collect(stream,work));
@@ -433,7 +509,9 @@ async fn pump_reserved(
                     };
                     let Some(bytes)=buf.get(..n) else {continue};
                     let Ok(packet)=Payload::parse(bytes) else {continue};
+                    if strict && !datagram_packet(packet) {continue;}
                     if try_datagram(&conn,packet,&mut queue_was_full)? {continue;}
+                    if strict {continue;}
                     // A stream owns the adapter buffer until its write completes.
                     let next = spare_send_buffers.pop().unwrap_or_else(|| Box::new([0; MTU]));
                     let owned = std::mem::replace(&mut buf, next);
@@ -612,6 +690,11 @@ impl Managed {
         activate: impl Fn(&Connection) -> Result<()>,
         options: ProfileOptions,
     ) -> Result<()> {
+        if options.datagram_only && (independent || self.dual || tcp.is_some()) {
+            return Err(
+                "DATAGRAM-only delivery requires IPv4 QUIC without stream or TCP fallback".into(),
+            );
+        }
         if independent && tcp.is_some() {
             return Err("independent delivery cannot fall back to TCP".into());
         }
@@ -734,6 +817,7 @@ impl Managed {
                         Err(_) if automatic => return Ok(Outcome::TryTcp),
                         result => result??,
                     };
+                    validate_datagram_profile(&conn, options)?;
                     let reserved = if independent {
                         reserve_independent(&conn)?
                     } else {

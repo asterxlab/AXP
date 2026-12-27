@@ -831,6 +831,34 @@ ip netns exec "$client" "$bin/axp" disconnect "$work/auto"
 wait "$managed"
 echo 'Linux automatic QUIC selection and TCP fallback passed'
 rm "$work/auto"
+ip -n "$server" -4 addr add 10.96.12.2/30 dev axp0
+cat >"$work/datagram-profile" <<EOF
+interface=axpdg
+identity=client
+address=10.96.12.1/30
+routes=10.96.12.2/32
+server=10.93.0.2:9382
+transport=quic
+required_delivery=datagram
+reconnect=off
+EOF
+ip netns exec "$client" "$bin/axp" probe-profile "$work/datagram-profile" |
+    grep -F 'transport=quic status=reachable'
+ip netns exec "$client" "$bin/axp" connect "$work/datagram-profile" >"$work/client.log" 2>&1 &
+managed=$!
+pids+=("$managed")
+for i in {1..80}; do
+    grep -q 'QUIC adapter ready' "$work/client.log" && break
+    kill -0 "$managed" || { cat "$work/client.log"; exit 1; }
+    sleep .1
+done
+grep -F 'QUIC adapter ready' "$work/client.log"
+ip -n "$client" -o link show axpdg | grep -F 'mtu 1100 '
+ip netns exec "$client" ping -4 -M do -s 1072 -c 1 -W 2 10.96.12.2
+ip netns exec "$client" "$bin/axp" disconnect "$work/datagram-profile"
+wait "$managed"
+ip -n "$server" -4 addr del 10.96.12.2/30 dev axp0
+rm -f "$work"/datagram-profile*
 kill "$qs"
 wait "$qs" || true
 rm "$work/dual" "$work/bad6" "$work/error6"

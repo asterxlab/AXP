@@ -1321,6 +1321,90 @@ async fn independent_profile_checks_initial_peer_credit_before_reading() -> Resu
     Ok(())
 }
 
+#[tokio::test]
+async fn required_datagram_negotiates_before_adapter_and_discards_oversize_packets() -> Result<()> {
+    use axp_lab::transport::{Failure, classify};
+    use std::sync::Arc;
+
+    for datagrams in [false, true] {
+        let (cc, sc) = tls::configs(false, false)?;
+        let mut config = quic::server_config(sc)?;
+        if !datagrams {
+            let mut transport = quinn::TransportConfig::default();
+            transport.datagram_receive_buffer_size(None);
+            config.transport_config(Arc::new(transport));
+        }
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
+        let managed = quic::Managed {
+            endpoint: server.local_addr()?,
+            tls: cc,
+            name: "axp.test".into(),
+            dual: false,
+            reconnect: false,
+        };
+        let options = quic::ProfileOptions::from(quic::CongestionControl::default())
+            .require_datagrams(true, false)?;
+        let task = tokio::task::spawn_blocking(move || {
+            let mut index = 0;
+            managed.drive_managed(
+                |buf| {
+                    assert!(datagrams, "adapter read before DATAGRAM validation");
+                    let len = match index {
+                        0 => ip::quic::DATAGRAM_MTU + 1,
+                        1 => ip::quic::DATAGRAM_MTU,
+                        _ => return Ok(0),
+                    };
+                    index += 1;
+                    buf[..len].copy_from_slice(&packet(len, false));
+                    Ok(len)
+                },
+                |_| panic!("unexpected incoming packet"),
+                || Ok(false),
+                None::<fn() -> Result<()>>,
+                None,
+                false,
+                |_| {
+                    assert!(datagrams, "adapter activated before DATAGRAM validation");
+                    Ok(())
+                },
+                options,
+            )
+        });
+        let peer = timeout(Duration::from_secs(5), async {
+            server.accept().await.unwrap().await
+        })
+        .await?;
+        if datagrams {
+            let peer = peer?;
+            let handshake = peer
+                .handshake_data()
+                .unwrap()
+                .downcast::<quinn::crypto::rustls::HandshakeData>()
+                .unwrap();
+            assert_eq!(handshake.protocol.as_deref(), Some(ip::quic::DATAGRAM_ALPN));
+            let expected = packet(ip::quic::DATAGRAM_MTU, false);
+            assert_eq!(
+                &timeout(Duration::from_secs(5), peer.read_datagram()).await??[..],
+                expected
+            );
+            assert!(
+                timeout(Duration::from_millis(100), peer.accept_uni())
+                    .await
+                    .is_err()
+            );
+            peer.close(0u32.into(), b"done");
+        }
+        let error = timeout(Duration::from_secs(5), task).await??.unwrap_err();
+        if datagrams {
+            assert_eq!(classify(error.as_ref()), Failure::RemoteClose);
+        } else {
+            assert_eq!(classify(error.as_ref()), Failure::Protocol);
+            assert!(error.to_string().contains("required_delivery=datagram"));
+        }
+    }
+    Ok(())
+}
+
 // AXP-IP 0.1–0.4 only carry IPv4. Version 0.5 negotiates dual stack.
 fn tls_versions(ipv6: bool) -> Vec<Vec<u8>> {
     let mut versions = if ipv6 { vec![] } else { ip::protocols() };

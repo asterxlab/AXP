@@ -4,6 +4,8 @@ use super::{MTU, Packet, PacketV6};
 use std::io;
 
 pub const ALPN: &[u8] = b"axp-ip-quic/0.1";
+pub const DATAGRAM_ALPN: &[u8] = b"axp-ip-quic-datagram/0.1";
+pub const DATAGRAM_MTU: usize = 1100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {

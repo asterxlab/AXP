@@ -49,12 +49,22 @@ The server matches the authenticated leaf certificate against the current regist
 ### Transport requirements
 
 Managed Linux and Windows clients accept `required_delivery=any` (default),
-`ordered` (TCP byte stream) or `independent` (QUIC independent streams).
+`ordered` (TCP byte stream), `independent` (QUIC independent streams) or
+`datagram` (QUIC DATAGRAM only).
 Automatic selection accepts only `any` since it may fall back to TCP.
 The check runs before adapter creation. Independent stream support does
 not force every packet onto a stream. QUIC can still use unreliable
 datagrams when the negotiated path allows it. Both transports cap AXP-IP
 packets at 1400 bytes.
+
+For an IPv4-only profile, use `transport=quic` with
+`required_delivery=datagram`. Both peers must negotiate
+`axp-ip-quic-datagram/0.1` and support a DATAGRAM payload of at least 1100 bytes.
+Each DATAGRAM carries one IPv4 packet. The client sets the tunnel MTU to 1100
+and the profile probe checks the same capability before reporting reachability.
+The sender drops packets above this limit or the current path limit, and drops
+packets when the DATAGRAM queue cannot admit them. A stream in this mode closes
+the session. Existing QUIC profiles continue to negotiate `axp-ip-quic/0.1`.
 
 TCP connection setup and the TLS handshake each have a five-second budget.
 Managed clients check for cancellation between TLS socket operations with

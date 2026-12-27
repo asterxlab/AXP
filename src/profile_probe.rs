@@ -33,6 +33,24 @@ pub fn run_with_security(
     mode: tcp::Mode,
     security: Option<&ProbeSecurity>,
 ) -> Result<()> {
+    run_with_options(
+        profile,
+        targets,
+        transport,
+        mode,
+        security,
+        quic::CongestionControl::default().into(),
+    )
+}
+
+pub fn run_with_options(
+    profile: &Path,
+    targets: &[failover::Target],
+    transport: Transport,
+    mode: tcp::Mode,
+    security: Option<&ProbeSecurity>,
+    options: quic::ProfileOptions,
+) -> Result<()> {
     if targets.len() > MAX_TARGETS {
         return Err("probe-profile supports at most four configured servers".into());
     }
@@ -48,9 +66,9 @@ pub fn run_with_security(
         let started = Instant::now();
         let (used, result) = match transport {
             Transport::Tcp => ("tcp", tcp_probe(target, mode, ATTEMPT)),
-            Transport::Quic => ("quic", quic_probe(target, ATTEMPT)),
+            Transport::Quic => ("quic", quic_probe(target, ATTEMPT, options)),
             Transport::Auto => {
-                let result = quic_probe(target, ATTEMPT / 2);
+                let result = quic_probe(target, ATTEMPT / 2, options);
                 if result
                     .as_ref()
                     .err()
@@ -162,7 +180,11 @@ fn tcp_probe(
     result.map(|(connection, _)| ConnectionSecurity::tcp(&connection))
 }
 
-fn quic_probe(target: &failover::Target, budget: Duration) -> Result<ConnectionSecurity> {
+fn quic_probe(
+    target: &failover::Target,
+    budget: Duration,
+    options: quic::ProfileOptions,
+) -> Result<ConnectionSecurity> {
     use rustls::pki_types::ServerName;
     let name = match &target.config.1 {
         ServerName::DnsName(name) => name.as_ref(),
@@ -177,9 +199,16 @@ fn quic_probe(target: &failover::Target, budget: Duration) -> Result<ConnectionS
             } else {
                 "[::]:0"
             };
-            let endpoint = quic::client(bind.parse()?, target.config.0.clone())?;
+            let address = bind.parse()?;
+            let tls = target.config.0.clone();
+            let endpoint = if options.datagram_mtu().is_some() {
+                quic::client_with_options(address, tls, options)?
+            } else {
+                quic::client(address, tls)?
+            };
             let connection =
                 tokio::time::timeout(budget, endpoint.connect(target.address, name)?).await??;
+            quic::validate_datagram_profile(&connection, options)?;
             let security = ConnectionSecurity::established_quic(&connection, &target.config.0);
             connection.close(0u32.into(), b"probe complete");
             let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;

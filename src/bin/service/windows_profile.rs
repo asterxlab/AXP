@@ -117,7 +117,8 @@ impl Profile {
             fields.remove("quic_idle_timeout"),
             fields.remove("quic_migration"),
             transport,
-        )?;
+        )?
+        .require_datagrams(requirement == Some("datagram"), address6.is_some())?;
         let mtu = transport.profile_mtu(fields.remove("mtu"), address6.is_some())?;
         let selection = failover::Selection::parse(fields.remove("server_selection"))?;
         let quality_history =
@@ -242,12 +243,13 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
     };
     if command == "probe-profile" {
         let _exclusive = Event::open(id, "probe", true)?;
-        return axp_lab::profile_probe::run_with_security(
+        return axp_lab::profile_probe::run_with_options(
             &path,
             &targets,
             profile.transport,
             mode,
             security.as_ref(),
+            profile.quic_options,
         );
     }
     let done = Event::open(id, "done", true)?;
@@ -272,7 +274,10 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                 profile.endpoint,
                 guard.as_ref(),
                 profile.address6,
-                profile.mtu.unwrap_or(axp_core::ip::MTU),
+                profile
+                    .mtu
+                    .or(profile.quic_options.datagram_mtu())
+                    .unwrap_or(axp_core::ip::MTU),
             )
         })
     };

@@ -222,11 +222,14 @@ fn managed_profile_check_validates_transport_address_and_routes() {
     for (transport, delivery, accepted) in [
         ("tcp", "ordered", true),
         ("quic", "independent", true),
+        ("quic", "datagram", true),
         ("auto", "any", true),
         ("tcp", "independent", false),
         ("quic", "ordered", false),
         ("auto", "independent", false),
         ("auto", "ordered", false),
+        ("tcp", "datagram", false),
+        ("auto", "datagram", false),
     ] {
         let result = check(
             "10.0.0.1/30",

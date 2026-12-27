@@ -156,10 +156,11 @@ impl Transport {
             None | Some("any") => Ok(mode),
             Some("ordered") if caps.ordered_bytes => Ok(mode),
             Some("independent") if caps.independent_streams > 1 => Ok(mode),
-            Some("ordered" | "independent") => {
+            Some("datagram") if caps.opportunistic_datagrams => Ok(mode),
+            Some("ordered" | "independent" | "datagram") => {
                 Err("transport cannot guarantee required_delivery".into())
             }
-            _ => Err("required_delivery must be any, ordered or independent".into()),
+            _ => Err("required_delivery must be any, ordered, independent or datagram".into()),
         }
     }
 }

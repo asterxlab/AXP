@@ -377,6 +377,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         _ => return Err("address6 and routes6 must be configured together".into()),
     };
     let dual = ipv6.is_some();
+    let quic_options = quic_options.require_datagrams(requirement == Some("datagram"), dual)?;
     let mtu = transport.profile_mtu(fields.remove("mtu"), dual)?;
     if mtu.is_none() && transport != Transport::Quic {
         super::linux::environment_mtu(dual)?;
@@ -487,12 +488,13 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
         let address =
             SocketAddr::from_abstract_name(format!("axp.probe.{}.{}", meta.dev(), meta.ino()))?;
         let _exclusive = UnixListener::bind_addr(&address)?;
-        return axp_lab::profile_probe::run_with_security(
+        return axp_lab::profile_probe::run_with_options(
             &path,
             &targets,
             transport,
             tcp_mode,
             security.as_ref(),
+            quic_options,
         );
     }
     let control = UnixListener::bind_addr(&address)?;
@@ -528,7 +530,8 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                 let device = super::linux::configured_with_mtu(
                     interface,
                     cidr,
-                    mtu.unwrap_or(axp_core::ip::MTU),
+                    mtu.or(quic_options.datagram_mtu())
+                        .unwrap_or(axp_core::ip::MTU),
                 )?;
                 if protect {
                     worker_guard.install(
