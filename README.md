@@ -195,7 +195,7 @@ cargo run --release --locked --bin axp-lab -- soak 120 8 --csv target/resources.
 | Verified experiment | What it measured |
 | --- | --- |
 | [Matched QUIC recovery comparison](https://github.com/asterxlab/AXP/actions/runs/52044323365) | On isolated Linux x64 and ARM64 links with a blocked old UDP socket and a usable new path, migration reached the first valid reply in 0.955–0.977 s. Standby recovery took 5.338–5.342 s and a same-server reconnect took 6.154–6.163 s. Both reconnect cases were configured with a 5 s idle timeout. |
-| [Short QUIC packets alongside bulk stream traffic](https://github.com/asterxlab/AXP/actions/runs/52046259687) | Loopback runs reported p95 for 64 short packets while sending 1,024 bulk packets over streams. The output includes received, expired and bulk counts for DATAGRAM and independent stream delivery. |
+| [Short packets alongside bulk traffic](https://github.com/asterxlab/AXP/actions/runs/52048225593) | A matched loopback workload compares ordered TCP/TLS, independent QUIC streams and QUIC DATAGRAM. Each mode offers 64 short packets alongside 1,024 bulk packets. The report includes p95 for received probes, plus expired and missing counts. |
 | [Hybrid peer lifecycle](https://github.com/asterxlab/AXP/actions/runs/51972213610) | A 12-second isolated Linux run sampled server CPU, RSS, threads and file descriptors while repeatedly performing hybrid handshakes, reconnecting and revoking peers. |
 
 These are measured lab workloads. Reproduce the comparisons on links and hardware representative of a deployment before making performance claims.
