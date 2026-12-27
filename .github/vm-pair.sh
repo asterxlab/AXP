@@ -2,17 +2,19 @@
 # Prepare private initramfs images. QEMU itself runs without privileges.
 set -euo pipefail
 mode=${1:-pair}
-case "$mode" in pair|failover|handoff) ;; *) exit 2 ;; esac
+case "$mode" in pair|failover|handoff|handoff-image) ;; *) exit 2 ;; esac
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 bin=$(realpath target/release)
 kernel=$(uname -r)
 sudo cat "/boot/vmlinuz-$kernel" > "$work/kernel"
-"$bin/axp-client" init-peer "$work/client"
-"$bin/axp-server" init-peer "$work/server"
-cp "$work/server/server.cert" "$work/client/"
-cp "$work/client/client.cert" "$work/server/"
+if [[ "$mode" != handoff-image ]]; then
+    "$bin/axp-client" init-peer "$work/client"
+    "$bin/axp-server" init-peer "$work/server"
+    cp "$work/server/server.cert" "$work/client/"
+    cp "$work/client/client.cert" "$work/server/"
+fi
 roles=(client server)
 if [[ "$mode" == failover ]]; then
     "$bin/axp-server" init-peer "$work/backup"
@@ -29,8 +31,13 @@ if [[ "$mode" == handoff ]]; then
     python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(251)) * 137)' > "$work/source.bin"
 fi
 cp "$(command -v busybox)" "$root/bin/busybox"
-commands=("$bin/axp-tun" "$(command -v ip)" "$(command -v ping)")
-if [[ "$mode" == handoff ]]; then commands+=("$bin/axp-handoff-server" "$bin/axp-handoff-upload"); fi
+commands=("$(command -v ip)")
+if [[ "$mode" == handoff-image ]]; then
+    commands+=("$bin/axp-handoff-server" "$bin/axp-handoff-upload")
+else
+    commands+=("$bin/axp-tun" "$(command -v ping)")
+    if [[ "$mode" == handoff ]]; then commands+=("$bin/axp-handoff-server" "$bin/axp-handoff-upload"); fi
+fi
 for command in "${commands[@]}"; do
     cp "$command" "$root/bin/"
     ldd "$command" | awk '/=> \// {print $3} $1 ~ /^\// {print $1}' |
@@ -52,6 +59,13 @@ for driver in virtio_pci virtio_net tun; do
         echo "insmod /$name" >> "$root/modules"
     done
 done
+if [[ "$mode" == handoff-image ]]; then
+    output=$(realpath -m "${2:?expected output directory}")
+    mkdir -p "$output"
+    cp "$work/kernel" "$output/kernel"
+    (cd "$root"; find . -print0 | cpio --null -o -H newc --quiet) > "$output/guest.img"
+    exit
+fi
 for role in "${roles[@]}"; do
     echo "$role" > "$root/role"
     mv "$work/$role" "$root/identity"

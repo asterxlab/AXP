@@ -8,6 +8,31 @@ mount -t devtmpfs devtmpfs /dev
 trap 'echo GUEST_FAILED; poweroff -f' EXIT
 . /modules
 role=$(cat /role)
+if [ -f /windows-handoff ]; then
+    umask 077
+    ip link set lo up
+    ip addr add 10.0.2.15/24 dev eth0
+    ip link set eth0 up
+    job=01010101010101010101010101010101
+    echo "BOOT $role $(cat /proc/sys/kernel/random/boot_id)"
+    if [ "$role" = server ]; then
+        axp-handoff-server init "$job" /tmp/handoff.journal
+        axp-handoff-server serve /identity 10.0.2.15:9395 "$job" /tmp/handoff.journal &
+        pid=$!
+        read -r command < /dev/ttyS0
+        test "$command" = export
+        kill "$pid"
+        wait "$pid" || true
+        axp-handoff-server export "$job" /tmp/handoff.journal > /tmp/handoff.out
+        echo "HANDOFF_DIGEST $(sha256sum /tmp/handoff.out | cut -d ' ' -f1)"
+    else
+        endpoint="10.0.2.2:$(cat /host-port)"
+        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin --max-chunks 1
+        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin
+    fi
+    echo "PASS $role windows-handoff"
+    while :; do sleep 1; done
+fi
 if [ -f /failover ]; then
     umask 077
     ip link set lo up

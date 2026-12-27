@@ -1,0 +1,64 @@
+name: Application handoff across Windows and Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/handoff-cross-os.yml'
+      - '.github/vm-init.sh'
+      - '.github/vm-pair.sh'
+      - '.github/windows-handoff-guest.py'
+      - 'src/bin/axp-handoff-*.rs'
+      - 'src/transport_handoff.rs'
+      - 'src/handoff_journal.rs'
+      - 'axp-core/src/handoff*.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox-static cpio zstd
+      - run: cargo +stable build --release --locked --bin axp-handoff-server --bin axp-handoff-upload
+      - run: bash .github/vm-pair.sh handoff-image target/handoff-linux-guest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: handoff-linux-guest
+          path: target/handoff-linux-guest/
+          if-no-files-found: error
+          retention-days: 3
+  handoff:
+    needs: image
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: handoff-linux-guest
+          path: target/handoff-linux-guest
+      - name: Install QEMU
+        shell: pwsh
+        run: |
+          winget install --exact --id SoftwareFreedomConservancy.QEMU --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
+      - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
+      - name: Verify both application handoff roles
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $qemu = Join-Path $env:ProgramFiles 'QEMU/qemu-system-x86_64.exe'
+          & $qemu --version
+          python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest 2>&1 | Tee-Object target/handoff-cross-os.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = @(Select-String -LiteralPath target/handoff-cross-os.log -Pattern '^HANDOFF .* bytes=34387 sha256=[0-9a-f]{64}$')
+          if ($rows.Count -ne 2) { throw 'Expected both application handoff roles' }
+          foreach ($row in $rows) { Write-Output "::notice title=Cross-OS application handoff::$($row.Line)" }
