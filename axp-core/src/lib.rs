@@ -1,4 +1,4 @@
-//! AXP/0.2 benchmark frames. Only synthetic echo traffic is supported.
+//! Wire contracts for AXP Lab probes, AXP-IP and expiring application datagrams.
 mod endpoint;
 mod error;
 mod frame;
