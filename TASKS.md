@@ -99,6 +99,8 @@ Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mứ
 
 **AXP-62 giới hạn 8 lượt bắt tay đang chờ cho mỗi listener nhiều peer trên Linux.** Tại `ec0f391`, TCP tách lượt bắt tay khỏi phiên đã xác thực và trả chỗ khi bước TLS kết thúc. Bài kiểm tra Linux x64 và ARM64 mở 8 kết nối TCP chờ TLS, xác nhận kết nối thứ 9 bị đóng, rồi xác nhận listener nhận lại kết nối và phục vụ IPv6 qua TUN sau khi có chỗ trống. Còn bài chạy tải 24 giờ và ngân sách CPU/RSS, mô tả tệp. [Triển khai](src/bin/service/tun_peers.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51935156812)
 
+QUIC cũng có giới hạn trước khi ứng dụng nhận lượt bắt tay. Quinn giữ tối đa 32 lượt chờ và tối đa 128 KiB dữ liệu bổ sung, với giới hạn 8 KiB trên mỗi lượt. Listener nhiều peer giữ tối đa tám lượt bắt tay đang chạy. Khi hết chỗ cho worker đã xác thực, peer nhận tín hiệu có thể thử lại theo chính sách kết nối hiện có. [Giới hạn QUIC](src/quic.rs) · [Listener nhiều peer](src/bin/service/quic_peers.rs)
+
 Bài thử QUIC hybrid ghi tài nguyên của tiến trình server khi phiên đang gửi probe, sau khi ngắt và thu hồi, và sau lần kết nối phục hồi cuối. Ngân sách sau khi tải dừng dùng mốc idle của chu kỳ đầu, với tối đa thêm 8 MiB RSS, hai luồng và không thêm mô tả tệp. Báo cáo JSON ghi đỉnh lấy mẫu, chênh lệch lúc idle và CPU trung bình tính theo phần trăm một lõi. CI chạy ngắn trên Linux x64 và ARM64. Để chạy đủ 24 giờ trên máy Linux có TUN và `ip netns`, dùng đúng bộ binary `pqc-lab` vừa dựng và lưu stdout. [Bài chạy](.github/tun-peer-soak.py) · [CI](.github/workflows/pqc-lab.yml)
 
 ```bash

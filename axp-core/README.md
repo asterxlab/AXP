@@ -164,6 +164,10 @@ settings exchange deadline. Both peers read a four-byte rejection directly.
 Version 0.5 rejects a negotiated MTU below 1280 before sending ACCEPT.
 
 QUIC allows 32 incoming unidirectional streams and zero bidirectional streams.
+Before application admission, the QUIC listener queues up to 32 incoming
+attempts and buffers up to 8 KiB of additional data per attempt and 128 KiB
+in total. These byte limits exclude each attempt's first packet. The Linux
+multi-peer listener separately allows up to eight handshakes in progress.
 The packet pump tracks up to 32 stream tasks per direction. Each receive
 stream has a 2048-byte window. Connection send and receive windows and each
 datagram queue are 64 KiB apiece. The packet collector still limits a record

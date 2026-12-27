@@ -166,13 +166,13 @@ pub(super) fn serve(
             let mut sessions = JoinSet::new();
             // Administrative socket reads and interface provisioning can block.
             // Keep them off the thread driving all QUIC connections.
-            let (tx,mut registry)=tokio::sync::watch::channel(current.peers.clone());
-            let dir=dir.to_path_buf();
-            let manifest=manifest.to_path_buf();
-            let listener=endpoint.clone();
-            let mut admin=tokio::task::spawn_blocking(move || -> Result<()> {
+            let (tx, mut registry) = tokio::sync::watch::channel(current.peers.clone());
+            let dir = dir.to_path_buf();
+            let manifest = manifest.to_path_buf();
+            let listener = endpoint.clone();
+            let mut admin = tokio::task::spawn_blocking(move || -> Result<()> {
                 while !tx.is_closed() {
-                    update(&control,&dir,&manifest,&mut current,|next|{
+                    update(&control, &dir, &manifest, &mut current, |next| {
                         tx.send_replace(next.peers.clone());
                         listener.set_server_config(next.quic_config.clone());
                     })?;
@@ -185,14 +185,24 @@ pub(super) fn serve(
                     result=&mut admin=>return result?,
                     incoming=endpoint.accept()=>{
                         let incoming=incoming.ok_or("QUIC listener closed")?;
-                        if pending.len()>=MAX_PENDING_HANDSHAKES || registry.borrow().is_empty(){incoming.refuse();continue;}
+                        if pending.len() >= MAX_PENDING_HANDSHAKES || registry.borrow().is_empty() {
+                            incoming.refuse();
+                            continue;
+                        }
                         pending.spawn(async move{timeout(Duration::from_secs(8),incoming).await});
                     }
                     Some(result)=pending.join_next()=>{
                         if let Ok(Ok(Ok(conn)))=result {
                             // A reload can revoke a certificate while its handshake is pending.
-                            if let Ok(peer)=authenticated_peer(&conn,&registry.borrow_and_update()) {
-                                sessions.spawn(session(conn,peer));
+                            let peers = registry.borrow_and_update();
+                            // Retain a bounded allowance for old workers draining after reload
+                            // or reconnect while still rejecting duplicate live peer sessions.
+                            if let Ok(peer) = authenticated_peer(&conn, &peers) {
+                                if sessions.len() >= peers.len() + MAX_PENDING_HANDSHAKES {
+                                    conn.close(quic::PEER_TUN_BUSY.into(), b"session capacity");
+                                } else {
+                                    sessions.spawn(session(conn,peer));
+                                }
                             } else {
                                 conn.close(1u32.into(),b"unregistered");
                             }

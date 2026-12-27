@@ -33,6 +33,9 @@ mod windows_ready;
 
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
+const MAX_QUEUED_HANDSHAKES: usize = 32;
+const QUIC_INITIAL_BUFFER_PER_ATTEMPT: u64 = 8 * 1024;
+const QUIC_INITIAL_BUFFER_TOTAL: u64 = 128 * 1024;
 
 /// Optional readiness notification for a nonblocking packet device.
 #[derive(Default)]
@@ -174,7 +177,7 @@ mod readiness_tests {
     }
 }
 
-/// Application close code for an authorized peer waiting for its TUN queue to drain.
+/// Retryable application close code for an authorized peer waiting for local resources.
 pub const PEER_TUN_BUSY: u32 = 3;
 
 /// Application-level stream work left at shutdown. Excludes datagrams,
@@ -352,7 +355,13 @@ fn server_config_for(
 ) -> Result<quinn::ServerConfig> {
     Arc::make_mut(&mut tls).alpn_protocols = protocols;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(Arc::new(transport));
+    // Bound Quinn's queue before the application accepts an Initial. The
+    // listener's separate limit on in-flight TLS handshakes starts later.
+    config
+        .max_incoming(MAX_QUEUED_HANDSHAKES)
+        .incoming_buffer_size(QUIC_INITIAL_BUFFER_PER_ATTEMPT)
+        .incoming_buffer_size_total(QUIC_INITIAL_BUFFER_TOTAL)
+        .transport_config(Arc::new(transport));
     Ok(config)
 }
 
@@ -366,6 +375,68 @@ pub fn server_config(tls: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConf
 
 pub fn server(addr: SocketAddr, tls: Arc<rustls::ServerConfig>) -> Result<Endpoint> {
     Ok(Endpoint::server(server_config(tls)?, addr)?)
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    async fn connect(client: &Endpoint, server: &Endpoint) -> Result<(Connection, Connection)> {
+        let from = client.local_addr()?;
+        let connecting = client.connect(server.local_addr()?, "axp.test")?;
+        let accepting = async {
+            loop {
+                let incoming = server.accept().await.expect("server endpoint is open");
+                if incoming.remote_address() == from {
+                    return incoming.await;
+                }
+                incoming.refuse();
+            }
+        };
+        Ok(timeout(Duration::from_secs(5), async {
+            tokio::try_join!(connecting, accepting)
+        })
+        .await??)
+    }
+
+    #[tokio::test]
+    async fn incoming_quic_queue_is_bounded_and_recovers() -> Result<()> {
+        let address = "127.0.0.1:0".parse()?;
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+        let queued_client = client(address, client_tls.clone())?;
+        let client = client(address, client_tls)?;
+        let server = server(address, server_tls)?;
+        let (active_client, active_server) = connect(&client, &server).await?;
+
+        // Keep normal incoming connections waiting in Quinn before accepting TLS.
+        let mut attempts = Vec::with_capacity(MAX_QUEUED_HANDSHAKES + 1);
+        let mut queued = Vec::with_capacity(MAX_QUEUED_HANDSHAKES);
+        for _ in 0..MAX_QUEUED_HANDSHAKES {
+            attempts.push(queued_client.connect(server.local_addr()?, "axp.test")?);
+            queued.push(
+                timeout(Duration::from_secs(3), server.accept())
+                    .await?
+                    .unwrap(),
+            );
+        }
+        attempts.push(queued_client.connect(server.local_addr()?, "axp.test")?);
+        assert!(
+            timeout(Duration::from_millis(150), server.accept())
+                .await
+                .is_err()
+        );
+
+        active_client.send_datagram(b"established".to_vec().into())?;
+        let data = timeout(Duration::from_secs(3), active_server.read_datagram()).await??;
+        assert_eq!(&data[..], b"established");
+
+        for incoming in queued {
+            incoming.refuse();
+        }
+        drop(attempts);
+        let (_next, _accepted) = connect(&client, &server).await?;
+        Ok(())
+    }
 }
 
 pub fn client(addr: SocketAddr, tls: Arc<rustls::ClientConfig>) -> Result<Endpoint> {
