@@ -234,6 +234,48 @@ fn control_frames_have_zero_heap_budget() {
     }
 }
 
+#[test]
+fn session_controls_and_adjacent_data_have_zero_heap_budget() {
+    use ip::{duplex::Version, session::Event};
+
+    let packet = [
+        0x45, 0, 0, 20, 0x12, 0x34, 0, 0, 64, 17, 0, 0, 192, 0, 2, 1, 198, 51, 100, 2,
+    ];
+    for (control, code) in [
+        (&[0, 1, 3][..], 3),
+        (&[0, 1, 4][..], 4),
+        (&[0, 2, 5, 2][..], 5),
+    ] {
+        // Exercise framing independently of the separate session state machine.
+        let wire = [&[0, 20][..], &packet, control].concat();
+        for version in [Version::V4, Version::V5] {
+            for chunk in [1, 7, wire.len()] {
+                let (result, bytes) = measured(|| -> io::Result<bool> {
+                    let mut decoder = Decoder::default();
+                    let mut input = Reader {
+                        bytes: &wire,
+                        chunk,
+                        calls: 0,
+                    };
+                    let first = version.read(&mut decoder, &mut input)?;
+                    let data_matches = matches!(first, Event::Traffic(Frame::Data(data)) if data.bytes() == packet);
+                    let second = version.read(&mut decoder, &mut input)?;
+                    let control_matches = matches!(
+                        (code, second),
+                        (3, Event::Close) | (4, Event::Closed) | (5, Event::Error(2))
+                    );
+                    Ok(data_matches && control_matches && input.bytes.is_empty())
+                });
+                assert!(
+                    matches!(result, Ok(true)),
+                    "{version:?} control={code} chunk={chunk}: {result:?}"
+                );
+                assert_eq!(bytes, 0, "{version:?} control={code} chunk={chunk}");
+            }
+        }
+    }
+}
+
 // Allow a bounded allocation for std::io::Error and its diagnostic text.
 // The cap is total requested bytes per call, not retained process memory.
 const ERROR_BUDGET: usize = 256;
