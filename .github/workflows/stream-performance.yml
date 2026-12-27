@@ -6,7 +6,7 @@ on:
         description: Revisions to compare
         type: choice
         default: buffer-reuse
-        options: [buffer-reuse, inline-receive, inline-receive-load, inline-receive-x64]
+        options: [buffer-reuse, buffer-send, inline-receive, inline-receive-load, inline-receive-x64]
   push:
     branches: [main]
     paths:
@@ -39,9 +39,9 @@ jobs:
       RECEIVE_REUSE: 9fc4f5425080652876118c5ac3c66ecf6879d36a
       BEFORE_INLINE: c0f37a31a681310852d35297f3e25f41d6ba4cb0
       INLINE_RECEIVE: c39d4db91d5df9b6a779be3231a4f750243a36b2
-      STREAM_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
-      ALLOCATION_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
-      STREAM_ROUNDS: ${{ inputs.comparison == 'inline-receive-x64' && '4' || startsWith(inputs.comparison, 'inline-receive') && '2' || '1' }}
+      STREAM_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || inputs.comparison == 'buffer-send' && 'BASELINE SEND_REUSE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
+      ALLOCATION_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || inputs.comparison == 'buffer-send' && 'BASELINE SEND_REUSE' || 'SEND_REUSE RECEIVE_REUSE' }}
+      STREAM_ROUNDS: ${{ inputs.comparison == 'inline-receive-x64' && '4' || (startsWith(inputs.comparison, 'inline-receive') || inputs.comparison == 'buffer-send') && '2' || '1' }}
       STREAM_WORKLOADS: ${{ inputs.comparison == 'inline-receive-x64' && 'stream-mtu stream-high-load' || inputs.comparison == 'inline-receive-load' && 'stream-high-load' || 'stream-mtu' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -76,8 +76,16 @@ jobs:
             echo '::error::Expected a distinct axp-tun binary for each revision'
             exit 1
           fi
-      - name: Compare allocation traffic for QUIC stream receive
+      - name: Compare allocation traffic for QUIC streams
+        env:
+          MEASURE_SEND: ${{ inputs.comparison == 'buffer-send' }}
         run: |
+          allocation_test=quic_receive_allocations
+          marker=QUIC_RECEIVE
+          if [[ "$MEASURE_SEND" == true ]]; then
+            allocation_test=quic_send_allocations
+            marker=QUIC_SEND
+          fi
           read -r -a variants <<< "$ALLOCATION_VARIANTS"
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then
             mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
@@ -88,12 +96,12 @@ jobs:
             install -D tests/support/allocation_meter.rs "$source_dir/tests/support/allocation_meter.rs"
             cargo +stable test --release --locked --manifest-path "$source_dir/Cargo.toml" \
               --target-dir "$RUNNER_TEMP/axp-stream-build-$variant" --test session_heap \
-              quic_receive_allocations -- --ignored --exact --nocapture |
+              "$allocation_test" -- --ignored --exact --nocapture |
               tee "target/stream-performance/allocations-$variant.log"
-            test "$(grep -c '^QUIC_RECEIVE ' "target/stream-performance/allocations-$variant.log")" -eq 3
+            test "$(grep -c "^$marker " "target/stream-performance/allocations-$variant.log")" -eq 3
             while IFS= read -r row; do
-              printf '::notice title=QUIC receive allocations::%s %s\n' "$variant" "$row"
-            done < <(grep '^QUIC_RECEIVE ' "target/stream-performance/allocations-$variant.log")
+              printf '::notice title=QUIC stream allocations::%s %s\n' "$variant" "$row"
+            done < <(grep "^$marker " "target/stream-performance/allocations-$variant.log")
           done
       - name: Run each revision on the same private link
         run: |
@@ -157,7 +165,7 @@ jobs:
           retention-days: 7
 
   compare-datagram:
-    if: ${{ !startsWith(inputs.comparison, 'inline-receive') }}
+    if: ${{ !startsWith(inputs.comparison, 'inline-receive') && inputs.comparison != 'buffer-send' }}
     name: DATAGRAM admission / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15

@@ -14,6 +14,80 @@ mod allocation_meter;
 use allocation_meter::{LIVE, OPERATIONS, PEAK, REQUESTED};
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "isolated comparison of QUIC send allocation traffic"]
+async fn quic_send_allocations() -> Result<()> {
+    const PACKETS: usize = 400;
+    const SHORT: usize = 96;
+    let address = "127.0.0.1:0".parse()?;
+    let (cc, mut sc) = tls::configs(false, false)?;
+    std::sync::Arc::make_mut(&mut sc).send_tls13_tickets = 0;
+    let mut server_config = quic::server_config(sc)?;
+    let mut limits = quinn::TransportConfig::default();
+    limits.datagram_receive_buffer_size(None);
+    server_config.transport_config(std::sync::Arc::new(limits));
+    let server = quinn::Endpoint::server(server_config, address)?;
+    let client = quic::client(address, cc)?;
+    let (sender, receiver) =
+        tokio::try_join!(client.connect(server.local_addr()?, "axp.test")?, async {
+            server.accept().await.unwrap().await
+        })?;
+    assert_eq!(sender.max_datagram_size(), None);
+
+    let (packets, mut adapter) = tokio::sync::mpsc::channel::<([u8; ip::MTU], usize)>(1);
+    let pump = tokio::spawn(quic::pump(
+        sender,
+        move |buffer| {
+            let Ok((data, len)) = adapter.try_recv() else {
+                return Ok(0);
+            };
+            buffer[..len].copy_from_slice(&data[..len]);
+            Ok(len)
+        },
+        |_| panic!("unexpected inbound packet"),
+    ));
+    let exchange = async |count: usize| {
+        let mut received = [0; ip::MTU];
+        for index in 0..count {
+            // Follow each full packet with a short one and change the payload.
+            let len = if index % 2 == 0 { ip::MTU } else { SHORT };
+            let mut data = [0; ip::MTU];
+            data[0] = 0x45;
+            data[2..4].copy_from_slice(&(len as u16).to_be_bytes());
+            data[20..len].fill((index % 251) as u8);
+            packets.send((data, len)).await?;
+
+            let mut stream = receiver.accept_uni().await?;
+            stream.read_exact(&mut received[..len]).await?;
+            assert_eq!(&received[..len], &data[..len]);
+            assert_eq!(stream.read(&mut [0]).await?, None, "bytes after packet");
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        exchange(40).await?;
+        let payload_bytes = (ip::MTU + SHORT) * (PACKETS / 2);
+        for cycle in 1..=3 {
+            let calls = OPERATIONS.load(Relaxed);
+            let requested = REQUESTED.load(Relaxed);
+            let live = LIVE.load(Relaxed);
+            PEAK.store(live, Relaxed);
+            exchange(PACKETS).await?;
+            println!(
+                "QUIC_SEND cycle={cycle} packets={PACKETS} payload_bytes={payload_bytes} operations={} requested_bytes={} peak_delta_bytes={}",
+                OPERATIONS.load(Relaxed) - calls,
+                REQUESTED.load(Relaxed) - requested,
+                PEAK.load(Relaxed).saturating_sub(live)
+            );
+        }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    pump.abort();
+    assert!(pump.await.unwrap_err().is_cancelled());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "isolated comparison of QUIC receive allocation traffic"]
 async fn quic_receive_allocations() -> Result<()> {
     const PACKETS: usize = 400;
