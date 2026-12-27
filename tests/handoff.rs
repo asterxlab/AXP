@@ -94,11 +94,21 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
     assert!(
         matches!(Journal::open(&path, JOB), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
     );
+    assert_eq!(
+        Journal::inspect(&path, JOB).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     drop(journal);
     let committed = fs::read(&path)?;
 
     for end in boundary as usize..committed.len() {
         fs::write(&path, &committed[..end])?;
+        assert_eq!(Journal::inspect(&path, JOB)?, first, "inspect cut at {end}");
+        assert_eq!(
+            fs::read(&path)?,
+            committed[..end],
+            "inspection changed bytes"
+        );
         let mut recovered = Journal::open(&path, JOB)?;
         assert_eq!(recovered.load(JOB)?, Some(first), "cut at {end}");
         assert_eq!(fs::metadata(&path)?.len(), boundary);
@@ -107,6 +117,10 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
         assert_eq!(bytes, b"saved");
     }
     fs::write(&path, &committed)?;
+    assert_eq!(
+        Journal::inspect(&path, [2; 16]).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
     let mut recovered = Journal::open(&path, JOB)?;
     let mut bytes = Vec::new();
     recovered.copy_payload(&mut bytes)?;

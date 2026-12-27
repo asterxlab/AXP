@@ -52,11 +52,7 @@ impl Journal {
     pub fn open(path: &Path, job: JobId) -> io::Result<Self> {
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         lock(&file)?;
-        let mut header = [0; MAGIC.len() + size_of::<JobId>()];
-        file.read_exact(&mut header)?;
-        if &header[..MAGIC.len()] != MAGIC || header[MAGIC.len()..] != job {
-            return Err(invalid());
-        }
+        validate_header(&mut file, job)?;
 
         let (checkpoint, end) = scan(&mut file, &mut io::sink())?;
         // Discard only the incomplete transaction at the end of the journal.
@@ -72,6 +68,15 @@ impl Journal {
             checkpoint,
             failed: false,
         })
+    }
+
+    /// Inspect complete journal records without truncating or syncing the file.
+    pub fn inspect(path: &Path, job: JobId) -> io::Result<Checkpoint> {
+        let mut file = File::open(path)?;
+        check_lock(file.try_lock_shared())?;
+        validate_header(&mut file, job)?;
+        let (checkpoint, _) = scan(&mut file, &mut io::sink())?;
+        Ok(checkpoint)
     }
 
     pub fn copy_payload(&mut self, output: &mut impl Write) -> io::Result<()> {
@@ -137,11 +142,24 @@ impl Store for Journal {
 }
 
 fn lock(file: &File) -> io::Result<()> {
-    match file.try_lock() {
+    check_lock(file.try_lock())
+}
+
+fn check_lock(result: Result<(), TryLockError>) -> io::Result<()> {
+    match result {
         Ok(()) => Ok(()),
         Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
         Err(TryLockError::Error(error)) => Err(error),
     }
+}
+
+fn validate_header(file: &mut File, job: JobId) -> io::Result<()> {
+    let mut header = [0; MAGIC.len() + size_of::<JobId>()];
+    file.read_exact(&mut header)?;
+    if &header[..MAGIC.len()] != MAGIC || header[MAGIC.len()..] != job {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn valid_transition(current: Checkpoint, next: Checkpoint, len: usize) -> bool {

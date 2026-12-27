@@ -119,8 +119,7 @@ fn run() -> Result<()> {
         }
         [command, job, path] if command == "status" => {
             let job = cli::handoff_job_id(job)?;
-            let mut journal = Journal::open(path.as_ref(), job)?;
-            let at = checkpoint(&mut journal, job)?;
+            let at = Journal::inspect(path.as_ref(), job)?;
             println!(
                 "STATUS generation={} committed_bytes={}",
                 at.generation, at.committed_bytes
