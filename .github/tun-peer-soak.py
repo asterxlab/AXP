@@ -203,6 +203,7 @@ def main():
             if warm is None:
                 warm = idle
             check_idle_budget(idle, warm)
+        record("load_complete", cycle)
         enroll()
         with connect(start, log) as (child, recovery_ms):
             record("recovered", cycle, setup_probe_ms=recovery_ms)

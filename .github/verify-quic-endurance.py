@@ -7,6 +7,9 @@ from pathlib import Path
 
 POLICY = "x25519mlkem768"
 RSS_GROWTH_KIB = 8192
+# Every live load probe and every state transition records progress. Allow
+# time for fixture commands, while detecting a suspended or stalled runner.
+MAX_SAMPLE_GAP_MS = 60_000
 
 
 def require(condition, message):
@@ -16,7 +19,7 @@ def require(condition, message):
 
 def verify(path, seconds, hold):
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    require(len(rows) >= 8, "incomplete soak measurements")
+    require(len(rows) >= 9, "incomplete soak measurements")
     summary = rows.pop()
     require(summary["scenario"] == "quic_peer_soak_result", "missing final soak result")
     require(summary["requested_seconds"] == seconds, "unexpected requested duration")
@@ -28,21 +31,25 @@ def verify(path, seconds, hold):
     require(all(row["scenario"] == "quic_peer_soak" for row in rows), "unexpected sample type")
     require(all(0 <= earlier["elapsed_ms"] <= later["elapsed_ms"]
                 for earlier, later in zip(rows, rows[1:])), "sample timestamps are out of order")
+    require(all(later["elapsed_ms"] - earlier["elapsed_ms"] <= MAX_SAMPLE_GAP_MS
+                for earlier, later in zip(rows, rows[1:])), "time series has a gap over 60 seconds")
     for counter in ("cpu_user_ms", "cpu_system_ms"):
         require(all(0 <= earlier[counter] <= later[counter]
                     for earlier, later in zip(rows, rows[1:])), f"{counter} went backwards")
 
-    baseline, recovered, final = rows[0], rows[-2], rows[-1]
+    baseline = rows[0]
+    load_end, recovered, final = rows[-3:]
     require((baseline["phase"], baseline["cycle"]) == ("baseline", 0), "missing baseline")
-    require([recovered["phase"], final["phase"]] == ["recovered", "final_idle"], "missing final recovery")
+    require([load_end["phase"], recovered["phase"], final["phase"]]
+            == ["load_complete", "recovered", "final_idle"], "missing load completion or final recovery")
     require(recovered["setup_probe_ms"] == summary["recovery_setup_probe_ms"], "recovery report mismatch")
     require(summary["elapsed_ms"] >= final["elapsed_ms"], "result predates the last sample")
-    require(final["elapsed_ms"] - baseline["elapsed_ms"] >= seconds * 1000, "soak ended early")
+    require(load_end["elapsed_ms"] - baseline["elapsed_ms"] >= seconds * 1000, "load ended early")
 
     phases = {}
     probes = []
     idle = []
-    for row in rows[1:-2]:
+    for row in rows[1:-3]:
         cycle, phase = row["cycle"], row["phase"]
         if phase == "under_load":
             probes.append(row["probe"])
@@ -51,7 +58,7 @@ def verify(path, seconds, hold):
         phases.setdefault(cycle, []).append(phase)
     cycles = summary["cycles"]
     require(cycles >= 1 and list(phases) == list(range(1, cycles + 1)), "incomplete cycle sequence")
-    require(recovered["cycle"] == final["cycle"] == cycles, "final cycle mismatch")
+    require(load_end["cycle"] == recovered["cycle"] == final["cycle"] == cycles, "final cycle mismatch")
     for cycle, events in phases.items():
         idle_phase = "warm" if cycle == 1 else "idle"
         require(events[0] == "active" and events[-3:] == ["reconnected", "revoked_rejected", idle_phase]
