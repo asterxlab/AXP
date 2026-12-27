@@ -23,30 +23,41 @@ fn print_status(at: Checkpoint) {
     );
 }
 
+fn read_checkpoint(connect: impl FnOnce() -> Result<Client>) -> Result<(Client, Checkpoint)> {
+    let mut client = connect()?;
+    let checkpoint = client.status()?;
+    Ok((client, checkpoint))
+}
+
+fn retry_checkpoint(
+    connect: impl Fn() -> Result<Client>,
+    remaining_retries: &mut usize,
+    mut attempt: Result<(Client, Checkpoint)>,
+) -> Result<(Client, Checkpoint)> {
+    let mut delay = Duration::from_millis(250);
+    while let Err(error) = attempt {
+        if *remaining_retries == 0 || !classify(error.as_ref()).retryable() {
+            return Err(error);
+        }
+        eprintln!(
+            "checkpoint unavailable: {}; retrying in {} ms",
+            cli::network_error(error.as_ref()),
+            delay.as_millis()
+        );
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(2));
+        *remaining_retries -= 1;
+        attempt = read_checkpoint(&connect);
+    }
+    attempt
+}
+
 fn recover_checkpoint(
     connect: impl Fn() -> Result<Client>,
     remaining_retries: &mut usize,
 ) -> Result<(Client, Checkpoint)> {
-    let mut delay = Duration::from_millis(250);
-    loop {
-        *remaining_retries -= 1;
-        let attempt = connect().and_then(|mut client| {
-            let checkpoint = client.status()?;
-            Ok((client, checkpoint))
-        });
-        match attempt {
-            Err(error) if *remaining_retries > 0 && classify(error.as_ref()).retryable() => {
-                eprintln!(
-                    "checkpoint reconnect failed: {}; retrying in {} ms",
-                    cli::network_error(error.as_ref()),
-                    delay.as_millis()
-                );
-                thread::sleep(delay);
-                delay = (delay * 2).min(Duration::from_secs(2));
-            }
-            result => return result,
-        }
-    }
+    *remaining_retries -= 1;
+    retry_checkpoint(&connect, remaining_retries, read_checkpoint(&connect))
 }
 
 fn run() -> Result<()> {
@@ -65,8 +76,7 @@ fn run() -> Result<()> {
             return Err(USAGE.into());
         }
         let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
-        let mut client = Client::connect(config, address, name, job)?;
-        let at = client.status()?;
+        let (client, at) = read_checkpoint(|| Client::connect(config, address, name, job))?;
         client.close()?;
         print_status(at);
         return Ok(());
@@ -94,8 +104,8 @@ fn run() -> Result<()> {
     let size = metadata.len();
     let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
     let connect = || Client::connect(config.clone(), address, name.clone(), job);
-    let mut client = connect()?;
-    let observed = client.status()?;
+    let (mut client, observed) =
+        retry_checkpoint(&connect, &mut remaining_retries, read_checkpoint(&connect))?;
     if observed.committed_bytes > size {
         return Err("server checkpoint is beyond the end of the source file".into());
     }
