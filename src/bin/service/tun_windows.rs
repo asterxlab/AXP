@@ -108,13 +108,13 @@ pub fn run() -> Result<()> {
             })
         };
         if role.starts_with("quic-") {
-            return axp_lab::quic::run_with_device(
+            return axp_lab::quic::run_with_adapter(
                 server,
                 dir.as_ref(),
                 endpoint,
-                |buf| device.active()?.read(buf),
+                |buf| device.active()?.read_ready(buf),
                 |data| device.active()?.write(data),
-                || activate().map(|_| ()),
+                || Ok(activate()?.readiness()?),
             );
         }
         if server {

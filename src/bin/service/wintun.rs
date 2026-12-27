@@ -4,6 +4,7 @@ use axp_lab::Result;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::BorrowedHandle;
 use std::ptr::null_mut;
 
 pub(super) const ERROR_BUFFER_OVERFLOW: i32 = 111;
@@ -13,6 +14,7 @@ type Close = unsafe extern "system" fn(Handle);
 type Receive = unsafe extern "system" fn(Handle, *mut u32) -> *mut u8;
 type Commit = unsafe extern "system" fn(Handle, *const u8);
 type Allocate = unsafe extern "system" fn(Handle, u32) -> *mut u8;
+type ReadWaitEvent = unsafe extern "system" fn(Handle) -> Handle;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -39,6 +41,7 @@ pub(super) struct Adapter {
     end: Close,
     close: Close,
     receive: Receive,
+    read_wait_event: ReadWaitEvent,
     release: Commit,
     allocate: Allocate,
     send: Commit,
@@ -229,6 +232,7 @@ impl Adapter {
         let close = symbol!("WintunCloseAdapter", Close);
         let end = symbol!("WintunEndSession", Close);
         let receive = symbol!("WintunReceivePacket", Receive);
+        let read_wait_event = symbol!("WintunGetReadWaitEvent", ReadWaitEvent);
         let release = symbol!("WintunReleaseReceivePacket", Commit);
         let allocate = symbol!("WintunAllocateSendPacket", Allocate);
         let send = symbol!("WintunSendPacket", Commit);
@@ -244,6 +248,7 @@ impl Adapter {
             end,
             close,
             receive,
+            read_wait_event,
             release,
             allocate,
             send,
@@ -266,12 +271,29 @@ impl Adapter {
     }
 
     pub(super) fn read(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
+        match self.read_ready(buf) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(0),
+            result => result,
+        }
+    }
+
+    pub(super) fn readiness(&self) -> io::Result<axp_lab::quic::AdapterReady> {
+        let event = unsafe { (self.read_wait_event)(self.session) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // Wintun owns the original handle until this adapter's session ends.
+        let event = unsafe { BorrowedHandle::borrow_raw(event) };
+        axp_lab::quic::AdapterReady::from_read_event(event)
+    }
+
+    pub(super) fn read_ready(&self, buf: &mut [u8; ip::MTU]) -> io::Result<usize> {
         let mut n = 0;
         let ptr = unsafe { (self.receive)(self.session, &mut n) };
         if ptr.is_null() {
             let e = io::Error::last_os_error();
             return if e.raw_os_error() == Some(259) {
-                Ok(0)
+                Err(io::ErrorKind::WouldBlock.into())
             } else {
                 Err(e)
             };

@@ -338,9 +338,9 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     dual: profile.address6.is_some(),
                     reconnect: false,
                 };
-                let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read(buf);
+                let read = |buf: &mut [u8; axp_core::ip::MTU]| device.active()?.read_ready(buf);
                 let write = |packet: &[u8]| device.active()?.write(packet);
-                managed.drive_managed(
+                managed.drive_managed_with_adapter(
                     read,
                     write,
                     || stop.wait(0),
@@ -348,7 +348,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                     observation,
                     profile.independent,
                     |quic_connection| {
-                        activate()?;
+                        let adapter = activate()?;
                         if let Some(security) = &security {
                             let connection = axp_lab::tls::ConnectionSecurity::established_quic(
                                 quic_connection,
@@ -356,7 +356,7 @@ pub(super) fn run(command: &str, path: &Path) -> Result<()> {
                             );
                             eprintln!("{}", security.line(server, "quic", &connection));
                         }
-                        Ok(())
+                        Ok(adapter.readiness()?)
                     },
                     profile.quic_options,
                 )?;

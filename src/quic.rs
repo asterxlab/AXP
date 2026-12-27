@@ -27,29 +27,41 @@ pub mod expiry;
 #[path = "quic_send_queue.rs"]
 mod send_queue;
 use send_queue::SendQueue;
+#[cfg(windows)]
+#[path = "quic_windows_ready.rs"]
+mod windows_ready;
 
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
 
-/// Optional readiness notification for a nonblocking Linux packet device.
+/// Optional readiness notification for a nonblocking packet device.
 #[derive(Default)]
 pub struct AdapterReady {
     #[cfg(target_os = "linux")]
     device: Option<tokio::io::unix::AsyncFd<std::fs::File>>,
+    #[cfg(windows)]
+    event: Option<windows_ready::ReadEvent>,
 }
 
 struct ReadWake<'a> {
     _source: std::marker::PhantomData<&'a AdapterReady>,
     #[cfg(target_os = "linux")]
     guard: Option<tokio::io::unix::AsyncFdReadyGuard<'a, std::fs::File>>,
+    #[cfg(windows)]
+    event: Option<&'a windows_ready::ReadEvent>,
 }
 
 impl ReadWake<'_> {
-    fn drained(&mut self) {
+    fn drained(&mut self) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(guard) = &mut self.guard {
             guard.clear_ready();
         }
+        #[cfg(windows)]
+        if let Some(event) = self.event {
+            event.drained()?;
+        }
+        Ok(())
     }
 }
 
@@ -63,6 +75,14 @@ impl AdapterReady {
                 device.try_clone()?,
                 tokio::io::Interest::READABLE,
             )?),
+        })
+    }
+
+    /// Wait for the device's read event after a read callback reports WouldBlock.
+    #[cfg(windows)]
+    pub fn from_read_event(device: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Self> {
+        Ok(Self {
+            event: Some(windows_ready::ReadEvent::new(device)?),
         })
     }
 
@@ -81,12 +101,24 @@ impl AdapterReady {
             tick.tick().await;
             None
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        let event = if let Some(event) = &self.event {
+            tokio::select! {
+                result = event.readable() => { result?; Some(event) }
+                _ = tick.tick(), if _retry => None,
+            }
+        } else {
+            tick.tick().await;
+            None
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
         tick.tick().await;
         Ok(ReadWake {
             _source: std::marker::PhantomData,
             #[cfg(target_os = "linux")]
             guard,
+            #[cfg(windows)]
+            event,
         })
     }
 }
@@ -127,7 +159,7 @@ mod readiness_tests {
             (&file).read(&mut byte).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
-        wake.drained();
+        wake.drained()?;
         assert!(
             timeout(Duration::from_millis(20), adapter.wait(&mut tick, false))
                 .await
@@ -776,7 +808,7 @@ async fn pump_reserved(
                             Ok(0) => break,
                             Ok(n) => queue.push(&mut buf, n, Instant::now(), &mut spare_send_buffers),
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                                wake.drained();
+                                wake.drained()?;
                                 break;
                             }
                             Err(e) => return Err(e.into()),
@@ -821,7 +853,7 @@ async fn pump_reserved(
                         Ok(0)=>break,
                         Ok(n)=>n,
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{
-                            wake.drained();
+                            wake.drained()?;
                             break;
                         }
                         Err(e)=>return Err(e.into()),

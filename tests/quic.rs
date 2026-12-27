@@ -1303,49 +1303,54 @@ async fn windows_quic_adapter() -> Result<()> {
                 .status()
         }).await??;
         assert!(ready.success(), "Wintun setup failed for {alias}");
-        let ping = tokio::task::spawn_blocking(|| {
-            Command::new("ping.exe")
-                .args([
-                    "-4",
-                    "-n",
-                    "1",
-                    "-w",
-                    "3000",
-                    "-S",
-                    "10.241.97.1",
-                    "10.241.97.2",
-                ])
-                .status()
-        });
-        timeout(Duration::from_secs(10), async {
-            loop {
-                let mut p = conn.read_datagram().await?.to_vec();
-                if p.len() < 28
-                    || p[0] != 0x45
-                    || p[9] != 1
-                    || p[20] != 8
-                    || p[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
-                {
-                    continue;
-                }
-                p[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
-                p[20] = 0;
-                p[22..24].fill(0);
-                let mut sum = p[20..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
-                    .sum::<u32>();
-                while sum > 65535 {
-                    sum = (sum >> 16) + (sum & 65535);
-                }
-                p[22..24].copy_from_slice(&(!(sum as u16)).to_be_bytes());
-                quic::send(&conn, Payload::parse(&p)?).await?;
-                break;
+        for round in 0..2 {
+            if round != 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
-        })
-        .await??;
-        assert!(ping.await??.success());
+            let ping = tokio::task::spawn_blocking(|| {
+                Command::new("ping.exe")
+                    .args([
+                        "-4",
+                        "-n",
+                        "1",
+                        "-w",
+                        "3000",
+                        "-S",
+                        "10.241.97.1",
+                        "10.241.97.2",
+                    ])
+                    .status()
+            });
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let mut p = conn.read_datagram().await?.to_vec();
+                    if p.len() < 28
+                        || p[0] != 0x45
+                        || p[9] != 1
+                        || p[20] != 8
+                        || p[12..20] != [10, 241, 97, 1, 10, 241, 97, 2]
+                    {
+                        continue;
+                    }
+                    p[12..20].copy_from_slice(&[10, 241, 97, 2, 10, 241, 97, 1]);
+                    p[20] = 0;
+                    p[22..24].fill(0);
+                    let mut sum = p[20..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
+                        .sum::<u32>();
+                    while sum > 65535 {
+                        sum = (sum >> 16) + (sum & 65535);
+                    }
+                    p[22..24].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+                    quic::send(&conn, Payload::parse(&p)?).await?;
+                    break;
+                }
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            })
+            .await??;
+            assert!(ping.await??.success());
+        }
         assert!(client.0.try_wait()?.is_none());
         if managed {
             let cli = env!("CARGO_BIN_EXE_axp");
@@ -1364,7 +1369,7 @@ async fn windows_quic_adapter() -> Result<()> {
                 .success()
             );
             assert!(client.0.wait()?.success());
-            println!("Windows managed QUIC ping and disconnect passed");
+            println!("Windows managed QUIC repeated idle-to-ping wakeups and disconnect passed");
         } else {
             client.0.kill()?;
             client.0.wait()?;
