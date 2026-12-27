@@ -35,10 +35,12 @@ jobs:
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
           python3 .github/release_gate.py >> "$GITHUB_OUTPUT"
 
-  publish:
+  sign:
     needs: gate
+    outputs:
+      artifact_id: ${{ steps.distribution.outputs.artifact-id }}
     permissions:
-      contents: write
+      contents: read
       actions: read
       attestations: write
       id-token: write
@@ -72,14 +74,47 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: packages/SHA256SUMS
-      - name: Verify the signed manifest and publish the production release
+      - name: Stage the signed manifest
         working-directory: packages
         shell: bash
         env:
           ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
-          set -euo pipefail
           cp -- "$ATTESTATION_BUNDLE" SHA256SUMS.sigstore.json
+      - name: Retain the signed distribution for the verification runner
+        id: distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-${{ github.run_attempt }}
+          path: |
+            packages/*.zip
+            packages/*.tar.gz
+            packages/SHA256SUMS
+            packages/SHA256SUMS.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: sign
+    permissions:
+      contents: write
+      attestations: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch the signed distribution from the signing runner
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact_id }}
+          path: packages
+      - name: Verify the signed manifest and publish the production release
+        working-directory: packages
+        shell: bash
+        run: |
+          set -euo pipefail
           gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
             --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
             --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"

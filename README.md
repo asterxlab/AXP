@@ -223,7 +223,7 @@ The Lab header contains `AX` (two bytes), wire version (one), type (one), lane (
 
 The three [Compatibility runners](.github/workflows/compatibility.yml) build and test the workspace, exercise cross-version peers, and package the native binaries. Linux jobs cover isolated TUN networking and multi-peer behavior. Windows jobs cover Wintun operation. Download development packages from the artifacts of the exact tested run.
 
-Publishing to GitHub Releases is a separate, manually confirmed step. The workflow checks the tag, commit, compatibility results, retained package artifacts and release blockers, then attests the checksum manifest. To verify an attested release, download its archives, `SHA256SUMS` and `SHA256SUMS.sigstore.json` together. [Releases](https://github.com/asterxlab/AXP/releases) · [Release workflow](.github/workflows/release.yml)
+Publishing to GitHub Releases is a separate, manually confirmed step. The workflow checks the tag, commit, compatibility results, retained package artifacts and release blockers. One runner attests the checksum manifest. The publishing runner downloads that artifact and verifies its attestation and archive checksums before publishing. To verify an attested release, download its archives, `SHA256SUMS` and `SHA256SUMS.sigstore.json` together. [Releases](https://github.com/asterxlab/AXP/releases) · [Release workflow](.github/workflows/release.yml)
 
 ```sh
 tag=vX.Y.Z
