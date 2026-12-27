@@ -19,6 +19,7 @@ workloads = parser.add_mutually_exclusive_group()
 workloads.add_argument("--stream-workload", action="store_true")
 workloads.add_argument("--datagram-workload", action="store_true")
 workloads.add_argument("--queue-workload", choices=("fifo", "priority"))
+parser.add_argument("--queue-rate", type=int, choices=(1000, 3000), default=3000)
 args = parser.parse_args()
 AXP, PROFILE, SERVER, TRANSPORT = args.axp, args.profile, args.server, args.transport
 DEST = "10.98.0.2"
@@ -33,7 +34,6 @@ PING_INTERVAL_SECONDS = 0.002 if args.datagram_workload else 0.01
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
-MIXED_RATE_KBIT = 3000
 MIXED_DELAY_MS = 10
 MIXED_PROBES = (
     ("priority", 200, 64, "0.01", "0xb8"),
@@ -218,7 +218,7 @@ def mixed_cycle():
     with tempfile.TemporaryFile(mode="w+t") as log, sp.Popen([AXP, "connect", PROFILE], stderr=log) as client:
         try:
             wait_for_adapter(client)
-            with impaired_link(MIXED_DELAY_MS, 0, 0, MIXED_RATE_KBIT):
+            with impaired_link(MIXED_DELAY_MS, 0, 0, args.queue_rate):
                 metrics = mixed_probe(client)
                 drops = dropped_packets()
             sp.run([AXP, "disconnect", PROFILE], check=True, timeout=6)
@@ -238,7 +238,7 @@ def mixed_cycle():
         assert not counters, client_log
     assert not Path("/sys/class/net/load1").exists(), "adapter still present"
     print(json.dumps(dict(scenario="quic_queue_comparison", queue=args.queue_workload,
-                          rate_kbit=MIXED_RATE_KBIT, delay_ms=MIXED_DELAY_MS, netem_drops=drops,
+                          rate_kbit=args.queue_rate, delay_ms=MIXED_DELAY_MS, netem_drops=drops,
                           sender_queue=counters or None, **metrics)), flush=True)
 
 

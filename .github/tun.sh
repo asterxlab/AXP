@@ -222,8 +222,10 @@ if [[ $# -eq 1 ]]; then
         ip -n "$client" link set dev underlay mtu 1280
         ip -n "$server" link set dev other mtu 1280
         # Reverse the order in the second pair so both modes run first once.
-        for queue in fifo priority priority fifo; do
-            load_profiles --queue-workload "$queue"
+        for rate in 3000 1000; do
+            for queue in fifo priority priority fifo; do
+                load_profiles --queue-workload "$queue" --queue-rate "$rate"
+            done
         done
     else
         load_profiles --datagram-workload
