@@ -110,6 +110,14 @@ impl Journal {
     }
 }
 
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // On Unix, a child starting up can briefly inherit the file descriptor.
+        // Release the lock immediately even if that descriptor is still open.
+        let _ = self.file.unlock();
+    }
+}
+
 impl Store for Journal {
     fn load(&mut self, job: JobId) -> io::Result<Option<Checkpoint>> {
         self.check_healthy()?;
@@ -229,4 +237,31 @@ fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid handoff journal")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn dropping_journal_unlocks_even_with_a_duplicate_descriptor() -> io::Result<()> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "axp-journal-lock-{}-{}",
+            std::process::id(),
+            stamp.as_nanos()
+        ));
+        let job = [1; 16];
+        let journal = Journal::create(&path, job)?;
+        let result = (|| {
+            let inherited = journal.file.try_clone()?;
+            drop(journal);
+            let reopened = Journal::open(&path, job);
+            drop(inherited);
+            reopened.map(drop)
+        })();
+        let cleanup = fs::remove_file(path);
+        result.and(cleanup)
+    }
 }

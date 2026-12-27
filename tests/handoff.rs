@@ -171,7 +171,9 @@ fn start_server(
             "reply should fail after shutdown"
         );
         drop(job);
-        let mut journal = Journal::open(&path, JOB)?;
+        let mut journal = Journal::open(&path, JOB).inspect_err(|error| {
+            eprintln!("handoff fixture failed to reopen journal before reconnect: {error}");
+        })?;
 
         let (socket, _) = listener.accept()?;
         let mut resumed = Server::accept(server_tls, socket, &mut authorize)?;
