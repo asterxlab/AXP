@@ -95,6 +95,14 @@ Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mứ
 
 **AXP-62 giới hạn 8 lượt bắt tay đang chờ cho mỗi listener nhiều peer trên Linux.** Tại `ec0f391`, TCP tách lượt bắt tay khỏi phiên đã xác thực và trả chỗ khi bước TLS kết thúc. Bài kiểm tra Linux x64 và ARM64 mở 8 kết nối TCP chờ TLS, xác nhận kết nối thứ 9 bị đóng, rồi xác nhận listener nhận lại kết nối và phục vụ IPv6 qua TUN sau khi có chỗ trống. Còn bài chạy tải 24 giờ và ngân sách CPU/RSS, mô tả tệp. [Triển khai](src/bin/service/tun_peers.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51935156812)
 
+Bài thử QUIC hybrid ghi tài nguyên của tiến trình server khi phiên đang gửi probe, sau khi ngắt và thu hồi, và sau lần kết nối phục hồi cuối. Ngân sách sau khi tải dừng dùng mốc idle của chu kỳ đầu, với tối đa thêm 8 MiB RSS, hai luồng và không thêm mô tả tệp. Báo cáo JSON ghi đỉnh lấy mẫu, chênh lệch lúc idle và CPU trung bình tính theo phần trăm một lõi. CI chạy ngắn trên Linux x64 và ARM64. Để chạy đủ 24 giờ trên máy Linux có TUN và `ip netns`, dùng đúng bộ binary `pqc-lab` vừa dựng và lưu stdout. [Bài chạy](.github/tun-peer-soak.py) · [CI](.github/workflows/pqc-lab.yml)
+
+```bash
+cargo build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+set -o pipefail
+sudo env AXP_SOAK_ACTIVE_SECONDS=30 bash .github/tun-peers.sh --soak-seconds 86400 --hybrid 2>&1 | tee target/hybrid-peer-soak-24h.log
+```
+
 **AXP-59 có mốc phục hồi dữ liệu sau gián đoạn.** Tại `1d72900`, hồ sơ adaptive trên Linux và Windows ghi `data_recovery_ms` từ lúc phát hiện gián đoạn đến khi ghi gói IP đầu tiên vào adapter. Bắt tay thành công rồi mất kết nối trước khi giao gói vẫn giữ mốc ban đầu. CI Linux x64 và ARM64 xác nhận chuyển sang máy dự phòng QUIC báo một mẫu sau mốc thiết lập, giữ adapter và không trùng phản hồi ICMP. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51972882033)
 
 Tại `ac7bb2c`, phiên QUIC đang hoạt động ghi `rebind_to_inbound_ms` từ lúc đổi socket thành công đến lần ghi gói IP kế tiếp vào adapter. Bài thử Linux x64 và ARM64 giữ phiên, xóa địa chỉ nguồn cũ, kiểm tra ping và xác nhận quyền thu hồi vẫn có hiệu lực. Một lượt ARM64 ghi 16 ms, nhận đủ 6/6 phản hồi và không mất hoặc trùng payload. Trong bài chuyển máy dự phòng riêng, ARM64 ghi 1.008 ms từ lúc phát hiện gián đoạn đến lần giao gói đầu tiên, với 24 phản hồi thiếu tương đương 1.344 byte payload và 0 byte trùng. Hai kịch bản dùng mốc bắt đầu và sự cố khác nhau. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51974313265)

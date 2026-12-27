@@ -119,10 +119,12 @@ jobs:
           cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
           mkdir -p target/pqc-lab
           status=0
-          sudo bash .github/tun-peers.sh --soak-seconds 12 --hybrid 2>&1 |
+          sudo env AXP_SOAK_ACTIVE_SECONDS=2 bash .github/tun-peers.sh --soak-seconds 12 --hybrid 2>&1 |
             tee target/pqc-lab/hybrid-peer-soak.log || status=$?
-          grep -E '^\{"scenario": "quic_peer_soak(_result)?"' target/pqc-lab/hybrid-peer-soak.log +            > target/pqc-lab/hybrid-peer-soak.jsonl || true
+          grep -E '^\{"scenario": "quic_peer_soak(_result)?"' target/pqc-lab/hybrid-peer-soak.log \
+            > target/pqc-lab/hybrid-peer-soak.jsonl || true
           test "$status" -eq 0
+          grep -q '"phase": "under_load".*"tls_policy": "x25519mlkem768"' target/pqc-lab/hybrid-peer-soak.jsonl
           grep -q '"phase": "recovered".*"tls_policy": "x25519mlkem768"' target/pqc-lab/hybrid-peer-soak.jsonl
           result=$(grep -F '{"scenario": "quic_peer_soak_result"' target/pqc-lab/hybrid-peer-soak.jsonl)
           printf '::notice title=Hybrid QUIC peer lifecycle::%s\n' "$result"

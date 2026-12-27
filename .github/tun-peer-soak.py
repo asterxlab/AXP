@@ -1,12 +1,12 @@
 """Repeat QUIC cancellation, reconnection and revocation on the private peer fixture."""
 
+import argparse
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import subprocess as sp
-import sys
 import time
 
 
@@ -56,13 +56,26 @@ def sample(pid):
 
 
 def main():
-    binary, work, server, client, seconds, *options = sys.argv[1:]
-    if options not in ([], ["--hybrid"]):
-        raise ValueError("expected optional --hybrid")
-    hybrid = bool(options)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("server")
+    parser.add_argument("client")
+    parser.add_argument("seconds", type=int, metavar="1..86400")
+    parser.add_argument("--hybrid", action="store_true")
+    options = parser.parse_args()
+    binary, work, server, client = options.binary, options.work, options.server, options.client
+    hybrid = options.hybrid
     policy = HYBRID_GROUP if hybrid else "default"
-    binary, work = Path(binary), Path(work)
-    duration = int(seconds)
+    duration = options.seconds
+    if not 1 <= duration <= 86_400:
+        parser.error("duration must be between 1 and 86400 seconds")
+    try:
+        hold = int(os.environ.get("AXP_SOAK_ACTIVE_SECONDS", "0"))
+    except ValueError:
+        parser.error("AXP_SOAK_ACTIVE_SECONDS must be an integer")
+    if not 0 <= hold <= duration:
+        parser.error("AXP_SOAK_ACTIVE_SECONDS must be between zero and the soak duration")
     axp = binary / "axp"
     sp.run([binary / "axp-client", "init-peer", work / "anchor"], check=True, timeout=10)
     manifest = work / "peers"
@@ -136,9 +149,13 @@ def main():
         server_log = work / "soak-server.log"
         wait_for(lambda: "READY " in server_log.read_text(errors="replace"), "peer server did not start")
         started = time.monotonic()
+        deadline = started + duration
+        peaks = {"rss_kib": 0, "fds": 0, "threads": 0}
 
         def record(phase, cycle, **details):
             counters = sample(service.pid)
+            for metric in peaks:
+                peaks[metric] = max(peaks[metric], counters[metric])
             print(json.dumps({"scenario": "quic_peer_soak", "phase": phase, "cycle": cycle,
                               "tls_policy": policy,
                               "elapsed_ms": round((time.monotonic() - started) * 1000),
@@ -154,12 +171,19 @@ def main():
         baseline = record("baseline", 0)
         warm = None
         cycle = 0
-        while cycle == 0 or time.monotonic() - started < duration:
+        probes_under_load = 0
+        while cycle == 0 or time.monotonic() < deadline:
             cycle += 1
             if cycle > 1:
                 enroll()
             with connect(start, log) as (child, setup_ms):
                 record("active", cycle, setup_probe_ms=setup_ms)
+                load_end = min(deadline, time.monotonic() + hold)
+                while time.monotonic() < load_end:
+                    probe()
+                    probes_under_load += 1
+                    record("under_load", cycle, probe=probes_under_load)
+                    time.sleep(max(0, min(1, load_end - time.monotonic())))
                 disconnect(child)
 
             with connect(start, log) as (child, setup_ms):
@@ -185,12 +209,20 @@ def main():
         time.sleep(0.35)
         final = record("final_idle", cycle)
         check_idle_budget(final, warm)
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        user_ms = final["cpu_user_ms"] - baseline["cpu_user_ms"]
+        system_ms = final["cpu_system_ms"] - baseline["cpu_system_ms"]
         print(json.dumps({"scenario": "quic_peer_soak_result", "cycles": cycle,
                           "tls_policy": policy, "requested_seconds": duration,
-                          "elapsed_ms": round((time.monotonic() - started) * 1000),
+                          "active_seconds_per_cycle": hold,
+                          "probes_under_load": probes_under_load,
+                          "elapsed_ms": elapsed_ms,
                           "recovery_setup_probe_ms": recovery_ms,
-                          "cpu_user_ms": final["cpu_user_ms"] - baseline["cpu_user_ms"],
-                          "cpu_system_ms": final["cpu_system_ms"] - baseline["cpu_system_ms"],
+                          "cpu_user_ms": user_ms, "cpu_system_ms": system_ms,
+                          "mean_cpu_pct": round((user_ms + system_ms) * 100 / elapsed_ms, 2),
+                          "peak": peaks,
+                          "final_idle_delta": {metric: final[metric] - warm[metric]
+                                               for metric in peaks},
                           }), flush=True)
 
 
