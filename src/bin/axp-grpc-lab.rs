@@ -36,6 +36,8 @@ struct Echo {
     deadline: Duration,
     #[cfg(test)]
     live_streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    accepted_connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Echo {
@@ -44,6 +46,8 @@ impl Echo {
             deadline,
             #[cfg(test)]
             live_streams: Default::default(),
+            #[cfg(test)]
+            accepted_connections: Default::default(),
         }
     }
 }
@@ -121,6 +125,11 @@ async fn serve(listener: TcpListener, echo: Echo, tls: Option<ServerTlsConfig>) 
         Some(tls) => server.tls_config(tls)?,
         None => server,
     };
+    let incoming = Accept {
+        listener,
+        #[cfg(test)]
+        accepted_connections: echo.accepted_connections.clone(),
+    };
     server
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(STREAM_WINDOW * 4)
@@ -130,13 +139,15 @@ async fn serve(listener: TcpListener, echo: Echo, tls: Option<ServerTlsConfig>) 
                 .max_decoding_message_size(MESSAGE_LIMIT)
                 .max_encoding_message_size(MESSAGE_LIMIT),
         )
-        .serve_with_incoming(Accept { listener })
+        .serve_with_incoming(incoming)
         .await?;
     Ok(())
 }
 
 struct Accept {
     listener: TcpListener,
+    #[cfg(test)]
+    accepted_connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Stream for Accept {
@@ -146,6 +157,9 @@ impl Stream for Accept {
         self.listener.poll_accept(cx).map(|result| {
             Some(result.and_then(|(socket, _)| {
                 socket.set_nodelay(true)?;
+                #[cfg(test)]
+                self.accepted_connections
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(socket)
             }))
         })
@@ -430,13 +444,14 @@ mod tests {
         cycles: usize,
         mut sample_idle: impl FnMut(usize) -> Result<()>,
     ) -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             let credentials = Credentials::new()?;
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let endpoint =
                 endpoint(listener.local_addr()?, true)?.tls_config(credentials.grpc_client())?;
             let echo = Echo::new(RPC_DEADLINE);
             let live = echo.live_streams.clone();
+            let accepted = echo.accepted_connections.clone();
             let server = tokio::spawn(serve(listener, echo, Some(credentials.grpc_server())));
             let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
             let mut slowest = Duration::ZERO;
@@ -467,8 +482,9 @@ mod tests {
             }
             assert!(replies.message().await?.is_none());
             assert_eq!(live.load(Ordering::Relaxed), 0);
+            assert_eq!(accepted.load(Ordering::Relaxed), 1, "client reconnected during the cancellation workload");
             println!(
-                "AXP_GRPC_CANCEL cycles={cycles} remaining_streams=0 max_observed_cleanup_us={}",
+                "AXP_GRPC_CANCEL cycles={cycles} connections=1 remaining_streams=0 max_observed_cleanup_us={}",
                 slowest.as_micros()
             );
             drop(replies);
@@ -490,7 +506,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "measure the whole process in a dedicated invocation"]
     async fn grpc_cancellation_resource_budget() -> Result<()> {
-        const CYCLES: usize = 384;
+        const CHANNEL_CYCLES: [usize; 3] = [2048, 384, 384];
         const MAX_HEAP_GROWTH: usize = 128 * 1024;
         const MAX_RSS_GROWTH_KIB: usize = 8 * 1024;
 
@@ -515,10 +531,11 @@ mod tests {
 
         let initial_fds = descriptors()?;
         let mut warm = None;
-        for channel in 1..=3 {
+        for (index, cycles) in CHANNEL_CYCLES.into_iter().enumerate() {
+            let channel = index + 1;
             let mut open_fds = None;
-            cycle_cancellations(CYCLES, |cycle| {
-                if cycle.is_multiple_of(64) {
+            cycle_cancellations(cycles, |cycle| {
+                if matches!(cycle, 128 | 256 | 512 | 1024 | 1536) || cycle == cycles {
                     let (heap, rss, fds) = snapshot()?;
                     let baseline = *open_fds.get_or_insert(fds);
                     assert_eq!(fds, baseline, "descriptor count changed on the open channel");

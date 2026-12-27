@@ -109,10 +109,15 @@ jobs:
         run: cargo +stable test --workspace --locked
       - name: Verify the opt-in gRPC lab on loopback
         if: matrix.runner == 'ubuntu-24.04'
+        shell: bash
         run: |
           cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab -- --nocapture
           cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab tests::compare_grpc_and_tcp_tls_echo -- --ignored --exact --nocapture
-          cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab tests::grpc_cancellation_resource_budget -- --ignored --exact --nocapture
+          cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab tests::grpc_cancellation_resource_budget -- --ignored --exact --nocapture | tee target/grpc-resources.log
+          grep -q '^AXP_GRPC_CANCEL cycles=2048 connections=1 remaining_streams=0 ' target/grpc-resources.log
+          while IFS= read -r row; do
+            printf '::notice title=gRPC cancellation resources::%s\n' "$row"
+          done < <(grep '^AXP_GRPC_RESOURCES ' target/grpc-resources.log)
       - name: Verify handoff between Rust and Python
         timeout-minutes: 2
         run: cargo +stable test --locked --test handoff python_and_rust_interoperate_in_both_handoff_roles -- --ignored --exact
