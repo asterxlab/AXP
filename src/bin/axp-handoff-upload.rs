@@ -6,10 +6,11 @@ use axp_lab::{
 };
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
+    num::NonZeroUsize,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT]\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT]\n\
 axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
@@ -18,6 +19,18 @@ fn print_status(at: Checkpoint) {
         "STATUS generation={} committed_bytes={}",
         at.generation, at.committed_bytes
     );
+}
+
+fn interrupted(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::WouldBlock
+    )
 }
 
 fn run() -> Result<()> {
@@ -42,11 +55,21 @@ fn run() -> Result<()> {
         print_status(at);
         return Ok(());
     }
-    let max_chunks = match options {
-        [] => None,
-        [flag, count] if flag == "--max-chunks" => Some(count.parse::<std::num::NonZeroUsize>()?),
-        _ => return Err(USAGE.into()),
-    };
+    let mut max_chunks = None;
+    let mut resume_retries = None;
+    let mut options = options.chunks_exact(2);
+    if !options.remainder().is_empty() {
+        return Err(USAGE.into());
+    }
+    for option in &mut options {
+        let setting = match option[0].as_str() {
+            "--max-chunks" if max_chunks.is_none() => &mut max_chunks,
+            "--resume-retries" if resume_retries.is_none() => &mut resume_retries,
+            _ => return Err(USAGE.into()),
+        };
+        *setting = Some(option[1].parse::<NonZeroUsize>()?);
+    }
+    let mut remaining_retries = resume_retries.map_or(0, NonZeroUsize::get);
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -54,36 +77,57 @@ fn run() -> Result<()> {
     }
     let size = metadata.len();
     let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
-    let mut client = Client::connect(config, address, name, job)?;
+    let connect = || Client::connect(config.clone(), address, name.clone(), job);
+    let mut client = connect()?;
     let observed = client.status()?;
     if observed.committed_bytes > size {
         return Err("server checkpoint is beyond the end of the source file".into());
     }
     print_status(observed);
-    if observed.committed_bytes == size {
-        client.close()?;
-        println!("COMPLETE committed_bytes={size}");
-        return Ok(());
-    }
-
-    let mut at = match client.claim(observed.generation)? {
-        Outcome::Applied(at) if (observed.committed_bytes..=size).contains(&at.committed_bytes) => {
-            at
-        }
-        Outcome::Applied(_) => return Err("inconsistent checkpoint after claim".into()),
-        Outcome::Conflict(_) => {
-            return Err("job changed during claim; inspect the job before retrying".into());
-        }
-    };
-    file.seek(SeekFrom::Start(at.committed_bytes))?;
+    let mut at = observed;
+    let mut claim_up_to = Some(size);
     let mut chunks = 0;
     while at.committed_bytes < size && max_chunks.is_none_or(|limit| chunks < limit.get()) {
+        if let Some(max_offset) = claim_up_to.take() {
+            at = match client.claim(at.generation)? {
+                Outcome::Applied(next)
+                    if (at.committed_bytes..=max_offset).contains(&next.committed_bytes) =>
+                {
+                    next
+                }
+                Outcome::Applied(_) | Outcome::Conflict(_) => {
+                    return Err("job changed during claim; inspect the job before retrying".into());
+                }
+            };
+            if at.committed_bytes == size {
+                break;
+            }
+            file.seek(SeekFrom::Start(at.committed_bytes))?;
+        }
         let length = (size - at.committed_bytes).min(MAX_APPEND_BYTES as u64) as usize;
         let mut bytes = vec![0; length];
         file.read_exact(&mut bytes)?;
         at = match client.append(at, bytes) {
             Ok(Outcome::Applied(next)) => next,
             Ok(Outcome::Conflict(_)) => return Err("write ownership changed; inspect the job before retrying".into()),
+            Err(error) if remaining_retries > 0 && interrupted(&error) => {
+                remaining_retries -= 1;
+                eprintln!("append outcome unknown: {error}; reconnecting to read the checkpoint");
+                client = connect()?;
+                let recovered = client.status()?;
+                let committed_offset = at.committed_bytes + length as u64;
+                if recovered.generation != at.generation
+                    || (recovered.committed_bytes != at.committed_bytes
+                        && recovered.committed_bytes != committed_offset)
+                {
+                    return Err("job changed during reconnect; inspect the job before retrying".into());
+                }
+                print_status(recovered);
+                chunks += usize::from(recovered.committed_bytes == committed_offset);
+                at = recovered;
+                claim_up_to = Some(at.committed_bytes);
+                continue;
+            }
             Err(error) => return Err(format!("append outcome unknown: {error}. Rerun with the same job and immutable file to read the server checkpoint").into()),
         };
         println!(

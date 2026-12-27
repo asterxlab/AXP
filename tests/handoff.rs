@@ -287,6 +287,15 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
 
 #[test]
 fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
+    check_upload_after_lost_reply(false)
+}
+
+#[test]
+fn upload_command_can_resume_automatically_after_a_lost_reply() -> Result<()> {
+    check_upload_after_lost_reply(true)
+}
+
+fn check_upload_after_lost_reply(automatic: bool) -> Result<()> {
     use std::process::Command;
 
     let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
@@ -305,17 +314,24 @@ fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
         2,
         4,
     );
-    let run_upload = || {
+    let run_upload = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
             .arg(peer.identity.path())
             .args([&address, "axp.test", JOB_HEX])
             .arg(&path)
+            .args(options)
             .output()
     };
-    let first = run_upload()?;
-    assert!(!first.status.success(), "the first reply should be lost");
-    assert!(String::from_utf8_lossy(&first.stderr).contains("append outcome unknown"));
-    let resumed = run_upload()?;
+    let resumed = if automatic {
+        let output = run_upload(&["--resume-retries", "1"])?;
+        assert!(String::from_utf8_lossy(&output.stderr).contains("append outcome unknown"));
+        output
+    } else {
+        let first = run_upload(&[])?;
+        assert!(!first.status.success(), "the first reply should be lost");
+        assert!(String::from_utf8_lossy(&first.stderr).contains("append outcome unknown"));
+        run_upload(&[])?
+    };
     assert!(
         resumed.status.success(),
         "{}",
