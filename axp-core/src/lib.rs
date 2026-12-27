@@ -90,4 +90,5 @@ mod compatibility;
 #[cfg(test)]
 mod conformance;
 pub mod expiring_datagram;
+pub mod handoff;
 pub mod ip;
