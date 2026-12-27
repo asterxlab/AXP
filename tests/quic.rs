@@ -233,108 +233,217 @@ async fn datagram_deadline_preserves_queued_packets_and_never_replays_expired_da
     Ok(())
 }
 
+const MIXED_PROBES: usize = 64;
+const MIXED_BULK_PER_PROBE: usize = 16;
+const MIXED_PROBE_BYTES: usize = 64;
+const MIXED_CADENCE: Duration = Duration::from_millis(6);
+const MIXED_DATAGRAM_DEADLINE: Duration = Duration::from_millis(10);
+
+struct MixedDelivery {
+    arrivals: [Option<Instant>; MIXED_PROBES],
+    bulk: usize,
+}
+
+impl Default for MixedDelivery {
+    fn default() -> Self {
+        Self {
+            arrivals: [None; MIXED_PROBES],
+            bulk: 0,
+        }
+    }
+}
+
+impl MixedDelivery {
+    fn record(&mut self, bytes: &[u8], expected_bulk: &[u8]) {
+        let observed = Instant::now();
+        if bytes.len() == ip::MTU {
+            assert_eq!(bytes, expected_bulk);
+            self.bulk += 1;
+        } else {
+            assert_eq!(bytes.len(), MIXED_PROBE_BYTES);
+            let seq = usize::from(bytes[20]);
+            assert_eq!(bytes, mixed_probe(seq));
+            assert!(
+                self.arrivals[seq].replace(observed).is_none(),
+                "duplicate probe {seq}"
+            );
+        }
+    }
+
+    fn report(&self, mode: &str, offered: &[Instant], expired: usize, reliable: bool) {
+        assert_eq!(offered.len(), MIXED_PROBES);
+        assert_eq!(self.bulk, MIXED_PROBES * MIXED_BULK_PER_PROBE);
+        let mut samples: Vec<_> = self
+            .arrivals
+            .iter()
+            .zip(offered)
+            .filter_map(|(arrival, start)| arrival.map(|at| at.duration_since(*start)))
+            .collect();
+        let received = samples.len();
+        assert!(received > 0 && received + expired <= MIXED_PROBES);
+        if reliable {
+            assert_eq!(received, MIXED_PROBES);
+        }
+        let missing = MIXED_PROBES - received - expired;
+        let [_, p95, _] = latency_percentiles(&mut samples);
+        println!(
+            "AXP_SHORT_PACKET mode={mode} probes={MIXED_PROBES} received={received} expired={expired} missing={missing} bulk_packets={} cadence_us={} p95_us={}",
+            self.bulk,
+            MIXED_CADENCE.as_micros(),
+            p95.as_micros()
+        );
+    }
+}
+
+fn mixed_probe(sequence: usize) -> Vec<u8> {
+    let mut data = packet(MIXED_PROBE_BYTES, false);
+    data[20] = sequence as u8;
+    data
+}
+
+fn mixed_tcp_ordered() -> Result<()> {
+    use axp_lab::transport::tcp::{self, Mode};
+    use ip::{heartbeat::Frame, session::Event};
+    use rustls::{Connection, StreamOwned};
+    use std::io::Write;
+
+    let (client_config, server_config) = tls::configs(false, false)?;
+    let address = TcpListener::bind("127.0.0.1:0")?;
+    let local = address.local_addr()?;
+    let peer = std::thread::spawn(move || -> Result<MixedDelivery> {
+        let (mut tls, mut socket) = tcp::accept(
+            Mode::Ipv4Settings.server(server_config),
+            address.accept()?.0,
+        )?;
+        tcp::negotiate_session(&mut tls, &mut socket, ip::MTU)?;
+        let Connection::Server(tls) = tls else {
+            return Err("expected server-side TLS".into());
+        };
+        let mut incoming = StreamOwned::new(tls, socket);
+        let mut decoder = ip::duplex::Decoder::default();
+        let bulk = packet(ip::MTU, false);
+        let mut delivery = MixedDelivery::default();
+        for _ in 0..MIXED_PROBES * (MIXED_BULK_PER_PROBE + 1) {
+            let Event::Traffic(Frame::Data(payload)) = decoder.read_v4(&mut incoming)? else {
+                return Err("expected an IPv4 data frame in the ordered workload".into());
+            };
+            delivery.record(payload.bytes(), &bulk);
+        }
+        Ok(delivery)
+    });
+    let (mut tls, mut socket) = tcp::dial(
+        client_config,
+        local,
+        "axp.test".try_into()?,
+        Mode::Ipv4Settings,
+    )?;
+    tcp::negotiate_session(&mut tls, &mut socket, ip::MTU)?;
+    let Connection::Client(tls) = tls else {
+        return Err("expected client-side TLS".into());
+    };
+    let mut outgoing = StreamOwned::new(tls, socket);
+    let bulk = packet(ip::MTU, false);
+    let bulk = ip::Packet::parse(&bulk)?;
+    let mut bulk_frame = [0; ip::duplex::MAX_FRAME_LEN];
+    let bulk_frame = ip::duplex::encode_into(bulk, &mut bulk_frame);
+    let mut short_frame = [0; ip::duplex::MAX_FRAME_LEN];
+    let mut offered = Vec::with_capacity(MIXED_PROBES);
+    let epoch = Instant::now();
+    for sequence in 0..MIXED_PROBES {
+        let start = epoch + MIXED_CADENCE * sequence as u32;
+        std::thread::sleep(start.saturating_duration_since(Instant::now()));
+        offered.push(start);
+        for _ in 0..MIXED_BULK_PER_PROBE {
+            outgoing.write_all(bulk_frame)?;
+        }
+        let probe = mixed_probe(sequence);
+        outgoing.write_all(ip::duplex::encode_into(
+            ip::Packet::parse(&probe)?,
+            &mut short_frame,
+        ))?;
+        outgoing.flush()?;
+    }
+    peer.join()
+        .map_err(|_| "ordered workload receiver panicked")??
+        .report("tcp_ordered", &offered, 0, true);
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "reports loopback latency under concurrent bulk stream traffic"]
-async fn compare_short_packets_during_bulk_quic_traffic() -> Result<()> {
+#[ignore = "reports loopback latency for a matched mixed-packet workload"]
+async fn compare_short_packets_during_bulk_traffic() -> Result<()> {
     use axp_lab::quic::DatagramAdmission;
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
-    const PROBES: usize = 64;
-    const BULK_PER_PROBE: usize = 16;
-    const PROBE_BYTES: usize = 64;
-    const CADENCE: Duration = Duration::from_millis(3);
-    const DEADLINE: Duration = Duration::from_millis(10);
-
+    mixed_tcp_ordered()?;
     for stream_probe in [false, true] {
         let (_client, _server, client, server) = pair(false, false).await?;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(PROBES);
-        let bulk_received = Cell::new(0);
         let bulk = packet(ip::MTU, false);
+        let delivery = RefCell::new(MixedDelivery::default());
         let pump = quic::pump(
             server,
             |_| Ok(0),
-            |data| {
-                if data.len() == ip::MTU {
-                    assert_eq!(data, bulk);
-                    bulk_received.set(bulk_received.get() + 1);
-                } else {
-                    assert_eq!(data.len(), PROBE_BYTES);
-                    let mut expected = packet(PROBE_BYTES, false);
-                    expected[20] = data[20];
-                    assert_eq!(data, expected);
-                    tx.try_send((usize::from(data[20]), Instant::now()))
-                        .map_err(std::io::Error::other)?;
-                }
+            |bytes| {
+                delivery.borrow_mut().record(bytes, &bulk);
                 Ok(())
             },
         );
-        let bulk_send = async {
-            for _ in 0..PROBES {
-                for _ in 0..BULK_PER_PROBE {
+        let compare = async {
+            let mut offered = Vec::with_capacity(MIXED_PROBES);
+            let mut expired = 0;
+            let epoch = Instant::now();
+            for sequence in 0..MIXED_PROBES {
+                let start = epoch + MIXED_CADENCE * sequence as u32;
+                tokio::time::sleep_until(start.into()).await;
+                offered.push(start);
+                for _ in 0..MIXED_BULK_PER_PROBE {
                     let mut stream = client.open_uni().await?;
                     stream.write_all(&bulk).await?;
                     stream.finish()?;
                 }
-                tokio::time::sleep(CADENCE).await;
-            }
-            Result::Ok(())
-        };
-        let probes = async {
-            let mut starts = Vec::with_capacity(PROBES);
-            let mut expired = 0;
-            for seq in 0..PROBES {
-                let mut data = packet(PROBE_BYTES, false);
-                data[20] = seq as u8;
-                let start = Instant::now();
-                starts.push(start);
+                let probe = mixed_probe(sequence);
                 if stream_probe {
                     let mut stream = client.open_uni().await?;
-                    stream.write_all(&data).await?;
+                    stream.write_all(&probe).await?;
                     stream.finish()?;
                 } else if quic::send_datagram_before(
                     &client,
-                    Payload::parse(&data)?,
-                    start + DEADLINE,
+                    Payload::parse(&probe)?,
+                    start + MIXED_DATAGRAM_DEADLINE,
                 )
                 .await?
                     == DatagramAdmission::Expired
                 {
                     expired += 1;
                 }
-                tokio::time::sleep(CADENCE).await;
             }
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((starts, expired))
-        };
-        let compare = async {
-            let ((), (starts, expired)) = tokio::try_join!(bulk_send, probes)?;
-            let mut samples = Vec::with_capacity(PROBES);
-            let mut seen = [false; PROBES];
             let drain = async {
-                while bulk_received.get() < PROBES * BULK_PER_PROBE
-                    || samples.len() < PROBES - expired
-                {
-                    while let Ok((seq, received)) = rx.try_recv() {
-                        assert!(!seen[seq], "duplicate control packet {seq}");
-                        seen[seq] = true;
-                        samples.push(received.duration_since(starts[seq]));
+                loop {
+                    {
+                        let delivery = delivery.borrow();
+                        if delivery.bulk == MIXED_PROBES * MIXED_BULK_PER_PROBE
+                            && delivery
+                                .arrivals
+                                .iter()
+                                .filter(|entry| entry.is_some())
+                                .count()
+                                == MIXED_PROBES - expired
+                        {
+                            break;
+                        }
                     }
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             };
             let _ = timeout(Duration::from_secs(1), drain).await;
-            assert_eq!(bulk_received.get(), PROBES * BULK_PER_PROBE);
-            assert!(!samples.is_empty());
-            if stream_probe {
-                assert_eq!(samples.len(), PROBES);
-            }
-            let received = samples.len();
-            let [_, p95, _] = latency_percentiles(&mut samples);
-            let mode = if stream_probe { "stream" } else { "datagram" };
-            println!(
-                "AXP_SHORT_PACKET mode={mode} probes={PROBES} received={received} expired={expired} bulk_packets={} p95_us={}",
-                bulk_received.get(),
-                p95.as_micros()
-            );
+            let mode = if stream_probe {
+                "quic_stream"
+            } else {
+                "quic_datagram"
+            };
+            delivery
+                .borrow()
+                .report(mode, &offered, expired, stream_probe);
             Result::Ok(())
         };
         timeout(Duration::from_secs(10), async {
