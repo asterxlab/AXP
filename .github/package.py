@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -70,6 +71,51 @@ def build_directory():
     return ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 
 
+def check_handoff(extracted, work):
+    client, server = work / "handoff-client", work / "handoff-server"
+    for role, identity in (("client", client), ("server", server)):
+        subprocess.run([extracted / f"axp-{role}{SUFFIX}", "init-peer", identity], check=True, timeout=10)
+    shutil.copyfile(client / "client.cert", server / "client.cert")
+    shutil.copyfile(server / "server.cert", client / "server.cert")
+    handoff_server = extracted / f"axp-handoff-server{SUFFIX}"
+    uploader = extracted / f"axp-handoff-upload{SUFFIX}"
+    job = "01" * 16
+    journal = work / "handoff.journal"
+    source = work / "handoff.bin"
+    payload = bytes(range(256)) * 65
+    source.write_bytes(payload)
+    subprocess.run([handoff_server, "init", job, journal], check=True, timeout=10)
+    log = work / "handoff.log"
+    with log.open("w", encoding="utf-8") as output, subprocess.Popen(
+        [handoff_server, "serve", server, "127.0.0.1:0", job, journal],
+        stdout=output, stderr=subprocess.STDOUT,
+    ) as listener:
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and listener.poll() is None:
+                readiness = log.read_text(encoding="utf-8").partition("\n")[0]
+                if readiness.startswith("READY 127.0.0.1:"):
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f"Packaged handoff server did not start: {log.read_text(encoding='utf-8')}")
+            endpoint = readiness.removeprefix("READY ")
+            upload = [uploader, client, endpoint, "axp.test", job, source]
+            paused = subprocess.check_output([*upload, "--max-chunks", "1"], text=True, timeout=15)
+            resumed = subprocess.check_output(upload, text=True, timeout=15)
+            if ("PAUSED committed_bytes=16384" not in paused.splitlines()
+                    or "STATUS generation=1 committed_bytes=16384" not in resumed.splitlines()
+                    or f"COMPLETE committed_bytes={len(payload)}" not in resumed.splitlines()):
+                raise ValueError(f"Packaged handoff did not resume from the first chunk: {paused}{resumed}")
+        finally:
+            listener.kill()
+            listener.wait(timeout=5)
+    exported = subprocess.check_output([handoff_server, "export", job, journal], timeout=10)
+    if exported != payload:
+        raise ValueError("Packaged handoff upload did not preserve the payload")
+    print(f"AXP packaged handoff verified: {len(payload)} bytes", flush=True)
+
+
 def package(build=None):
     name, target = archive_name()
     label = name.removesuffix(".zip" if WINDOWS else ".tar.gz")
@@ -114,6 +160,7 @@ def package(build=None):
         invalid = subprocess.run([cli, "client", "config", "invalid"], timeout=15)
         if invalid.returncode == 0:
             raise ValueError("CLI lost the component failure status")
+        check_handoff(extracted, unpacked)
         command = [extracted / NAMES[0], "check"] if WINDOWS else ["sh", "check-linux.sh"]
         subprocess.run(command, cwd=extracted, check=True, timeout=180)
     archive.with_name(archive.name + ".sha256").write_bytes(
