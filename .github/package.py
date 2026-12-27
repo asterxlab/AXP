@@ -19,6 +19,7 @@ SUFFIX = ".exe" if WINDOWS else ""
 NAMES = [f"axp-{role}{SUFFIX}" for role in ("lab", "server", "client")]
 NAMES.append(f"axp{SUFFIX}")
 NAMES.append(f"axp-tun{SUFFIX}")
+NAMES.extend(f"axp-handoff-{role}{SUFFIX}" for role in ("server", "upload"))
 
 
 def digest(path):

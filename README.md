@@ -238,7 +238,7 @@ AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames
 
 ### Try an application handoff
 
-Build the pilot commands with `cargo build --locked --bin axp-handoff-server --bin axp-handoff-upload`. Create the server and client identity directories with `axp-server init-peer` and `axp-client init-peer`, then place each peer's public `.cert` in the other directory. On the server, create a journal in a private local directory, then listen on a private address.
+Use `axp-handoff-server` and `axp-handoff-upload` from a current Compatibility build artifact, or build them with `cargo build --locked --bin axp-handoff-server --bin axp-handoff-upload`. Create the server and client identity directories with `axp-server init-peer` and `axp-client init-peer`, then place each peer's public `.cert` in the other directory. On the server, create a journal in a private local directory, then listen on a private address.
 
 ```sh
 axp-handoff-server init 01010101010101010101010101010101 job.journal
