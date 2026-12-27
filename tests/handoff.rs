@@ -248,7 +248,11 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
     let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let worker = start_server(listener, tls::server(&peer.identity)?, Scratch::new()?);
+    let worker = start_server(
+        listener,
+        tls::server(peer.identity.path())?,
+        Scratch::new()?,
+    );
     assert!(
         peer.command("client")
             .arg(port.to_string())
@@ -260,6 +264,6 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
         b"firstsecond"
     );
     peer.serve(&[], |address| {
-        run_client(tls::client(&peer.identity)?, address)
+        run_client(tls::client(peer.identity.path())?, address)
     })
 }

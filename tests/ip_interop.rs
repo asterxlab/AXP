@@ -101,7 +101,7 @@ fn python_and_rust_negotiate_ip_settings_in_both_roles() -> Result<()> {
         for (scenario, reject) in [("accepted", false), ("invalid-mtu", true)] {
             let listener = TcpListener::bind("127.0.0.1:0")?;
             let port = listener.local_addr()?.port();
-            let server_tls = mode.server(tls::server(&peer.identity)?);
+            let server_tls = mode.server(tls::server(peer.identity.path())?);
             std::thread::scope(|scope| -> Result<()> {
                 let server = scope.spawn(|| {
                     let socket = accept_peer(listener)?;
@@ -119,7 +119,7 @@ fn python_and_rust_negotiate_ip_settings_in_both_roles() -> Result<()> {
                 server.join().expect("Rust IP listener panicked")
             })?;
             peer.serve(&[version, scenario], |address| {
-                let config = tls::client(&peer.identity)?;
+                let config = tls::client(peer.identity.path())?;
                 exercise(
                     tcp::dial(config, address, "axp.test".try_into()?, mode)?,
                     &packet,

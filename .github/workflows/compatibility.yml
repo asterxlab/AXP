@@ -113,6 +113,15 @@ jobs:
       - name: Verify AXP-IP settings between Rust and Python
         timeout-minutes: 2
         run: cargo +stable test --locked --test ip_interop -- --ignored
+      - name: Verify AXP-IP DATAGRAMs between Rust and quic-go
+        timeout-minutes: 4
+        shell: bash
+        env:
+          GOTOOLCHAIN: go1.26.12
+          AXP_QUIC_GO_PEER: ${{ github.workspace }}/target/quic-go-peer${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          go -C tests/fixtures/quic-go-peer build -mod=readonly -o "$AXP_QUIC_GO_PEER" .
+          cargo +stable test --locked --test datagram_interop -- --ignored
       - name: Report decoder heap budgets
         run: cargo +stable test --locked -p axp-core --test heap_budget -- --nocapture --test-threads=1
       - name: Measure Rust heap for a saturated TCP and QUIC session
