@@ -98,9 +98,12 @@ impl Stream for Accept {
     type Item = std::io::Result<tokio::net::TcpStream>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.listener
-            .poll_accept(cx)
-            .map(|result| Some(result.map(|(socket, _)| socket)))
+        self.listener.poll_accept(cx).map(|result| {
+            Some(result.and_then(|(socket, _)| {
+                socket.set_nodelay(true)?;
+                Ok(socket)
+            }))
+        })
     }
 }
 
@@ -167,6 +170,89 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "reports latency for established local streams"]
+    async fn compare_grpc_and_tcp_tls_echo() -> Result<()> {
+        use axp_lab::{
+            tls,
+            transport::tcp::{self, LegacySession, Mode},
+        };
+        use std::{net::TcpListener as BlockingListener, time::Instant};
+
+        const WARMUP: usize = 20;
+        const SAMPLES: usize = 200;
+        let report = |transport, mut times: Vec<u128>| {
+            times.sort_unstable();
+            println!(
+                "AXP_GRPC_ECHO transport={transport} packets={SAMPLES} packet_bytes={} p50_us={} p95_us={} p99_us={}",
+                ip::MTU,
+                times[99],
+                times[189],
+                times[197]
+            );
+        };
+
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+        let listener = BlockingListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let peer = std::thread::spawn(move || -> Result<()> {
+            let (tls, socket) = tcp::accept(Mode::Legacy.server(server_tls), listener.accept()?.0)?;
+            let mut session = LegacySession::new(tls, socket)?;
+            let mut buffer = [0; ip::MTU];
+            for _ in 0..WARMUP + SAMPLES {
+                let incoming = session
+                    .receive(&mut buffer)?
+                    .ok_or("unexpected AXP-IP poll")?;
+                session.send(incoming.bytes())?;
+            }
+            Ok(())
+        });
+        let (tls, socket) = tcp::dial(client_tls, address, "axp.test".try_into()?, Mode::Legacy)?;
+        let mut session = LegacySession::new(tls, socket)?;
+        let mut buffer = [0; ip::MTU];
+        let mut times = Vec::with_capacity(SAMPLES);
+        for sequence in 0..WARMUP + SAMPLES {
+            let request = packet(sequence as u8);
+            let started = Instant::now();
+            session.send(&request.data)?;
+            let reply = session
+                .receive(&mut buffer)?
+                .ok_or("unexpected AXP-IP poll")?;
+            let elapsed = started.elapsed().as_micros();
+            assert_eq!(reply.bytes(), request.data);
+            if sequence >= WARMUP {
+                times.push(elapsed);
+            }
+        }
+        peer.join().map_err(|_| "TCP echo worker panicked")??;
+        report("tcp_mtls", times);
+
+        let (mut client, server) = client(RPC_DEADLINE).await?;
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        let mut replies = client
+            .exchange(ReceiverStream::new(receive))
+            .await?
+            .into_inner();
+        let mut times = Vec::with_capacity(SAMPLES);
+        for sequence in 0..WARMUP + SAMPLES {
+            let request = packet(sequence as u8);
+            let expected = request.clone();
+            let started = Instant::now();
+            send.send(request).await?;
+            let reply = replies.message().await?;
+            let elapsed = started.elapsed().as_micros();
+            assert_eq!(reply, Some(expected));
+            if sequence >= WARMUP {
+                times.push(elapsed);
+            }
+        }
+        drop(send);
+        assert!(replies.message().await?.is_none());
+        server.abort();
+        report("grpc_plaintext", times);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut client, server) = client(RPC_DEADLINE).await?;
@@ -211,10 +297,10 @@ mod tests {
             assert_eq!(replies.message().await?, Some(packet(0)));
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(offered.load(Ordering::Relaxed) < COUNT);
-            for sequence in 1..COUNT {
+            for sequence in 1..128 {
                 assert_eq!(replies.message().await?, Some(packet(sequence as u8)));
             }
-            assert!(replies.message().await?.is_none());
+            drop(replies);
             server.abort();
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })

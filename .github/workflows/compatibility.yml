@@ -109,7 +109,7 @@ jobs:
         run: cargo +stable test --workspace --locked
       - name: Verify the opt-in gRPC lab on loopback
         if: matrix.runner == 'ubuntu-24.04'
-        run: cargo +stable test --locked --features grpc-lab --bin axp-grpc-lab
+        run: cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab -- --include-ignored --nocapture
       - name: Verify handoff between Rust and Python
         timeout-minutes: 2
         run: cargo +stable test --locked --test handoff python_and_rust_interoperate_in_both_handoff_roles -- --ignored --exact
