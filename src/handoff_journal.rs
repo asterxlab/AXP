@@ -73,19 +73,21 @@ impl Journal {
 
     /// Inspect complete journal records without truncating or syncing the file.
     pub fn inspect(path: &Path, job: JobId) -> io::Result<Checkpoint> {
-        let mut file = open_read_only(path, job)?;
-        let (checkpoint, _) = scan(&mut file, &mut io::sink())?;
-        Ok(checkpoint)
+        with_read_only(path, job, |file| {
+            let (checkpoint, _) = scan(file, &mut io::sink())?;
+            Ok(checkpoint)
+        })
     }
 
     /// Export complete records under a shared lock. Validate the journal
     /// before writing any payload to the caller's output.
     pub fn export(path: &Path, job: JobId, output: &mut impl Write) -> io::Result<()> {
-        let mut file = open_read_only(path, job)?;
-        scan(&mut file, &mut io::sink())?;
-        file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
-        scan(&mut file, output)?;
-        Ok(())
+        with_read_only(path, job, |file| {
+            scan(file, &mut io::sink())?;
+            file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
+            scan(file, output)?;
+            Ok(())
+        })
     }
 
     pub fn copy_payload(&mut self, output: &mut impl Write) -> io::Result<()> {
@@ -178,11 +180,19 @@ fn validate_header(file: &mut File, job: JobId) -> io::Result<()> {
     Ok(())
 }
 
-fn open_read_only(path: &Path, job: JobId) -> io::Result<File> {
+fn with_read_only<T>(
+    path: &Path,
+    job: JobId,
+    read: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
     let mut file = File::open(path)?;
     check_lock(file.try_lock_shared())?;
-    validate_header(&mut file, job)?;
-    Ok(file)
+    let result = validate_header(&mut file, job).and_then(|()| read(&mut file));
+    // A child process can hold an inherited descriptor briefly after this read ends.
+    let unlocked = file.unlock();
+    let value = result?;
+    unlocked?;
+    Ok(value)
 }
 
 fn valid_transition(current: Checkpoint, next: Checkpoint, len: usize) -> bool {
@@ -245,7 +255,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn dropping_journal_unlocks_even_with_a_duplicate_descriptor() -> io::Result<()> {
+    fn journal_releases_locks_even_with_duplicate_descriptors() -> io::Result<()> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let path = std::env::temp_dir().join(format!(
             "axp-journal-lock-{}-{}",
@@ -257,6 +267,11 @@ mod tests {
         let result = (|| {
             let inherited = journal.file.try_clone()?;
             drop(journal);
+            let reopened = Journal::open(&path, job);
+            drop(inherited);
+            drop(reopened?);
+
+            let inherited = with_read_only(&path, job, |file| file.try_clone())?;
             let reopened = Journal::open(&path, job);
             drop(inherited);
             reopened.map(drop)
