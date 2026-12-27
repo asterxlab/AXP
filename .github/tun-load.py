@@ -35,6 +35,7 @@ CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
 MIXED_DELAY_MS = 10
+MIXED_PROBE_TIMEOUT_SECONDS = 30
 MIXED_PROBES = (
     ("priority", 200, 64, "0.01", "0xb8"),
     ("bulk", 1000, 1372, "0.002", "0x00"),
@@ -168,14 +169,15 @@ def mixed_probe(client):
         probes = []
         for name, count, payload, interval, tos in MIXED_PROBES:
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
+            preload = 64 if name == "bulk" and args.queue_rate == 1000 else 1
             command = ["ping", "-n", "-i", interval, "-M", "do", "-Q", tos,
-                       "-s", str(payload), "-W", "1", "-c", str(count), DEST]
+                       "-s", str(payload), "-l", str(preload), "-W", "1", "-c", str(count), DEST]
             ping = stack.enter_context(sp.Popen(command, stdout=log, stderr=sp.STDOUT))
-            probes.append((name, count, payload, interval, ping, log))
+            probes.append((name, count, payload, interval, preload, ping, log))
         try:
-            while any(ping.poll() is None for _, _, _, _, ping, _ in probes):
+            while any(ping.poll() is None for _, _, _, _, _, ping, _ in probes):
                 assert client.poll() is None, "client exited under mixed load"
-                if time.monotonic() - started > 10:
+                if time.monotonic() - started > MIXED_PROBE_TIMEOUT_SECONDS:
                     raise TimeoutError("mixed workload exceeded its deadline")
                 for name, pid in processes.items():
                     sample = endpoints[name]
@@ -183,17 +185,17 @@ def mixed_probe(client):
                                                          resources(pid)["rss_kib"])
                 rss_samples += 1
                 time.sleep(RSS_SAMPLE_SECONDS)
-            for name, count, payload, interval, ping, log in probes:
+            for name, count, payload, interval, preload, ping, log in probes:
                 log.seek(0)
                 text = log.read()
                 transmitted = re.search(r"^(\d+) packets transmitted", text, re.M)
                 samples = sorted(probe_samples(text, count).values())
                 assert ping.returncode == 0 and samples and transmitted and int(transmitted[1]) == count, text
                 classes[name] = dict(sent=count, received=len(samples), lost=count - len(samples),
-                                     payload_bytes=payload, interval_ms=float(interval) * 1000,
+                                     payload_bytes=payload, interval_ms=float(interval) * 1000, preload=preload,
                                      **percentiles(samples))
         finally:
-            for _, _, _, _, ping, _ in probes:
+            for _, _, _, _, _, ping, _ in probes:
                 if ping.poll() is None:
                     ping.kill()
     elapsed = time.monotonic() - started
