@@ -46,8 +46,12 @@ grep -q '^DRAINING reason=idle active=0' "$keys/status"
 cat "$keys/status"
 ./axp-lab soak 7 2 --csv "$keys/resources.csv"
 awk -F, '
-  NR == 1 { if ($2 != "cpu_pct" || $3 != "rss_kib" || $10 != "phase" || $11 != "fds") exit 1; next }
-  NF != 11 || $3 <= 0 || $4 <= 0 || $6 != 0 || $11 !~ /^[0-9]+$/ || $11 <= 0 { exit 1 }
+  NR == 1 {
+      if (NF != 12 || $2 != "cpu_pct" || $3 != "rss_kib" || $10 != "phase" ||
+          $11 != "fds" || $12 != "handles") exit 1
+      next
+  }
+  NF != 12 || $3 <= 0 || $4 <= 0 || $6 != 0 || $11 !~ /^[0-9]+$/ || $11 <= 0 || $12 != "" { exit 1 }
   NR == 2 { if ($10 != "baseline") exit 1; baseline_fds = $11 }
   $10 == "warm" { warm++ }
   END {
