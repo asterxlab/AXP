@@ -2,8 +2,9 @@
 use super::{Reader, check_data, check_rejection, measured, shortest_prefix};
 use axp_core::ip::{
     self,
-    duplex::{Decoder, MAX_FRAME_LEN, encode_into, encode_v6_into},
+    duplex::{Decoder, MAX_FRAME_LEN, Version, encode_into, encode_v6_into},
     heartbeat::{Control, Frame},
+    session::Event,
 };
 use std::io::ErrorKind;
 
@@ -85,7 +86,7 @@ fn generated_ipv4_round_trips() {
             wire,
             "seed={initial} index={index}"
         );
-        for version in 1..=3 {
+        for version in 1..=5 {
             check_round_trip(initial, index, version, wire, chunk);
             check_rejection(version, &wire[..cut], chunk, ErrorKind::UnexpectedEof);
         }
@@ -146,24 +147,26 @@ fn generated_control_round_trips() {
             let mut wire = [0, 9, tag, 0, 0, 0, 0, 0, 0, 0, 0];
             wire[3..].copy_from_slice(&nonce.to_be_bytes());
             assert_eq!(control.encode(), wire, "seed={initial} index={index}");
-            let (ok, heap) = measured(|| {
-                let mut reader = Reader {
-                    bytes: &wire,
-                    chunk,
-                    calls: 0,
-                };
-                let mut decoder = Decoder::default();
-                let valid = match decoder.read_v3(&mut reader) {
-                    Ok(Frame::Ping(n)) => tag == 1 && n == nonce,
-                    Ok(Frame::Pong(n)) => tag == 2 && n == nonce,
-                    _ => false,
-                };
-                valid && reader.bytes.is_empty()
-            });
-            assert!(
-                ok && heap == 0,
-                "seed={initial} index={index} wire={wire:02x?} heap={heap}"
-            );
+            for version in [Version::V3, Version::V4, Version::V5] {
+                let (ok, heap) = measured(|| {
+                    let mut reader = Reader {
+                        bytes: &wire,
+                        chunk,
+                        calls: 0,
+                    };
+                    let mut decoder = Decoder::default();
+                    let valid = match version.read(&mut decoder, &mut reader) {
+                        Ok(Event::Traffic(Frame::Ping(n))) => tag == 1 && n == nonce,
+                        Ok(Event::Traffic(Frame::Pong(n))) => tag == 2 && n == nonce,
+                        _ => false,
+                    };
+                    valid && reader.bytes.is_empty()
+                });
+                assert!(
+                    ok && heap == 0,
+                    "seed={initial} index={index} version={version:?} wire={wire:02x?} heap={heap}"
+                );
+            }
         }
     }
 }
