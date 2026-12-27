@@ -665,38 +665,65 @@ async fn write_stream(mut stream: quinn::SendStream, bytes: &[u8]) -> Result<Del
     Ok(Delivery::UniStream)
 }
 
+async fn read_stream_packet(
+    stream: &mut quinn::RecvStream,
+    packet: &mut StreamPacket,
+    buffered: &mut usize,
+    pending: &Pending,
+) -> Result<bool> {
+    loop {
+        match stream.read_chunk(MTU, true).await {
+            Ok(Some(chunk)) => {
+                packet.push(&chunk.bytes)?;
+                *buffered += chunk.bytes.len();
+                pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
+            }
+            Ok(None) => return Ok(true),
+            Err(quinn::ReadError::Reset(_)) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn finish_receive(pending: &Pending, buffered: usize) {
+    pending.inbound_streams.fetch_sub(1, Relaxed);
+    pending.inbound_bytes.fetch_sub(buffered, Relaxed);
+}
+
 async fn collect(
     mut stream: quinn::RecvStream,
+    mut packet: StreamPacket,
+    mut buffered: usize,
     pending: Arc<Pending>,
 ) -> Result<Option<StreamPacket>> {
-    let mut packet = StreamPacket::default();
-    let mut buffered = 0;
-    let result = timeout(Duration::from_secs(5), async {
-        while let Some(chunk) = stream.read_chunk(MTU, true).await? {
-            packet.push(&chunk.bytes)?;
-            buffered += chunk.bytes.len();
-            pending.inbound_bytes.fetch_add(chunk.bytes.len(), Relaxed);
-        }
-        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-    })
-    .await;
-    match result {
-        Ok(Ok(())) => return Ok(Some(packet)),
-        Ok(Err(error)) => {
-            if !matches!(
-                error.downcast_ref::<quinn::ReadError>(),
-                Some(quinn::ReadError::Reset(_))
-            ) {
-                return Err(error);
+    match timeout(
+        Duration::from_secs(5),
+        read_stream_packet(&mut stream, &mut packet, &mut buffered, &pending),
+    )
+    .await
+    {
+        Ok(result) => {
+            if result? {
+                return Ok(Some(packet));
             }
         }
         Err(_) => {
             let _ = stream.stop(0u32.into());
         }
     }
-    pending.inbound_streams.fetch_sub(1, Relaxed);
-    pending.inbound_bytes.fetch_sub(buffered, Relaxed);
+    finish_receive(&pending, buffered);
     Ok(None)
+}
+
+fn deliver_stream(
+    mut packet: StreamPacket,
+    pending: &Pending,
+    write: &mut impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<()> {
+    let data = packet.finish()?;
+    write(data.bytes())?;
+    finish_receive(pending, data.bytes().len());
+    Ok(())
 }
 
 pub async fn pump(
@@ -845,21 +872,34 @@ async fn pump_reserved(
                 }
             }
             stream=conn.accept_uni(),if inbound.len()<QUIC_STREAMS as usize=>{
-                let stream=stream?;
+                let mut stream=stream?;
                 if strict {
                     conn.close(1u32.into(), b"unexpected AXP stream");
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "stream in AXP DATAGRAM-only session").into());
                 }
                 pending.inbound_streams.fetch_add(1,Relaxed);
-                let work=pending.clone();
-                inbound.spawn(collect(stream,work));
+                let mut packet = StreamPacket::default();
+                let mut buffered = 0;
+                // Most short streams arrive with FIN. Use a task only if the
+                // ordered read would wait, preserving any chunks already read.
+                let available = {
+                    let read = std::pin::pin!(read_stream_packet(
+                        &mut stream, &mut packet, &mut buffered, &pending,
+                    ));
+                    read.poll(&mut Context::from_waker(Waker::noop()))
+                };
+                match available {
+                    Poll::Ready(Ok(true)) => deliver_stream(packet, &pending, &mut write)?,
+                    Poll::Ready(Ok(false)) => finish_receive(&pending, buffered),
+                    Poll::Ready(Err(error)) => return Err(error),
+                    Poll::Pending => {
+                        inbound.spawn(collect(stream, packet, buffered, pending.clone()));
+                    }
+                }
             }
             Some(result)=inbound.join_next(),if !inbound.is_empty()=>{
-                if let Some(mut packet)=result?? {
-                    let data=packet.finish()?;
-                    write(data.bytes())?;
-                    pending.inbound_streams.fetch_sub(1,Relaxed);
-                    pending.inbound_bytes.fetch_sub(data.bytes().len(),Relaxed);
+                if let Some(packet)=result?? {
+                    deliver_stream(packet, &pending, &mut write)?;
                 }
             }
             Some(result)=outbound.join_next(),if !outbound.is_empty()=>{
