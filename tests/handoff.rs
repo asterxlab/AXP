@@ -104,6 +104,9 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
     for end in boundary as usize..committed.len() {
         fs::write(&path, &committed[..end])?;
         assert_eq!(Journal::inspect(&path, JOB)?, first, "inspect cut at {end}");
+        let mut exported = Vec::new();
+        Journal::export(&path, JOB, &mut exported)?;
+        assert_eq!(exported, b"saved", "export cut at {end}");
         assert_eq!(
             fs::read(&path)?,
             committed[..end],
@@ -116,6 +119,18 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
         recovered.copy_payload(&mut bytes)?;
         assert_eq!(bytes, b"saved");
     }
+    let mut corrupt = committed.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&path, &corrupt)?;
+    let mut exported = Vec::new();
+    assert_eq!(
+        Journal::export(&path, JOB, &mut exported)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(exported.is_empty());
+    assert_eq!(fs::read(&path)?, corrupt);
     fs::write(&path, &committed)?;
     assert_eq!(
         Journal::inspect(&path, [2; 16]).unwrap_err().kind(),

@@ -8,6 +8,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"AXPJOB01";
+const HEADER_LEN: usize = MAGIC.len() + size_of::<JobId>();
 const RECORD: usize = 20;
 const COMMIT: &[u8; 8] = b"AXPCMIT1";
 
@@ -72,17 +73,24 @@ impl Journal {
 
     /// Inspect complete journal records without truncating or syncing the file.
     pub fn inspect(path: &Path, job: JobId) -> io::Result<Checkpoint> {
-        let mut file = File::open(path)?;
-        check_lock(file.try_lock_shared())?;
-        validate_header(&mut file, job)?;
+        let mut file = open_read_only(path, job)?;
         let (checkpoint, _) = scan(&mut file, &mut io::sink())?;
         Ok(checkpoint)
     }
 
+    /// Export complete records under a shared lock. Validate the journal
+    /// before writing any payload to the caller's output.
+    pub fn export(path: &Path, job: JobId, output: &mut impl Write) -> io::Result<()> {
+        let mut file = open_read_only(path, job)?;
+        scan(&mut file, &mut io::sink())?;
+        file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
+        scan(&mut file, output)?;
+        Ok(())
+    }
+
     pub fn copy_payload(&mut self, output: &mut impl Write) -> io::Result<()> {
         self.check_healthy()?;
-        self.file
-            .seek(SeekFrom::Start((MAGIC.len() + size_of::<JobId>()) as u64))?;
+        self.file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
         let result = scan(&mut self.file, output);
         self.file.seek(SeekFrom::End(0))?;
         let (checkpoint, _) = result?;
@@ -154,12 +162,19 @@ fn check_lock(result: Result<(), TryLockError>) -> io::Result<()> {
 }
 
 fn validate_header(file: &mut File, job: JobId) -> io::Result<()> {
-    let mut header = [0; MAGIC.len() + size_of::<JobId>()];
+    let mut header = [0; HEADER_LEN];
     file.read_exact(&mut header)?;
     if &header[..MAGIC.len()] != MAGIC || header[MAGIC.len()..] != job {
         return Err(invalid());
     }
     Ok(())
+}
+
+fn open_read_only(path: &Path, job: JobId) -> io::Result<File> {
+    let mut file = File::open(path)?;
+    check_lock(file.try_lock_shared())?;
+    validate_header(&mut file, job)?;
+    Ok(file)
 }
 
 fn valid_transition(current: Checkpoint, next: Checkpoint, len: usize) -> bool {

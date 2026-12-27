@@ -126,9 +126,8 @@ fn run() -> Result<()> {
             );
         }
         [command, job, path] if command == "export" => {
-            let mut journal = Journal::open(path.as_ref(), cli::handoff_job_id(job)?)?;
             let mut output = io::stdout().lock();
-            journal.copy_payload(&mut output)?;
+            Journal::export(path.as_ref(), cli::handoff_job_id(job)?, &mut output)?;
             output.flush()?;
         }
         _ => return Err(USAGE.into()),

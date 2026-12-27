@@ -246,7 +246,7 @@ axp-handoff-server serve server-identity 10.10.0.2:9395 010101010101010101010101
 axp-handoff-upload client-identity 10.10.0.2:9395 axp.test 01010101010101010101010101010101 source.bin
 ```
 
-Run the upload command on the client. Each job is tied to one immutable source file and one authorized client certificate. If interrupted, rerun the same upload. To inspect the committed binary content, stop the server and run `axp-handoff-server export JOB_ID JOURNAL`, capturing stdout as bytes.
+Run the upload command on the client. Each job is tied to one immutable source file and one authorized client certificate. If interrupted, rerun the same upload. To inspect the committed binary content, stop the server and run `axp-handoff-server export JOB_ID JOURNAL`, capturing stdout as bytes. Export validates the journal before emitting payload, skips incomplete trailing records, and leaves the file intact.
 
 For a pilot, set `--max-bytes LIMIT` on the server to cap committed payload bytes per job. Allow extra disk space for journal records. With the server stopped, `axp-handoff-server status JOB_ID JOURNAL` prints the generation and byte offset from complete journal records. It opens the journal read-only and leaves any incomplete tail for recovery when the server restarts.
 
