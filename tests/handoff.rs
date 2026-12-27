@@ -149,6 +149,7 @@ fn start_server(
     scratch: Scratch,
     before_drop: usize,
     after_reconnect: usize,
+    interrupt_reconnect: bool,
 ) -> std::thread::JoinHandle<Result<Vec<u8>>> {
     std::thread::spawn(move || -> Result<Vec<u8>> {
         let path = scratch.0.join("job");
@@ -175,6 +176,13 @@ fn start_server(
             eprintln!("handoff fixture failed to reopen journal before reconnect: {error}");
         })?;
 
+        if interrupt_reconnect {
+            let (socket, _) = listener.accept()?;
+            let disconnect = socket.try_clone()?;
+            let reconnect = Server::accept(server_tls.clone(), socket, &mut authorize)?;
+            disconnect.shutdown(Shutdown::Both)?;
+            drop(reconnect);
+        }
         let (socket, _) = listener.accept()?;
         let mut resumed = Server::accept(server_tls, socket, &mut authorize)?;
         for _ in 0..after_reconnect {
@@ -248,7 +256,7 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
     let (client_tls, server_tls) = tls::configs(false, false)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
-    let worker = start_server(listener, server_tls, Scratch::new()?, 1, 3);
+    let worker = start_server(listener, server_tls, Scratch::new()?, 1, 3, false);
     run_client(client_tls, address)?;
     assert_eq!(
         worker.join().map_err(|_| "handoff listener panicked")??,
@@ -269,6 +277,7 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
         Scratch::new()?,
         1,
         3,
+        false,
     );
     assert!(
         peer.command("client")
@@ -287,15 +296,20 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
 
 #[test]
 fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
-    check_upload_after_lost_reply(false)
+    check_upload_after_lost_reply(None)
 }
 
 #[test]
 fn upload_command_can_resume_automatically_after_a_lost_reply() -> Result<()> {
-    check_upload_after_lost_reply(true)
+    check_upload_after_lost_reply(Some(1))
 }
 
-fn check_upload_after_lost_reply(automatic: bool) -> Result<()> {
+#[test]
+fn upload_command_retries_when_the_first_reconnect_loses_its_checkpoint() -> Result<()> {
+    check_upload_after_lost_reply(Some(2))
+}
+
+fn check_upload_after_lost_reply(retries: Option<usize>) -> Result<()> {
     use std::process::Command;
 
     let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
@@ -313,6 +327,7 @@ fn check_upload_after_lost_reply(automatic: bool) -> Result<()> {
         Scratch::new()?,
         2,
         4,
+        retries == Some(2),
     );
     let run_upload = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
@@ -322,9 +337,14 @@ fn check_upload_after_lost_reply(automatic: bool) -> Result<()> {
             .args(options)
             .output()
     };
-    let resumed = if automatic {
-        let output = run_upload(&["--resume-retries", "1"])?;
-        assert!(String::from_utf8_lossy(&output.stderr).contains("append outcome unknown"));
+    let resumed = if let Some(retries) = retries {
+        let output = run_upload(&["--resume-retries", &retries.to_string()])?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("append outcome unknown"));
+        assert_eq!(
+            stderr.matches("checkpoint reconnect failed").count(),
+            retries - 1
+        );
         output
     } else {
         let first = run_upload(&[])?;

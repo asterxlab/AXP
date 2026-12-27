@@ -2,12 +2,14 @@ use axp_lab::{
     Result, cli,
     handoff::{Checkpoint, MAX_APPEND_BYTES, Outcome},
     tls,
-    transport::handoff::Client,
+    transport::{classify, handoff::Client},
 };
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     num::NonZeroUsize,
+    thread,
+    time::Duration,
 };
 
 const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT]\n\
@@ -21,16 +23,30 @@ fn print_status(at: Checkpoint) {
     );
 }
 
-fn interrupted(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::UnexpectedEof
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::WouldBlock
-    )
+fn recover_checkpoint(
+    connect: impl Fn() -> Result<Client>,
+    remaining_retries: &mut usize,
+) -> Result<(Client, Checkpoint)> {
+    let mut delay = Duration::from_millis(250);
+    loop {
+        *remaining_retries -= 1;
+        let attempt = connect().and_then(|mut client| {
+            let checkpoint = client.status()?;
+            Ok((client, checkpoint))
+        });
+        match attempt {
+            Err(error) if *remaining_retries > 0 && classify(error.as_ref()).retryable() => {
+                eprintln!(
+                    "checkpoint reconnect failed: {}; retrying in {} ms",
+                    cli::network_error(error.as_ref()),
+                    delay.as_millis()
+                );
+                thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn run() -> Result<()> {
@@ -110,11 +126,10 @@ fn run() -> Result<()> {
         at = match client.append(at, bytes) {
             Ok(Outcome::Applied(next)) => next,
             Ok(Outcome::Conflict(_)) => return Err("write ownership changed; inspect the job before retrying".into()),
-            Err(error) if remaining_retries > 0 && interrupted(&error) => {
-                remaining_retries -= 1;
+            Err(error) if remaining_retries > 0 && classify(&error).retryable() => {
                 eprintln!("append outcome unknown: {error}; reconnecting to read the checkpoint");
-                client = connect()?;
-                let recovered = client.status()?;
+                let (reconnected, recovered) = recover_checkpoint(&connect, &mut remaining_retries)?;
+                client = reconnected;
                 let committed_offset = at.committed_bytes + length as u64;
                 if recovered.generation != at.generation
                     || (recovered.committed_bytes != at.committed_bytes
@@ -147,4 +162,25 @@ fn run() -> Result<()> {
 
 fn main() -> std::process::ExitCode {
     cli::exit(run())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn checkpoint_recovery_stops_on_budget_exhaustion_or_protocol_error() {
+        for (kind, mut remaining) in [
+            (ErrorKind::ConnectionRefused, 1),
+            (ErrorKind::InvalidData, 2),
+        ] {
+            let expected = remaining - 1;
+            let error = recover_checkpoint(|| Err(Error::from(kind).into()), &mut remaining)
+                .err()
+                .expect("checkpoint recovery should fail");
+            assert_eq!(error.downcast_ref::<Error>().unwrap().kind(), kind);
+            assert_eq!(remaining, expected);
+        }
+    }
 }
