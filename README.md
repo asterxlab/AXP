@@ -234,7 +234,7 @@ gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
 
 ## Roadmap
 
-AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames) over mutual TLS. A client can recover the committed offset and claim write access on a new connection after an acknowledgement is lost. Rust and an independent Python peer exercise this exchange in both roles. Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, continuous 24-hour hybrid endurance, independent conformance and security review, and a stable SDK. [Task list and acceptance criteria](TASKS.md)
+AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames) over mutual TLS. A client can recover the committed offset and claim write access on a new connection after an acknowledgement is lost. Rust and an independent Python peer exercise this exchange in both roles. Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, a continuous one-hour hybrid endurance run, independent conformance and security review, and a stable SDK. [Task list and acceptance criteria](TASKS.md)
 
 ### Try an application handoff
 

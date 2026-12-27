@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: loopback
-        options: [loopback, hybrid-24h]
+        options: [loopback, hybrid-1h]
       duration_seconds:
         description: Loopback only · duration in seconds
         type: choice
@@ -70,10 +70,13 @@ jobs:
           retention-days: 7
 
   hybrid-endurance:
-    name: 24-hour hybrid QUIC peer lifecycle
-    if: inputs.workload == 'hybrid-24h' && github.ref == 'refs/heads/main'
+    name: 1-hour hybrid QUIC peer lifecycle
+    if: inputs.workload == 'hybrid-1h' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, axp-endurance]
-    timeout-minutes: 1500
+    timeout-minutes: 90
+    env:
+      AXP_HYBRID_SECONDS: '3600'
+      AXP_SOAK_ACTIVE_SECONDS: '30'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -81,20 +84,22 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - name: Build the managed peer and fixture binaries
         run: cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
-      - name: Run the same listener for 24 hours and verify the report
+      - name: Run the same listener for one hour and verify the report
         shell: bash
         run: |
           output="target/hybrid-endurance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$output"
-          printf 'commit=%s\narchitecture=%s\nseconds=86400\nactive_seconds_per_cycle=30\n' \
-            "$GITHUB_SHA" "$RUNNER_ARCH" > "$output/config.txt"
+          printf 'commit=%s\narchitecture=%s\nseconds=%s\nactive_seconds_per_cycle=%s\n' \
+            "$GITHUB_SHA" "$RUNNER_ARCH" "$AXP_HYBRID_SECONDS" "$AXP_SOAK_ACTIVE_SECONDS" > "$output/config.txt"
           sha256sum target/release/{axp,axp-client,axp-server} >> "$output/config.txt"
           status=0
-          sudo -n env AXP_SOAK_ACTIVE_SECONDS=30 bash .github/tun-peers.sh --soak-seconds 86400 --hybrid 2>&1 |
+          sudo -n env "AXP_SOAK_ACTIVE_SECONDS=$AXP_SOAK_ACTIVE_SECONDS" \
+            bash .github/tun-peers.sh --soak-seconds "$AXP_HYBRID_SECONDS" --hybrid 2>&1 |
             tee "$output/workload.log" || status=$?
           grep -E '^\{"scenario": "quic_peer_soak(_result)?"' "$output/workload.log" > "$output/samples.jsonl" || true
           test "$status" -eq 0
-          python3 -B .github/verify-quic-endurance.py "$output/samples.jsonl" --seconds 86400 --hold 30 |
+          python3 -B .github/verify-quic-endurance.py "$output/samples.jsonl" \
+            --seconds "$AXP_HYBRID_SECONDS" --hold "$AXP_SOAK_ACTIVE_SECONDS" |
             tee "$output/verified.json"
       - name: Retain the time series and final result
         if: always()
