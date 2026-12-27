@@ -13,7 +13,7 @@ use tonic::{
         BoxStream,
         tokio_stream::{Stream, StreamExt},
     },
-    transport::Server,
+    transport::{Server, ServerTlsConfig},
 };
 
 const STREAM_WINDOW: u32 = 16 * 1024;
@@ -75,8 +75,17 @@ impl packet_lab_server::PacketLab for Echo {
     }
 }
 
-async fn serve(listener: TcpListener, deadline: Duration) -> Result<()> {
-    Server::builder()
+async fn serve(
+    listener: TcpListener,
+    deadline: Duration,
+    tls: Option<ServerTlsConfig>,
+) -> Result<()> {
+    let server = Server::builder();
+    let server = match tls {
+        Some(tls) => server.tls_config(tls)?,
+        None => server,
+    };
+    server
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(STREAM_WINDOW * 4)
         .max_concurrent_streams(4)
@@ -122,7 +131,7 @@ async fn run() -> Result<()> {
     }
     let listener = TcpListener::bind(address).await?;
     println!("READY {}", listener.local_addr()?);
-    serve(listener, RPC_DEADLINE).await
+    serve(listener, RPC_DEADLINE, None).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -140,8 +149,87 @@ mod tests {
     use tonic::{
         Code,
         codegen::tokio_stream::{self, wrappers::ReceiverStream},
-        transport::Channel,
+        transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity},
     };
+
+    const SERVER_NAME: &str = "axp.test";
+
+    struct Credentials {
+        client: rcgen::CertifiedKey<rcgen::KeyPair>,
+        server: rcgen::CertifiedKey<rcgen::KeyPair>,
+    }
+
+    impl Credentials {
+        fn new() -> Result<Self> {
+            Ok(Self {
+                client: rcgen::generate_simple_self_signed(vec!["client.axp.test".into()])?,
+                server: rcgen::generate_simple_self_signed(vec![SERVER_NAME.into()])?,
+            })
+        }
+
+        fn grpc_server(&self) -> ServerTlsConfig {
+            ServerTlsConfig::new()
+                .identity(Identity::from_pem(
+                    self.server.cert.pem(),
+                    self.server.signing_key.serialize_pem(),
+                ))
+                .client_ca_root(Certificate::from_pem(self.client.cert.pem()))
+                .timeout(Duration::from_secs(3))
+        }
+
+        fn grpc_trust_server(&self) -> ClientTlsConfig {
+            ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(self.server.cert.pem()))
+                .domain_name(SERVER_NAME)
+        }
+
+        fn grpc_client(&self) -> ClientTlsConfig {
+            self.grpc_trust_server().identity(Identity::from_pem(
+                self.client.cert.pem(),
+                self.client.signing_key.serialize_pem(),
+            ))
+        }
+
+        fn tcp_configs(&self) -> Result<(Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>)> {
+            use rustls::{
+                ClientConfig, RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer,
+                server::WebPkiClientVerifier,
+            };
+            let mut server_roots = RootCertStore::empty();
+            server_roots.add(self.server.cert.der().clone())?;
+            let mut client_roots = RootCertStore::empty();
+            client_roots.add(self.client.cert.der().clone())?;
+            let provider = axp_lab::tls::profile_provider(None)?;
+            let verifier = WebPkiClientVerifier::builder_with_provider(
+                Arc::new(client_roots),
+                provider.clone(),
+            )
+            .build()?;
+            let client = ClientConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(server_roots)
+                .with_client_auth_cert(
+                    vec![self.client.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(self.client.signing_key.serialize_der()).into(),
+                )?;
+            let server = ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(
+                    vec![self.server.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(self.server.signing_key.serialize_der()).into(),
+                )?;
+            Ok((Arc::new(client), Arc::new(server)))
+        }
+    }
+
+    fn endpoint(address: SocketAddr, secure: bool) -> Result<Endpoint> {
+        let scheme = if secure { "https" } else { "http" };
+        Ok(Channel::from_shared(format!("{scheme}://{address}"))?
+            .initial_stream_window_size(STREAM_WINDOW)
+            .initial_connection_window_size(STREAM_WINDOW * 4)
+            .connect_timeout(Duration::from_secs(3)))
+    }
 
     async fn client(
         deadline: Duration,
@@ -150,13 +238,9 @@ mod tests {
         tokio::task::JoinHandle<Result<()>>,
     )> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(serve(listener, deadline));
-        let channel = Channel::from_shared(endpoint)?
-            .initial_stream_window_size(STREAM_WINDOW)
-            .initial_connection_window_size(STREAM_WINDOW * 4)
-            .connect()
-            .await?;
+        let endpoint = endpoint(listener.local_addr()?, false)?;
+        let server = tokio::spawn(serve(listener, deadline, None));
+        let channel = endpoint.connect().await?;
         let client = packet_lab_client::PacketLabClient::new(channel);
         Ok((client, server))
     }
@@ -172,10 +256,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "reports latency for established local streams"]
     async fn compare_grpc_and_tcp_tls_echo() -> Result<()> {
-        use axp_lab::{
-            tls,
-            transport::tcp::{self, LegacySession, Mode},
-        };
+        use axp_lab::transport::tcp::{self, LegacySession, Mode};
         use std::{net::TcpListener as BlockingListener, time::Instant};
 
         const WARMUP: usize = 20;
@@ -191,7 +272,8 @@ mod tests {
             );
         };
 
-        let (client_tls, server_tls) = tls::configs(false, false)?;
+        let credentials = Credentials::new()?;
+        let (client_tls, server_tls) = credentials.tcp_configs()?;
         let listener = BlockingListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let peer = std::thread::spawn(move || -> Result<()> {
@@ -226,7 +308,15 @@ mod tests {
         peer.join().map_err(|_| "TCP echo worker panicked")??;
         report("tcp_mtls", times);
 
-        let (mut client, server) = client(RPC_DEADLINE).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint =
+            endpoint(listener.local_addr()?, true)?.tls_config(credentials.grpc_client())?;
+        let server = tokio::spawn(serve(
+            listener,
+            RPC_DEADLINE,
+            Some(credentials.grpc_server()),
+        ));
+        let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
         let (send, receive) = tokio::sync::mpsc::channel(1);
         let mut replies = client
             .exchange(ReceiverStream::new(receive))
@@ -248,7 +338,55 @@ mod tests {
         drop(send);
         assert!(replies.message().await?.is_none());
         server.abort();
-        report("grpc_plaintext", times);
+        report("grpc_mtls", times);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grpc_mtls_rejects_missing_identity_and_wrong_server_name() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let credentials = Credentials::new()?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = endpoint(listener.local_addr()?, true)?;
+            let server = tokio::spawn(serve(
+                listener,
+                RPC_DEADLINE,
+                Some(credentials.grpc_server()),
+            ));
+
+            let wrong_name = endpoint
+                .clone()
+                .tls_config(credentials.grpc_client().domain_name("other.axp.test"))?;
+            assert!(wrong_name.connect().await.is_err());
+
+            let anonymous = endpoint
+                .clone()
+                .tls_config(credentials.grpc_trust_server())?;
+            if let Ok(channel) = anonymous.connect().await {
+                let mut client = packet_lab_client::PacketLabClient::new(channel);
+                assert!(
+                    client
+                        .exchange(tokio_stream::iter([packet(1)]))
+                        .await
+                        .is_err()
+                );
+            }
+
+            let channel = endpoint
+                .tls_config(credentials.grpc_client())?
+                .connect()
+                .await?;
+            let mut client = packet_lab_client::PacketLabClient::new(channel);
+            let mut replies = client
+                .exchange(tokio_stream::iter([packet(2)]))
+                .await?
+                .into_inner();
+            assert_eq!(replies.message().await?, Some(packet(2)));
+            assert!(replies.message().await?.is_none());
+            server.abort();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
         Ok(())
     }
 
