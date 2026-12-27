@@ -51,6 +51,46 @@ fn sdk_exchange_timeout_closes_the_session() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn status_command_uses_the_configured_exchange_timeout() -> Result<()> {
+    use std::process::Command;
+
+    let identity = python_peer::PythonPeer::new("handoff_peer.py")?;
+    let server_tls = tls::server(identity.identity.path())?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?.to_string();
+    let (finished, wait) = mpsc::channel();
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let (socket, _) = listener.accept()?;
+        let _session = Server::accept(server_tls, socket, |_| Some(JOB))?;
+        // Close before the SDK's default deadline if the flag was ignored.
+        let _ = wait.recv_timeout(Duration::from_secs(3));
+        Ok(())
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+        .arg(identity.identity.path())
+        .args([
+            &address,
+            "axp.test",
+            JOB_HEX,
+            "--status",
+            "--exchange-timeout-ms",
+            "100",
+        ])
+        .output();
+    let _ = finished.send(());
+    let output = output?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.to_ascii_lowercase().contains("timed out"),
+        "{stderr}"
+    );
+    peer.join().unwrap()?;
+    Ok(())
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -494,7 +534,12 @@ fn check_upload_after_lost_reply(
             .output()
     };
     let resumed = if let Some(retries) = retries {
-        let output = run_upload(&["--resume-retries", &retries.to_string()])?;
+        let output = run_upload(&[
+            "--exchange-timeout-ms",
+            "3000",
+            "--resume-retries",
+            &retries.to_string(),
+        ])?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("append outcome unknown"));
         assert_eq!(

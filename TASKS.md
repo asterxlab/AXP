@@ -51,6 +51,8 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)
 
+CLI `axp-handoff-upload` nhận `--exchange-timeout-ms MS` khi tải lên và khi đọc `--status`. Các phiên kết nối lại dùng cùng cấu hình thời hạn, với ngân sách riêng cho thiết lập TCP và TLS. [CLI](src/bin/axp-handoff-upload.rs)
+
 Client mẫu `axp-handoff-upload` gửi tệp theo khối tối đa 16 KiB. Khi mất phản hồi, chạy lại với cùng job đã được máy chủ cấp quyền và cùng tệp bất biến. Bài tích hợp chạy hai tiến trình client liên tiếp, cắt kết nối sau khi kho lưu khối đầu rồi kiểm tra toàn bộ byte sau khi gửi tiếp. [Client mẫu](src/bin/axp-handoff-upload.rs) · [Bài tích hợp](tests/handoff.rs)
 
 Máy chủ mẫu `axp-handoff-server` tạo, mở lại và xuất journal của một job. Một chứng chỉ client đã ghim được phép dùng job, mỗi lần chỉ có một phiên. Bài tích hợp khởi động lại tiến trình máy chủ, gửi tiếp qua CLI và đối chiếu nội dung journal đã xuất. [Chạy thử](README.md#try-an-application-handoff) · [Máy chủ mẫu](src/bin/axp-handoff-server.rs)

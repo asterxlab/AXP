@@ -73,7 +73,7 @@ impl ExchangeSocket {
     fn remaining(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(io::Error::from(io::ErrorKind::TimedOut));
+            return Err(exchange_timeout_error());
         }
         Ok(remaining)
     }
@@ -213,7 +213,7 @@ impl Client {
             Reply::read(&mut stream)
         })()
         .map_err(|error| match error.kind() {
-            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => exchange_timeout_error(),
             _ => error,
         })?;
         stream.sock.remaining()?;
@@ -230,6 +230,10 @@ fn exchange_deadline(timeout: Duration) -> io::Result<Instant> {
         .checked_add(timeout)
         .filter(|_| !timeout.is_zero())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid handoff timeout"))
+}
+
+fn exchange_timeout_error() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "handoff exchange timed out")
 }
 
 pub struct Server {

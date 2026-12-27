@@ -7,13 +7,13 @@ use axp_lab::{
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     thread,
     time::Duration,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT]\n\
-axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS]\n\
+axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
 fn print_status(at: Checkpoint) {
@@ -71,29 +71,45 @@ fn run() -> Result<()> {
     };
     let job = cli::handoff_job_id(job)?;
     let address = address.parse()?;
-    if path == "--status" {
-        if !options.is_empty() {
-            return Err(USAGE.into());
-        }
-        let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
-        let (client, at) = read_checkpoint(|| Client::connect(config, address, name, job))?;
-        client.close()?;
-        print_status(at);
-        return Ok(());
-    }
+    let status_only = path == "--status";
     let mut max_chunks = None;
     let mut resume_retries = None;
+    let mut exchange_timeout = None;
     let mut options = options.chunks_exact(2);
     if !options.remainder().is_empty() {
         return Err(USAGE.into());
     }
     for option in &mut options {
-        let setting = match option[0].as_str() {
-            "--max-chunks" if max_chunks.is_none() => &mut max_chunks,
-            "--resume-retries" if resume_retries.is_none() => &mut resume_retries,
+        match option[0].as_str() {
+            "--max-chunks" if !status_only && max_chunks.is_none() => {
+                max_chunks = Some(option[1].parse::<NonZeroUsize>()?);
+            }
+            "--resume-retries" if !status_only && resume_retries.is_none() => {
+                resume_retries = Some(option[1].parse::<NonZeroUsize>()?);
+            }
+            "--exchange-timeout-ms" if exchange_timeout.is_none() => {
+                let millis = option[1].parse::<NonZeroU64>()?.get();
+                exchange_timeout = Some(Duration::from_millis(millis));
+            }
             _ => return Err(USAGE.into()),
-        };
-        *setting = Some(option[1].parse::<NonZeroUsize>()?);
+        }
+    }
+    let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
+    let connect = || match exchange_timeout {
+        Some(timeout) => Client::connect_with_exchange_timeout(
+            config.clone(),
+            address,
+            name.clone(),
+            job,
+            timeout,
+        ),
+        None => Client::connect(config.clone(), address, name.clone(), job),
+    };
+    if status_only {
+        let (client, at) = read_checkpoint(connect)?;
+        client.close()?;
+        print_status(at);
+        return Ok(());
     }
     let mut remaining_retries = resume_retries.map_or(0, NonZeroUsize::get);
     let mut file = File::open(path)?;
@@ -102,8 +118,6 @@ fn run() -> Result<()> {
         return Err("source must be a regular file".into());
     }
     let size = metadata.len();
-    let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
-    let connect = || Client::connect(config.clone(), address, name.clone(), job);
     let (mut client, observed) =
         retry_checkpoint(&connect, &mut remaining_retries, read_checkpoint(&connect))?;
     if observed.committed_bytes > size {
