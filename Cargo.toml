@@ -10,6 +10,12 @@ resolver = "3"
 
 [features]
 pqc-lab = ["rustls/aws_lc_rs", "quinn/__rustls-post-quantum-test", "rcgen/aws_lc_rs"]
+grpc-lab = ["dep:prost", "dep:tonic", "dep:tonic-prost", "dep:tonic-build"]
+
+[[bin]]
+name = "axp-grpc-lab"
+path = "src/bin/axp-grpc-lab.rs"
+required-features = ["grpc-lab"]
 
 [dependencies]
 axp-core = { path = "axp-core" }
@@ -20,3 +26,9 @@ time = "0.3"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net", "sync"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+prost = { version = "0.14", optional = true }
+tonic = { version = "0.14", optional = true }
+tonic-prost = { version = "0.14", optional = true }
+
+[build-dependencies]
+tonic-build = { version = "0.14", optional = true }

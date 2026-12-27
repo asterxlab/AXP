@@ -1,0 +1,253 @@
+use axp_lab::{Result, ip};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::net::TcpListener;
+use tonic::{
+    Request, Response, Status, Streaming,
+    codegen::{
+        BoxStream,
+        tokio_stream::{Stream, StreamExt},
+    },
+    transport::Server,
+};
+
+const STREAM_WINDOW: u32 = 16 * 1024;
+const RPC_DEADLINE: Duration = Duration::from_secs(10);
+const MESSAGE_LIMIT: usize = ip::MTU + 3;
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Packet {
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: Vec<u8>,
+}
+
+include!(concat!(env!("OUT_DIR"), "/axp.lab.v1.PacketLab.rs"));
+
+struct Echo(Duration);
+
+struct DeadlineStream {
+    inner: Option<BoxStream<Packet>>,
+    timer: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl Stream for DeadlineStream {
+    type Item = std::result::Result<Packet, Status>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.inner.is_none() {
+            return Poll::Ready(None);
+        }
+        if self.timer.as_mut().poll(cx).is_ready() {
+            self.inner = None;
+            return Poll::Ready(Some(Err(Status::deadline_exceeded(
+                "gRPC lab stream deadline",
+            ))));
+        }
+        self.inner.as_mut().unwrap().as_mut().poll_next(cx)
+    }
+}
+
+#[tonic::async_trait]
+impl packet_lab_server::PacketLab for Echo {
+    type ExchangeStream = BoxStream<Packet>;
+
+    async fn exchange(
+        &self,
+        request: Request<Streaming<Packet>>,
+    ) -> std::result::Result<Response<Self::ExchangeStream>, Status> {
+        let incoming = request.into_inner();
+        // The response body pulls requests as HTTP/2 grants send capacity.
+        let reply = incoming.map(|message| {
+            let packet = message?;
+            ip::Packet::parse(&packet.data)
+                .map_err(|_| Status::invalid_argument("expected an AXP IPv4 packet"))?;
+            Ok(packet)
+        });
+        Ok(Response::new(Box::pin(DeadlineStream {
+            inner: Some(Box::pin(reply)),
+            timer: Box::pin(tokio::time::sleep(self.0)),
+        })))
+    }
+}
+
+async fn serve(listener: TcpListener, deadline: Duration) -> Result<()> {
+    Server::builder()
+        .initial_stream_window_size(STREAM_WINDOW)
+        .initial_connection_window_size(STREAM_WINDOW * 4)
+        .max_concurrent_streams(4)
+        .add_service(
+            packet_lab_server::PacketLabServer::new(Echo(deadline))
+                .max_decoding_message_size(MESSAGE_LIMIT)
+                .max_encoding_message_size(MESSAGE_LIMIT),
+        )
+        .serve_with_incoming(Accept { listener })
+        .await?;
+    Ok(())
+}
+
+struct Accept {
+    listener: TcpListener,
+}
+
+impl Stream for Accept {
+    type Item = std::io::Result<tokio::net::TcpStream>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.listener
+            .poll_accept(cx)
+            .map(|result| Some(result.map(|(socket, _)| socket)))
+    }
+}
+
+async fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--help"] {
+        println!("axp-grpc-lab LOOPBACK_IP:PORT");
+        return Ok(());
+    }
+    let [address] = args.as_slice() else {
+        return Err("expected a loopback IP and port".into());
+    };
+    let address: SocketAddr = address.parse()?;
+    if !address.ip().is_loopback() {
+        return Err("gRPC lab requires a loopback address".into());
+    }
+    let listener = TcpListener::bind(address).await?;
+    println!("READY {}", listener.local_addr()?);
+    serve(listener, RPC_DEADLINE).await
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    axp_lab::cli::exit(run().await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tonic::{
+        Code,
+        codegen::tokio_stream::{self, wrappers::ReceiverStream},
+        transport::Channel,
+    };
+
+    async fn client(
+        deadline: Duration,
+    ) -> Result<(
+        packet_lab_client::PacketLabClient<Channel>,
+        tokio::task::JoinHandle<Result<()>>,
+    )> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(serve(listener, deadline));
+        let channel = Channel::from_shared(endpoint)?
+            .initial_stream_window_size(STREAM_WINDOW)
+            .initial_connection_window_size(STREAM_WINDOW * 4)
+            .connect()
+            .await?;
+        let client = packet_lab_client::PacketLabClient::new(channel);
+        Ok((client, server))
+    }
+
+    fn packet(sequence: u8) -> Packet {
+        let mut data = vec![sequence; ip::MTU];
+        data[0] = 0x45;
+        data[2..4].copy_from_slice(&(ip::MTU as u16).to_be_bytes());
+        data[6..8].fill(0);
+        Packet { data }
+    }
+
+    #[tokio::test]
+    async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, server) = client(RPC_DEADLINE).await?;
+            for _ in 0..5 {
+                let (send, receive) = tokio::sync::mpsc::channel(1);
+                let mut replies = client
+                    .exchange(ReceiverStream::new(receive))
+                    .await?
+                    .into_inner();
+                send.send(packet(7)).await?;
+                assert_eq!(replies.message().await?, Some(packet(7)));
+                drop(replies);
+                drop(send);
+            }
+            let mut replies = client
+                .exchange(tokio_stream::iter((0..128).map(packet)))
+                .await?
+                .into_inner();
+            for sequence in 0..128 {
+                assert_eq!(replies.message().await?, Some(packet(sequence)));
+            }
+            assert!(replies.message().await?.is_none());
+            server.abort();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_reader_backpressures_the_request_source() -> Result<()> {
+        const COUNT: usize = 8192;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, server) = client(RPC_DEADLINE).await?;
+            let offered = Arc::new(AtomicUsize::new(0));
+            let count = offered.clone();
+            let source = tokio_stream::iter((0..COUNT).map(move |sequence| {
+                count.fetch_add(1, Ordering::Relaxed);
+                packet(sequence as u8)
+            }));
+            let mut replies = client.exchange(source).await?.into_inner();
+            assert_eq!(replies.message().await?, Some(packet(0)));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(offered.load(Ordering::Relaxed) < COUNT);
+            for sequence in 1..COUNT {
+                assert_eq!(replies.message().await?, Some(packet(sequence as u8)));
+            }
+            assert!(replies.message().await?.is_none());
+            server.abort();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_deadline_on_open_response_body_and_rejects_invalid_packets() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, server) = client(Duration::from_millis(250)).await?;
+            let mut invalid = client
+                .exchange(tokio_stream::iter([Packet { data: vec![0; 20] }]))
+                .await?
+                .into_inner();
+            assert_eq!(
+                invalid.message().await.unwrap_err().code(),
+                Code::InvalidArgument
+            );
+            let (send, receive) = tokio::sync::mpsc::channel(1);
+            let mut response = client
+                .exchange(ReceiverStream::new(receive))
+                .await?
+                .into_inner();
+            assert_eq!(
+                response.message().await.unwrap_err().code(),
+                Code::DeadlineExceeded
+            );
+            send.closed().await;
+            server.abort();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+        Ok(())
+    }
+}
