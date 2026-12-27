@@ -17,6 +17,7 @@ parser.add_argument("server", type=int)
 parser.add_argument("transport", choices=("tcp", "quic"))
 workloads = parser.add_mutually_exclusive_group()
 workloads.add_argument("--stream-workload", action="store_true")
+workloads.add_argument("--stream-high-load", action="store_true")
 workloads.add_argument("--datagram-workload", action="store_true")
 workloads.add_argument("--queue-workload", choices=("fifo", "priority"))
 parser.add_argument("--queue-rate", type=int, choices=(1000, 3000), default=3000)
@@ -24,13 +25,20 @@ args = parser.parse_args()
 AXP, PROFILE, SERVER, TRANSPORT = args.axp, args.profile, args.server, args.transport
 DEST = "10.98.0.2"
 COUNT = 64
-if args.stream_workload:
+if args.stream_high_load:
+    WORKLOAD, PAYLOAD_BYTES = "stream-high-load", 1372
+elif args.stream_workload:
     WORKLOAD, PAYLOAD_BYTES = "stream-mtu", 1372
 elif args.datagram_workload:
     WORKLOAD, PAYLOAD_BYTES = "datagram-mtu", 996
 else:
     WORKLOAD, PAYLOAD_BYTES = "standard", 1024
-PING_INTERVAL_SECONDS = 0.002 if args.datagram_workload else 0.01
+if args.stream_high_load:
+    PING_INTERVAL_SECONDS = 0.001
+elif args.datagram_workload:
+    PING_INTERVAL_SECONDS = 0.002
+else:
+    PING_INTERVAL_SECONDS = 0.01
 CPU_TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK")
 RSS_SAMPLE_SECONDS = 0.05
 GROWTH_KIB = 8192
@@ -313,7 +321,12 @@ def main():
         return
     if WORKLOAD != "standard":
         link, = json.loads(sp.check_output(["ip", "-j", "link", "show", "dev", "underlay"]))
-        mtu, cycles, count = (1280, 3, 256) if args.stream_workload else (1500, 5, 2048)
+        if args.stream_high_load:
+            mtu, cycles, count = 1280, 3, 2048
+        elif args.stream_workload:
+            mtu, cycles, count = 1280, 3, 256
+        else:
+            mtu, cycles, count = 1500, 5, 2048
         assert link["mtu"] == mtu, f"{WORKLOAD} requires an underlay MTU of {mtu}"
         for index in range(1, cycles + 1):
             cycle(index, count=count)

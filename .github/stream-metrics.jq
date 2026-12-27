@@ -1,5 +1,7 @@
 (env.AXP_METRICS_WORKLOAD // "stream-mtu") as $workload
-| (if $workload == "datagram-mtu" then
+| (if $workload == "stream-high-load" then
+    {inner_ip_bytes: 1400, underlay_mtu: 1280, cycles: 3, sent_per_cycle: 2048}
+   elif $workload == "datagram-mtu" then
     {inner_ip_bytes: 1024, underlay_mtu: 1500, cycles: 5}
    else
     {inner_ip_bytes: 1400, underlay_mtu: 1280, cycles: 3}
@@ -8,6 +10,7 @@
 | group_by([.variant, .transport])
 | .[]
 | select((map(.cycle) | sort) == [range(1; $config.cycles + 1)])
+| select($config.sent_per_cycle == null or all(.[]; .sent == $config.sent_per_cycle))
 | {
     transport: .[0].transport, inner_ip_bytes: $config.inner_ip_bytes, underlay_mtu: $config.underlay_mtu,
     cycles: length, sent: (map(.sent) | add), received: (map(.received) | add),
@@ -17,3 +20,6 @@
     client_peak_sampled_rss_kib: (map(.client.peak_sampled_rss_kib) | max),
     server_peak_sampled_rss_kib: (map(.server.peak_sampled_rss_kib) | max)
   } + (.[0] | {variant, commit} | with_entries(select(.value != null)))
+  + (if $workload == "stream-high-load" then
+       {workload: $workload, requested_probe_interval_ms: 1}
+     else {} end)

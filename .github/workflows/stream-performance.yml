@@ -6,7 +6,7 @@ on:
         description: Revisions to compare
         type: choice
         default: buffer-reuse
-        options: [buffer-reuse, inline-receive]
+        options: [buffer-reuse, inline-receive, inline-receive-load]
   push:
     branches: [main]
     paths:
@@ -39,9 +39,10 @@ jobs:
       RECEIVE_REUSE: 9fc4f5425080652876118c5ac3c66ecf6879d36a
       BEFORE_INLINE: c0f37a31a681310852d35297f3e25f41d6ba4cb0
       INLINE_RECEIVE: c39d4db91d5df9b6a779be3231a4f750243a36b2
-      STREAM_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
-      ALLOCATION_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
-      STREAM_ROUNDS: ${{ inputs.comparison == 'inline-receive' && '2' || '1' }}
+      STREAM_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
+      ALLOCATION_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
+      STREAM_ROUNDS: ${{ startsWith(inputs.comparison, 'inline-receive') && '2' || '1' }}
+      AXP_METRICS_WORKLOAD: ${{ inputs.comparison == 'inline-receive-load' && 'stream-high-load' || 'stream-mtu' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -101,6 +102,10 @@ jobs:
             mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
           fi
           output=target/stream-performance
+          workload_flag=--stream-workload-only
+          if [[ "$AXP_METRICS_WORKLOAD" == stream-high-load ]]; then
+            workload_flag=--stream-high-load-only
+          fi
           for ((round=1; round<=STREAM_ROUNDS; round++)); do
             if ((round > 1)); then
               mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
@@ -109,7 +114,7 @@ jobs:
             for variant in "${variants[@]}"; do
               log="$output/round-$round-$variant.log"
               if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
-                bash .github/tun.sh --stream-workload-only > "$log" 2>&1; then
+                bash .github/tun.sh "$workload_flag" > "$log" 2>&1; then
                 cat "$log"
                 exit 1
               fi
@@ -139,7 +144,7 @@ jobs:
           retention-days: 7
 
   compare-datagram:
-    if: inputs.comparison != 'inline-receive'
+    if: ${{ !startsWith(inputs.comparison, 'inline-receive') }}
     name: DATAGRAM admission / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15

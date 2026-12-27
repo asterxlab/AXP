@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Isolated Linux integration test. Run as root after cargo build --release.
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --datagram-workload-only && "$1" != --priority-workload-only && "$1" != --pqc-policy-only && "$1" != --market-workload-only ) ]]; then
-    echo "Usage: bash .github/tun.sh [--stream-workload-only|--datagram-workload-only|--priority-workload-only|--pqc-policy-only|--market-workload-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --stream-workload-only && "$1" != --stream-high-load-only && "$1" != --datagram-workload-only && "$1" != --priority-workload-only && "$1" != --pqc-policy-only && "$1" != --market-workload-only ) ]]; then
+    echo "Usage: bash .github/tun.sh [--stream-workload-only|--stream-high-load-only|--datagram-workload-only|--priority-workload-only|--pqc-policy-only|--market-workload-only]" >&2
     exit 2
 fi
 work=$(mktemp -d)
@@ -121,7 +121,7 @@ stream_workload() {
     # private 1,280-byte underlay. Start fresh endpoints after changing both veths.
     ip -n "$client" link set dev underlay mtu 1280
     ip -n "$server" link set dev other mtu 1280
-    load_profiles --stream-workload
+    load_profiles "${1:---stream-workload}"
     ip -n "$client" link set dev underlay mtu 1500
     ip -n "$server" link set dev other mtu 1500
 }
@@ -265,6 +265,8 @@ if [[ $# -eq 1 ]]; then
     ip netns exec "$server" "$bin/axp-tun" setup load0 10.98.0.2/30
     if [[ $1 == --stream-workload-only ]]; then
         stream_workload
+    elif [[ $1 == --stream-high-load-only ]]; then
+        stream_workload --stream-high-load
     elif [[ $1 == --market-workload-only ]]; then
         market_workload
     elif [[ $1 == --priority-workload-only ]]; then
