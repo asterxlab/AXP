@@ -1,6 +1,12 @@
 name: AXP stream performance comparison
 on:
   workflow_dispatch:
+    inputs:
+      comparison:
+        description: Revisions to compare
+        type: choice
+        default: buffer-reuse
+        options: [buffer-reuse, inline-receive]
   push:
     branches: [main]
     paths:
@@ -19,7 +25,7 @@ defaults:
 
 jobs:
   compare:
-    name: Buffer changes / ${{ matrix.runner }}
+    name: Stream changes / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     strategy:
@@ -30,6 +36,10 @@ jobs:
       BASELINE: 8a0c3bc67b69baa1c88e9556239e0a06cb6cc98c
       SEND_REUSE: 22da2304e75af6bb47440e4f49ea1a532ea14afa
       RECEIVE_REUSE: 9fc4f5425080652876118c5ac3c66ecf6879d36a
+      BEFORE_INLINE: c0f37a31a681310852d35297f3e25f41d6ba4cb0
+      INLINE_RECEIVE: c39d4db91d5df9b6a779be3231a4f750243a36b2
+      STREAM_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
+      ALLOCATION_VARIANTS: ${{ inputs.comparison == 'inline-receive' && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,10 +47,11 @@ jobs:
           persist-credentials: false
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Build the three committed implementations
+      - name: Build the selected committed implementations
         run: |
           mkdir -p target/stream-performance
-          for variant in BASELINE SEND_REUSE RECEIVE_REUSE; do
+          read -r -a variants <<< "$STREAM_VARIANTS"
+          for variant in "${variants[@]}"; do
             source_dir="$RUNNER_TEMP/axp-source-$variant"
             build_dir="$RUNNER_TEMP/axp-stream-build-$variant"
             bin_dir="$RUNNER_TEMP/axp-binaries-$variant"
@@ -58,13 +69,17 @@ jobs:
           # can be identical across these transport-only revisions.
           cat target/stream-performance/binaries.txt
           distinct=$(awk '$4 == "axp-tun" { print $3 }' target/stream-performance/binaries.txt | sort -u | wc -l)
-          if [[ "$distinct" -ne 3 ]]; then
-            echo '::error::Expected three distinct axp-tun binaries'
+          if [[ "$distinct" -ne "${#variants[@]}" ]]; then
+            echo '::error::Expected a distinct axp-tun binary for each revision'
             exit 1
           fi
       - name: Compare allocation traffic for QUIC stream receive
         run: |
-          for variant in SEND_REUSE RECEIVE_REUSE; do
+          read -r -a variants <<< "$ALLOCATION_VARIANTS"
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
+          fi
+          for variant in "${variants[@]}"; do
             source_dir="$RUNNER_TEMP/axp-source-$variant"
             cp tests/session_heap.rs "$source_dir/tests/"
             cargo +stable test --release --locked --manifest-path "$source_dir/Cargo.toml" \
@@ -78,9 +93,9 @@ jobs:
           done
       - name: Run each revision on the same private link workload
         run: |
-          variants=(BASELINE SEND_REUSE RECEIVE_REUSE)
+          read -r -a variants <<< "$STREAM_VARIANTS"
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then
-            variants=(RECEIVE_REUSE SEND_REUSE BASELINE)
+            mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
           fi
           output=target/stream-performance
           for variant in "${variants[@]}"; do
@@ -95,10 +110,15 @@ jobs:
                 '. + {variant: $variant, commit: $commit}' >> "$output/cycles.jsonl"
           done
           jq -cs -f .github/stream-metrics.jq "$output/cycles.jsonl" > "$output/summary.jsonl"
-          test "$(wc -l < "$output/summary.jsonl")" -eq 6
+          test "$(wc -l < "$output/summary.jsonl")" -eq "$((2 * ${#variants[@]}))"
           while IFS= read -r row; do
-            printf '::notice title=Stream buffer comparison::%s\n' "$row"
+            printf '::notice title=Stream comparison::%s\n' "$row"
           done < "$output/summary.jsonl"
+          {
+            printf '```json\n'
+            cat "$output/summary.jsonl"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Retain paired measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -109,6 +129,7 @@ jobs:
           retention-days: 7
 
   compare-datagram:
+    if: inputs.comparison != 'inline-receive'
     name: DATAGRAM admission / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
