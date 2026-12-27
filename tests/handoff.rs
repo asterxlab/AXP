@@ -3,7 +3,7 @@ mod python_peer;
 
 use axp_lab::{
     Result,
-    handoff::{Checkpoint, JobId, Outcome, Store},
+    handoff::{Checkpoint, JobId, MAX_APPEND_BYTES, Outcome, Store},
     tls,
     transport::handoff::{Client, Server, journal::Journal},
 };
@@ -117,6 +117,8 @@ fn start_server(
     listener: TcpListener,
     server_tls: std::sync::Arc<rustls::ServerConfig>,
     scratch: Scratch,
+    before_drop: usize,
+    after_reconnect: usize,
 ) -> std::thread::JoinHandle<Result<Vec<u8>>> {
     std::thread::spawn(move || -> Result<Vec<u8>> {
         let path = scratch.0.join("job");
@@ -130,8 +132,10 @@ fn start_server(
             journal: Journal::create(&path, JOB)?,
             interrupt_reply: Some(socket.try_clone()?),
         };
-        let first =
-            Server::accept(server_tls.clone(), socket, &mut authorize)?.exchange(&mut job)?;
+        let mut first = Server::accept(server_tls.clone(), socket, &mut authorize)?;
+        for _ in 0..before_drop {
+            first = first.exchange(&mut job)?;
+        }
         assert!(
             first.exchange(&mut job).is_err(),
             "reply should fail after shutdown"
@@ -141,9 +145,13 @@ fn start_server(
 
         let (socket, _) = listener.accept()?;
         let mut resumed = Server::accept(server_tls, socket, &mut authorize)?;
-        for _ in 0..3 {
+        for _ in 0..after_reconnect {
             resumed = resumed.exchange(&mut journal)?;
         }
+        assert!(
+            resumed.exchange(&mut journal).is_err(),
+            "client should close the session"
+        );
         let mut bytes = Vec::new();
         journal.copy_payload(&mut bytes)?;
         Ok(bytes)
@@ -208,7 +216,7 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
     let (client_tls, server_tls) = tls::configs(false, false)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
-    let worker = start_server(listener, server_tls, Scratch::new()?);
+    let worker = start_server(listener, server_tls, Scratch::new()?, 1, 3);
     run_client(client_tls, address)?;
     assert_eq!(
         worker.join().map_err(|_| "handoff listener panicked")??,
@@ -227,6 +235,8 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
         listener,
         tls::server(peer.identity.path())?,
         Scratch::new()?,
+        1,
+        3,
     );
     assert!(
         peer.command("client")
@@ -241,4 +251,52 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
     peer.serve(&[], |address| {
         run_client(tls::client(peer.identity.path())?, address)
     })
+}
+
+#[test]
+fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
+    use std::process::Command;
+
+    let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?.to_string();
+    let source = Scratch::new()?;
+    let path = source.0.join("data.bin");
+    let payload: Vec<_> = (0..MAX_APPEND_BYTES * 2 + 57)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    fs::write(&path, &payload)?;
+    let worker = start_server(
+        listener,
+        tls::server(peer.identity.path())?,
+        Scratch::new()?,
+        2,
+        4,
+    );
+    let run_upload = || {
+        Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+            .arg(peer.identity.path())
+            .args([&address, "axp.test", "01010101010101010101010101010101"])
+            .arg(&path)
+            .output()
+    };
+    let first = run_upload()?;
+    assert!(!first.status.success(), "the first reply should be lost");
+    assert!(String::from_utf8_lossy(&first.stderr).contains("append outcome unknown"));
+    let resumed = run_upload()?;
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8(resumed.stdout)?;
+    assert!(stdout.contains(&format!(
+        "STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}"
+    )));
+    assert!(stdout.contains(&format!("COMPLETE committed_bytes={}", payload.len())));
+    assert_eq!(
+        worker.join().map_err(|_| "handoff listener panicked")??,
+        payload
+    );
+    Ok(())
 }
