@@ -6,7 +6,7 @@ on:
         description: Revisions to compare
         type: choice
         default: buffer-reuse
-        options: [buffer-reuse, inline-receive, inline-receive-load]
+        options: [buffer-reuse, inline-receive, inline-receive-load, inline-receive-x64]
   push:
     branches: [main]
     paths:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: ${{ fromJSON(inputs.comparison == 'inline-receive-x64' && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     env:
       BASELINE: 8a0c3bc67b69baa1c88e9556239e0a06cb6cc98c
       SEND_REUSE: 22da2304e75af6bb47440e4f49ea1a532ea14afa
@@ -41,8 +41,8 @@ jobs:
       INLINE_RECEIVE: c39d4db91d5df9b6a779be3231a4f750243a36b2
       STREAM_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'BASELINE SEND_REUSE RECEIVE_REUSE' }}
       ALLOCATION_VARIANTS: ${{ startsWith(inputs.comparison, 'inline-receive') && 'BEFORE_INLINE INLINE_RECEIVE' || 'SEND_REUSE RECEIVE_REUSE' }}
-      STREAM_ROUNDS: ${{ startsWith(inputs.comparison, 'inline-receive') && '2' || '1' }}
-      AXP_METRICS_WORKLOAD: ${{ inputs.comparison == 'inline-receive-load' && 'stream-high-load' || 'stream-mtu' }}
+      STREAM_ROUNDS: ${{ inputs.comparison == 'inline-receive-x64' && '4' || startsWith(inputs.comparison, 'inline-receive') && '2' || '1' }}
+      STREAM_WORKLOADS: ${{ inputs.comparison == 'inline-receive-x64' && 'stream-mtu stream-high-load' || inputs.comparison == 'inline-receive-load' && 'stream-high-load' || 'stream-mtu' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -95,37 +95,50 @@ jobs:
               printf '::notice title=QUIC receive allocations::%s %s\n' "$variant" "$row"
             done < <(grep '^QUIC_RECEIVE ' "target/stream-performance/allocations-$variant.log")
           done
-      - name: Run each revision on the same private link workload
+      - name: Run each revision on the same private link
         run: |
           read -r -a variants <<< "$STREAM_VARIANTS"
+          read -r -a workloads <<< "$STREAM_WORKLOADS"
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then
             mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
           fi
           output=target/stream-performance
-          workload_flag=--stream-workload-only
-          if [[ "$AXP_METRICS_WORKLOAD" == stream-high-load ]]; then
-            workload_flag=--stream-high-load-only
-          fi
           for ((round=1; round<=STREAM_ROUNDS; round++)); do
-            if ((round > 1)); then
+            # ABBA revision order and ABAB workload order cover all four combinations.
+            if ((round == 2 || round == 4)); then
               mapfile -t variants < <(printf '%s\n' "${variants[@]}" | tac)
+              mapfile -t workloads < <(printf '%s\n' "${workloads[@]}" | tac)
+            elif ((round == 3)); then
+              mapfile -t workloads < <(printf '%s\n' "${workloads[@]}" | tac)
             fi
-            samples="$output/cycles-round-$round.jsonl"
-            for variant in "${variants[@]}"; do
-              log="$output/round-$round-$variant.log"
-              if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
-                bash .github/tun.sh "$workload_flag" > "$log" 2>&1; then
-                cat "$log"
-                exit 1
+            for workload in "${workloads[@]}"; do
+              workload_flag=--stream-workload-only
+              if [[ "$workload" == stream-high-load ]]; then
+                workload_flag=--stream-high-load-only
               fi
-              grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
-                jq -c --arg variant "$variant" --arg commit "${!variant}" \
-                  '. + {variant: $variant, commit: $commit}' >> "$samples"
+              run_dir=$output
+              if ((${#workloads[@]} > 1)); then
+                run_dir="$output/$workload"
+                mkdir -p "$run_dir"
+              fi
+              samples="$run_dir/cycles-round-$round.jsonl"
+              for variant in "${variants[@]}"; do
+                log="$run_dir/round-$round-$variant.log"
+                if ! sudo env "AXP_BIN_DIR=$RUNNER_TEMP/axp-binaries-$variant" \
+                  bash .github/tun.sh "$workload_flag" > "$log" 2>&1; then
+                  cat "$log"
+                  exit 1
+                fi
+                grep -E '^\{"transport": "(tcp|quic)", "cycle": ' "$log" |
+                  jq -c --arg variant "$variant" --arg commit "${!variant}" \
+                    '. + {variant: $variant, commit: $commit}' >> "$samples"
+              done
+              AXP_METRICS_WORKLOAD="$workload" jq -cs -f .github/stream-metrics.jq "$samples" |
+                jq -c --arg workload "$workload" --argjson round "$round" \
+                  '. + {workload: $workload, round: $round}' >> "$output/summary.jsonl"
             done
-            jq -cs -f .github/stream-metrics.jq "$samples" |
-              jq -c --argjson round "$round" '. + {round: $round}' >> "$output/summary.jsonl"
           done
-          test "$(wc -l < "$output/summary.jsonl")" -eq "$((2 * ${#variants[@]} * STREAM_ROUNDS))"
+          test "$(wc -l < "$output/summary.jsonl")" -eq "$((2 * ${#variants[@]} * ${#workloads[@]} * STREAM_ROUNDS))"
           while IFS= read -r row; do
             printf '::notice title=Stream comparison::%s\n' "$row"
           done < "$output/summary.jsonl"
