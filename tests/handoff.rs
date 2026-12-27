@@ -11,11 +11,45 @@ use std::{
     fs, io,
     net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::mpsc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const JOB: JobId = [1; 16];
 const JOB_HEX: &str = "01010101010101010101010101010101";
+
+#[test]
+fn sdk_exchange_timeout_closes_the_session() -> Result<()> {
+    let (client_tls, server_tls) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let name = rustls::pki_types::ServerName::try_from("axp.test")?;
+    let (finished, wait) = mpsc::channel();
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let (socket, _) = listener.accept()?;
+        let _session = Server::accept(server_tls, socket, |_| Some(JOB))?;
+        // Finish the TLS handshake and keep the connection open without a reply.
+        wait.recv_timeout(Duration::from_secs(5))?;
+        Ok(())
+    });
+    let mut client = Client::connect_with_exchange_timeout(
+        client_tls,
+        address,
+        name,
+        JOB,
+        Duration::from_millis(100),
+    )?;
+    let status = client.status();
+    finished.send(())?;
+    peer.join().unwrap()?;
+    assert_eq!(status.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        client.status().unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+    client.close()?;
+    Ok(())
+}
 
 struct Scratch(PathBuf);
 

@@ -14,11 +14,13 @@ use rustls::{
     StreamOwned, pki_types::ServerName,
 };
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn verify(conn: &Connection) -> Result<()> {
     if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
@@ -58,7 +60,41 @@ pub fn dial(
 /// and query the checkpoint before deciding which bytes to send.
 pub struct Client {
     job: JobId,
-    stream: Option<StreamOwned<ClientConnection, TcpStream>>,
+    stream: Option<StreamOwned<ClientConnection, ExchangeSocket>>,
+    exchange_timeout: Duration,
+}
+
+struct ExchangeSocket {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl ExchangeSocket {
+    fn remaining(&self) -> io::Result<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(remaining)
+    }
+}
+
+impl Read for ExchangeSocket {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.socket.read(bytes)
+    }
+}
+
+impl Write for ExchangeSocket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
 }
 
 impl Client {
@@ -69,9 +105,30 @@ impl Client {
         name: ServerName<'static>,
         job: JobId,
     ) -> Result<Self> {
+        Self::connect_with_exchange_timeout(config, address, name, job, DEFAULT_EXCHANGE_TIMEOUT)
+    }
+
+    /// Apply a fresh deadline to each request/reply exchange and to close.
+    /// TCP connection and TLS handshake use their own existing time limits.
+    pub fn connect_with_exchange_timeout(
+        config: Arc<ClientConfig>,
+        address: SocketAddr,
+        name: ServerName<'static>,
+        job: JobId,
+        exchange_timeout: Duration,
+    ) -> Result<Self> {
+        exchange_deadline(exchange_timeout)?;
+        let StreamOwned { conn, sock } = dial(config, address, name)?;
         Ok(Self {
             job,
-            stream: Some(dial(config, address, name)?),
+            stream: Some(StreamOwned::new(
+                conn,
+                ExchangeSocket {
+                    socket: sock,
+                    deadline: Instant::now(),
+                },
+            )),
+            exchange_timeout,
         })
     }
 
@@ -134,6 +191,7 @@ impl Client {
     /// has no connection left to notify.
     pub fn close(mut self) -> io::Result<()> {
         if let Some(mut stream) = self.stream.take() {
+            stream.sock.deadline = exchange_deadline(self.exchange_timeout)?;
             stream.conn.send_close_notify();
             stream.flush()?;
         }
@@ -149,13 +207,29 @@ impl Client {
             .stream
             .take()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
-        request.write(&mut stream)?;
-        let reply = check(Reply::read(&mut stream)?).ok_or_else(|| {
+        stream.sock.deadline = exchange_deadline(self.exchange_timeout)?;
+        let reply = (|| {
+            request.write(&mut stream)?;
+            Reply::read(&mut stream)
+        })()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+            _ => error,
+        })?;
+        stream.sock.remaining()?;
+        let reply = check(reply).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "unexpected handoff reply")
         })?;
         self.stream = Some(stream);
         Ok(reply)
     }
+}
+
+fn exchange_deadline(timeout: Duration) -> io::Result<Instant> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid handoff timeout"))
 }
 
 pub struct Server {
