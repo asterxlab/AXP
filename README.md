@@ -236,6 +236,18 @@ gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
 
 AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames) over mutual TLS. A client can recover the committed offset and claim write access on a new connection after an acknowledgement is lost. Rust and an independent Python peer exercise this exchange in both roles. Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, continuous 24-hour hybrid endurance, independent conformance and security review, and a stable SDK. [Task list and acceptance criteria](TASKS.md)
 
+### Try an application handoff
+
+Build the pilot commands with `cargo build --locked --bin axp-handoff-server --bin axp-handoff-upload`. Create the server and client identity directories with `axp-server init-peer` and `axp-client init-peer`, then place each peer's public `.cert` in the other directory. On the server, create a journal in a private local directory, then listen on a private address.
+
+```sh
+axp-handoff-server init 01010101010101010101010101010101 job.journal
+axp-handoff-server serve server-identity 10.10.0.2:9395 01010101010101010101010101010101 job.journal
+axp-handoff-upload client-identity 10.10.0.2:9395 axp.test 01010101010101010101010101010101 source.bin
+```
+
+Run the upload command on the client. Each job is tied to one immutable source file and one authorized client certificate. If interrupted, rerun the same upload. To inspect the committed binary content, stop the server and run `axp-handoff-server export JOB_ID JOURNAL`, capturing stdout as bytes.
+
 ## Tiếng Việt
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.

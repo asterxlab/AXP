@@ -15,6 +15,7 @@ use std::{
 };
 
 const JOB: JobId = [1; 16];
+const JOB_HEX: &str = "01010101010101010101010101010101";
 
 struct Scratch(PathBuf);
 
@@ -276,7 +277,7 @@ fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
     let run_upload = || {
         Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
             .arg(peer.identity.path())
-            .args([&address, "axp.test", "01010101010101010101010101010101"])
+            .args([&address, "axp.test", JOB_HEX])
             .arg(&path)
             .output()
     };
@@ -298,5 +299,106 @@ fn upload_command_resumes_multichunk_file_from_disk_checkpoint() -> Result<()> {
         worker.join().map_err(|_| "handoff listener panicked")??,
         payload
     );
+    Ok(())
+}
+
+#[test]
+fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader},
+        net::SocketAddr,
+        process::{Child, Command, Stdio},
+    };
+
+    struct RunningServer(Child);
+    impl Drop for RunningServer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
+    let scratch = Scratch::new()?;
+    let journal = scratch.0.join("job.journal");
+    let source = scratch.0.join("source.bin");
+    let data = b"firstsecond";
+    fs::write(&source, data)?;
+    let server_command = || Command::new(env!("CARGO_BIN_EXE_axp-handoff-server"));
+    assert!(
+        server_command()
+            .args(["init", JOB_HEX])
+            .arg(&journal)
+            .status()?
+            .success()
+    );
+    let launch = || -> Result<(RunningServer, SocketAddr)> {
+        let mut child = RunningServer(
+            server_command()
+                .arg("serve")
+                .arg(peer.identity.path())
+                .args(["127.0.0.1:0", JOB_HEX])
+                .arg(&journal)
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let mut ready = String::new();
+        BufReader::new(child.0.stdout.take().expect("piped stdout")).read_line(&mut ready)?;
+        let address = ready
+            .trim()
+            .strip_prefix("READY ")
+            .ok_or("handoff server did not start")?
+            .parse()?;
+        Ok((child, address))
+    };
+    let config = tls::client(peer.identity.path())?;
+    let name = rustls::pki_types::ServerName::try_from("axp.test")?;
+    let (first, address) = launch()?;
+    let mut unauthorized = Client::connect(config.clone(), address, name.clone(), [2; 16])?;
+    assert!(
+        unauthorized.status().is_err(),
+        "the certificate only authorizes its pinned job"
+    );
+    let mut client = Client::connect(config, address, name, JOB)?;
+    let Outcome::Applied(start) = client.claim(0)? else {
+        panic!("initial claim failed")
+    };
+    assert_eq!(
+        client.append(start, data[..5].to_vec())?,
+        Outcome::Applied(Checkpoint {
+            generation: 1,
+            committed_bytes: 5
+        })
+    );
+    drop(first);
+    drop(client);
+
+    let (restarted, address) = launch()?;
+    let upload = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+        .arg(peer.identity.path())
+        .arg(address.to_string())
+        .args(["axp.test", JOB_HEX])
+        .arg(&source)
+        .output()?;
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let stdout = String::from_utf8(upload.stdout)?;
+    assert!(stdout.contains("STATUS generation=1 committed_bytes=5"));
+    assert!(stdout.contains("COMPLETE committed_bytes=11"));
+    drop(restarted);
+
+    let export = server_command()
+        .args(["export", JOB_HEX])
+        .arg(&journal)
+        .output()?;
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    assert_eq!(export.stdout, data);
     Ok(())
 }

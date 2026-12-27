@@ -10,6 +10,18 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+/// Parse a job identifier used by the handoff command-line tools.
+pub fn handoff_job_id(text: &str) -> Result<crate::handoff::JobId> {
+    if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("job ID must contain 32 hexadecimal digits".into());
+    }
+    let mut job = crate::handoff::JobId::default();
+    for (index, byte) in job.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)?;
+    }
+    Ok(job)
+}
+
 /// Network utilities can echo addresses, interface names and resolver settings.
 /// Keep their output out of the tunnel log; callers report the failed operation.
 pub fn quiet_network_command(program: impl AsRef<OsStr>) -> Command {

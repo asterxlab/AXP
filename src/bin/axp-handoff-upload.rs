@@ -1,6 +1,6 @@
 use axp_lab::{
     Result, cli,
-    handoff::{JobId, MAX_APPEND_BYTES, Outcome},
+    handoff::{MAX_APPEND_BYTES, Outcome},
     tls,
     transport::handoff::Client,
 };
@@ -12,17 +12,6 @@ use std::{
 const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
-fn job_id(text: &str) -> Result<JobId> {
-    if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("job ID must contain 32 hexadecimal digits".into());
-    }
-    let mut job = JobId::default();
-    for (index, byte) in job.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)?;
-    }
-    Ok(job)
-}
-
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
@@ -32,7 +21,7 @@ fn run() -> Result<()> {
     let [directory, address, name, job, path] = args.as_slice() else {
         return Err(USAGE.into());
     };
-    let job = job_id(job)?;
+    let job = cli::handoff_job_id(job)?;
     let address = address.parse()?;
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
