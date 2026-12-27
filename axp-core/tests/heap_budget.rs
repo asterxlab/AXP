@@ -105,8 +105,12 @@ fn check_data(version: u8, wire: &[u8], chunk: usize) -> io::Result<bool> {
             } else {
                 decoder.read_v5(&mut input)?
             };
-            return Ok(input.bytes.is_empty()
-                && matches!(event, ip::session::Event::Traffic(Frame::Ipv6(p)) if p.bytes() == &wire[2..]));
+            let bytes = match event {
+                ip::session::Event::Traffic(Frame::Data(packet)) => packet.bytes(),
+                ip::session::Event::Traffic(Frame::Ipv6(packet)) => packet.bytes(),
+                _ => return Ok(false),
+            };
+            return Ok(input.bytes.is_empty() && bytes == &wire[2..]);
         }
         _ => unreachable!(),
     };
@@ -186,7 +190,7 @@ fn supported_payloads_have_zero_heap_budget() {
             *b = (state >> 24) as u8;
         }
         for chunk in [1, 7, ip::MTU + 2] {
-            for version in 1..=3 {
+            for version in 1..=5 {
                 let (result, requested) = measured(|| check_data(version, bytes, chunk));
                 if matches!(result, Ok(true)) && requested != 0 {
                     let reduced = shortest_prefix(bytes, |candidate| {
@@ -209,19 +213,24 @@ fn supported_payloads_have_zero_heap_budget() {
 
 #[test]
 fn control_frames_have_zero_heap_budget() {
-    for tag in [1, 2] {
-        let wire = [0, 9, tag, 0, 0, 0, 0, 0, 0, 0, 42];
-        let (result, bytes) = measured(|| {
-            let mut decoder = Decoder::default();
-            let mut input = wire.as_slice();
-            let expected = matches!(
-                (tag, decoder.read_v3(&mut input)),
-                (1, Ok(Frame::Ping(42))) | (2, Ok(Frame::Pong(42)))
-            );
-            expected && input.is_empty()
-        });
-        assert!(result);
-        assert_eq!(bytes, 0);
+    use ip::{duplex::Version, session::Event};
+
+    for version in [Version::V3, Version::V4, Version::V5] {
+        for tag in [1, 2] {
+            let wire = [0, 9, tag, 0, 0, 0, 0, 0, 0, 0, 42];
+            let (result, bytes) = measured(|| {
+                let mut decoder = Decoder::default();
+                let mut input = wire.as_slice();
+                let expected = matches!(
+                    (tag, version.read(&mut decoder, &mut input)),
+                    (1, Ok(Event::Traffic(Frame::Ping(42))))
+                        | (2, Ok(Event::Traffic(Frame::Pong(42))))
+                );
+                expected && input.is_empty()
+            });
+            assert!(result, "{version:?} tag {tag}");
+            assert_eq!(bytes, 0, "{version:?} tag {tag}");
+        }
     }
 }
 
