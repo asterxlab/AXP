@@ -48,16 +48,20 @@ jobs:
           path: target/handoff-linux-guest
       - name: Install QEMU
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 4
         run: |
-          & C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-qemu'
+          $installer = Join-Path $env:RUNNER_TEMP 'qemu-w64-setup.exe'
+          curl.exe -fsSL --retry 2 --max-time 100 https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe -o $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '43314F79211C787B33CBEE2647FD7DADEB95D805643C34613279663177A1E64A') { throw 'Unexpected QEMU package digest' }
+          $install = Start-Process -FilePath $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "QEMU installation failed ($($install.ExitCode))" }
       - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
       - name: Verify both application handoff roles
         shell: pwsh
         timeout-minutes: 6
         run: |
-          $qemu = 'C:\msys64\ucrt64\bin\qemu-system-x86_64.exe'
+          $qemu = Join-Path $env:ProgramFiles 'QEMU/qemu-system-x86_64.exe'
           & $qemu --version
           python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest 2>&1 | Tee-Object target/handoff-cross-os.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
