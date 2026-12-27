@@ -1,6 +1,7 @@
 #![no_main]
 
 use axp_core::ip::{
+    self,
     duplex::{Decoder, MAX_FRAME_LEN, Version},
     heartbeat::Frame,
     session::Event,
@@ -13,6 +14,19 @@ struct Fragmented<'a> {
     chunk: usize,
     calls: usize,
     budget: usize,
+    nonblocking: bool,
+}
+
+impl<'a> Fragmented<'a> {
+    fn new(wire: &'a [u8], chunk: usize, nonblocking: bool) -> Self {
+        Self {
+            remaining: wire,
+            chunk,
+            calls: 0,
+            budget: 3 * (wire.len() + 1),
+            nonblocking,
+        }
+    }
 }
 
 impl Read for Fragmented<'_> {
@@ -20,7 +34,7 @@ impl Read for Fragmented<'_> {
         self.calls += 1;
         assert!(self.calls <= self.budget, "decoder stopped making progress");
         match self.calls % 3 {
-            1 => Err(ErrorKind::WouldBlock.into()),
+            1 if self.nonblocking => Err(ErrorKind::WouldBlock.into()),
             2 => Err(ErrorKind::Interrupted.into()),
             _ => {
                 let length = output.len().min(self.chunk);
@@ -48,12 +62,7 @@ fn assert_same_event(expected: Event<'_>, actual: Event<'_>) {
 
 fn compare(version: Version, wire: &[u8], chunk: usize) {
     let mut direct = wire;
-    let mut fragmented = Fragmented {
-        remaining: wire,
-        chunk,
-        calls: 0,
-        budget: 3 * (wire.len() + 1),
-    };
+    let mut fragmented = Fragmented::new(wire, chunk, true);
     let mut direct_decoder = Decoder::default();
     let mut fragmented_decoder = Decoder::default();
     loop {
@@ -93,6 +102,35 @@ fn compare(version: Version, wire: &[u8], chunk: usize) {
     }
 }
 
+fn compare_legacy(wire: &[u8], chunk: usize) {
+    let mut direct = wire;
+    let mut fragmented = Fragmented::new(wire, chunk, false);
+    let mut direct_storage = [0; ip::MTU];
+    let mut fragmented_storage = [0; ip::MTU];
+    loop {
+        let before = direct.len();
+        let expected = ip::receive_into(&mut direct, &mut direct_storage);
+        let actual = ip::receive_into(&mut fragmented, &mut fragmented_storage);
+        assert_eq!(direct.len(), fragmented.remaining.len());
+        match (expected, actual) {
+            (Ok(expected), Ok(actual)) => {
+                assert!(direct.len() < before, "legacy frame did not consume bytes");
+                assert_eq!(
+                    expected.map(|packet| packet.bytes()),
+                    actual.map(|packet| packet.bytes())
+                );
+            }
+            (Err(expected), Err(actual)) => {
+                assert_eq!(expected.kind(), actual.kind());
+                break;
+            }
+            (expected, actual) => {
+                panic!("legacy frame depends on read schedule: {expected:?}, {actual:?}")
+            }
+        }
+    }
+}
+
 fuzz_target!(|input: &[u8]| {
     let Some((&chunk, wire)) = input.split_first() else {
         return;
@@ -100,7 +138,9 @@ fuzz_target!(|input: &[u8]| {
     if wire.len() > 2 * MAX_FRAME_LEN {
         return;
     }
+    let chunk = usize::from(chunk) + 1;
+    compare_legacy(wire, chunk);
     for version in [Version::V2, Version::V3, Version::V4, Version::V5] {
-        compare(version, wire, usize::from(chunk) + 1);
+        compare(version, wire, chunk);
     }
 });
