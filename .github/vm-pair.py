@@ -1,5 +1,6 @@
 """Boot independent Linux guests on private Ethernet links without host ports."""
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -121,6 +122,61 @@ def failover():
 
 if len(sys.argv) > 2 and sys.argv[2] == "failover":
     failover()
+    sys.exit(0)
+
+
+def handoff(server, client):
+    def wait_for(role, marker, count=1, seconds=25):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            log = read_log(role)
+            if any(guest.poll() is not None for guest in (server, client)):
+                raise RuntimeError("guest exited before application handoff finished")
+            if log.count(marker) >= count:
+                return log
+            time.sleep(0.05)
+        raise TimeoutError(f"{role} did not report {marker!r}")
+
+    ready = "READY 10.73.0.2:9395"
+    wait_for("server", ready, seconds=140)
+    wait_for("client", "WAIT handoff", seconds=140)
+    boots = [re.search(rf"BOOT {role} ([a-f0-9-]{{36}})", read_log(role)).group(1)
+             for role in ("server", "client")]
+    if boots[0] == boots[1]:
+        raise RuntimeError("expected independent guest kernels")
+
+    serial(client, "upload")
+    wait_for("client", "PAUSED committed_bytes=16384")
+    serial(server, "restart")
+    wait_for("server", ready, count=2)
+    serial(client, "resume")
+    log = wait_for("client", "PASS client handoff")
+    if "STATUS generation=1 committed_bytes=16384" not in log:
+        raise RuntimeError("resuming client did not use the durable checkpoint")
+
+    source = (work / "source.bin").read_bytes()
+    if f"COMPLETE committed_bytes={len(source)}" not in log:
+        raise RuntimeError("unexpected completed byte count")
+    serial(server, "export")
+    log = wait_for("server", "PASS server handoff")
+    digest = hashlib.sha256(source).hexdigest()
+    if f"HANDOFF_DIGEST {digest}" not in log:
+        raise RuntimeError("exported data differs from the client source")
+    print(json.dumps(dict(scenario="handoff_vm_restart", guests=2,
+                          resumed_offset=16384, complete_bytes=len(source), sha256=digest)), flush=True)
+
+
+if len(sys.argv) > 2 and sys.argv[2] == "handoff":
+    with ExitStack() as stack:
+        left, right = socket.socketpair()
+        with left, right:
+            server = boot("server", [(left, "02")], stack)
+            client = boot("client", [(right, "01")], stack)
+        try:
+            handoff(server, client)
+        finally:
+            for role in ("server", "client"):
+                print(role, read_log(role)[-4000:])
     sys.exit(0)
 
 

@@ -322,8 +322,10 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
     let scratch = Scratch::new()?;
     let journal = scratch.0.join("job.journal");
     let source = scratch.0.join("source.bin");
-    let data = b"firstsecond";
-    fs::write(&source, data)?;
+    let data: Vec<_> = (0..MAX_APPEND_BYTES + 77)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    fs::write(&source, &data)?;
     let server_command = || Command::new(env!("CARGO_BIN_EXE_axp-handoff-server"));
     assert!(
         server_command()
@@ -354,40 +356,38 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
     let config = tls::client(peer.identity.path())?;
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
     let (first, address) = launch()?;
-    let mut unauthorized = Client::connect(config.clone(), address, name.clone(), [2; 16])?;
+    let mut unauthorized = Client::connect(config, address, name, [2; 16])?;
     assert!(
         unauthorized.status().is_err(),
         "the certificate only authorizes its pinned job"
     );
-    let mut client = Client::connect(config, address, name, JOB)?;
-    let Outcome::Applied(start) = client.claim(0)? else {
-        panic!("initial claim failed")
+    let upload = |address: SocketAddr, options: &[&str]| -> Result<String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+            .arg(peer.identity.path())
+            .arg(address.to_string())
+            .args(["axp.test", JOB_HEX])
+            .arg(&source)
+            .args(options)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
     };
-    assert_eq!(
-        client.append(start, data[..5].to_vec())?,
-        Outcome::Applied(Checkpoint {
-            generation: 1,
-            committed_bytes: 5
-        })
+    assert!(
+        upload(address, &["--max-chunks", "1"])?
+            .contains(&format!("PAUSED committed_bytes={MAX_APPEND_BYTES}"))
     );
     drop(first);
-    drop(client);
 
     let (restarted, address) = launch()?;
-    let upload = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
-        .arg(peer.identity.path())
-        .arg(address.to_string())
-        .args(["axp.test", JOB_HEX])
-        .arg(&source)
-        .output()?;
-    assert!(
-        upload.status.success(),
-        "{}",
-        String::from_utf8_lossy(&upload.stderr)
-    );
-    let stdout = String::from_utf8(upload.stdout)?;
-    assert!(stdout.contains("STATUS generation=1 committed_bytes=5"));
-    assert!(stdout.contains("COMPLETE committed_bytes=11"));
+    let stdout = upload(address, &[])?;
+    assert!(stdout.contains(&format!(
+        "STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}"
+    )));
+    assert!(stdout.contains(&format!("COMPLETE committed_bytes={}", data.len())));
     drop(restarted);
 
     let export = server_command()

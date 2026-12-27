@@ -73,6 +73,38 @@ ip link set lo up
 ip addr add 10.73.0.$local_ip/30 dev eth0
 ip link set eth0 up
 echo "BOOT $role $(cat /proc/sys/kernel/random/boot_id)"
+if [ -f /handoff ]; then
+    umask 077
+    job=01010101010101010101010101010101
+    endpoint=10.73.0.2:9395
+    if [ "$role" = server ]; then
+        axp-handoff-server init "$job" /tmp/handoff.journal
+        axp-handoff-server serve /identity "$endpoint" "$job" /tmp/handoff.journal &
+        pid=$!
+        read -r command < /dev/ttyS0
+        test "$command" = restart
+        kill "$pid"
+        wait "$pid" || true
+        axp-handoff-server serve /identity "$endpoint" "$job" /tmp/handoff.journal &
+        pid=$!
+        read -r command < /dev/ttyS0
+        test "$command" = export
+        kill "$pid"
+        wait "$pid" || true
+        axp-handoff-server export "$job" /tmp/handoff.journal > /tmp/handoff.out
+        echo "HANDOFF_DIGEST $(sha256sum /tmp/handoff.out | cut -d ' ' -f1)"
+    else
+        echo 'WAIT handoff'
+        read -r command < /dev/ttyS0
+        test "$command" = upload
+        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin --max-chunks 1
+        read -r command < /dev/ttyS0
+        test "$command" = resume
+        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin
+    fi
+    echo "PASS $role handoff"
+    while :; do sleep 1; done
+fi
 for transport in tcp quic; do
     subnet=1
     prefix=

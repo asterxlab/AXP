@@ -539,10 +539,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio zstd
       - name: Build tunnel and identity tools
-        run: cargo +stable build --release --locked --bin axp-tun --bin axp-client --bin axp-server
+        run: cargo +stable build --release --locked --bin axp-tun --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
       - name: Verify TCP and QUIC between virtual machines
         timeout-minutes: 5
         run: bash .github/vm-pair.sh
+      - name: Resume an application upload between virtual machines
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -o pipefail
+          bash .github/vm-pair.sh handoff | tee target/handoff-vm.log
+          result=$(grep -F '{"scenario": "handoff_vm_restart"' target/handoff-vm.log)
+          printf '::notice title=Application handoff between guests::%s\n' "$result"
       - name: Measure QUIC failover after powering off the primary guest
         timeout-minutes: 5
         shell: bash

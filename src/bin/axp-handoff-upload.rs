@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
 fn run() -> Result<()> {
@@ -18,8 +18,13 @@ fn run() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let [directory, address, name, job, path] = args.as_slice() else {
+    let [directory, address, name, job, path, options @ ..] = args.as_slice() else {
         return Err(USAGE.into());
+    };
+    let max_chunks = match options {
+        [] => None,
+        [flag, count] if flag == "--max-chunks" => Some(count.parse::<std::num::NonZeroUsize>()?),
+        _ => return Err(USAGE.into()),
     };
     let job = cli::handoff_job_id(job)?;
     let address = address.parse()?;
@@ -55,7 +60,8 @@ fn run() -> Result<()> {
         }
     };
     file.seek(SeekFrom::Start(at.committed_bytes))?;
-    while at.committed_bytes < size {
+    let mut chunks = 0;
+    while at.committed_bytes < size && max_chunks.is_none_or(|limit| chunks < limit.get()) {
         let length = (size - at.committed_bytes).min(MAX_APPEND_BYTES as u64) as usize;
         let mut bytes = vec![0; length];
         file.read_exact(&mut bytes)?;
@@ -68,9 +74,14 @@ fn run() -> Result<()> {
             "COMMITTED generation={} committed_bytes={}",
             at.generation, at.committed_bytes
         );
+        chunks += 1;
     }
     client.close()?;
-    println!("COMPLETE committed_bytes={size}");
+    if at.committed_bytes == size {
+        println!("COMPLETE committed_bytes={size}");
+    } else {
+        println!("PAUSED committed_bytes={}", at.committed_bytes);
+    }
     Ok(())
 }
 
