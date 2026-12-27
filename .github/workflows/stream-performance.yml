@@ -82,6 +82,7 @@ jobs:
           for variant in "${variants[@]}"; do
             source_dir="$RUNNER_TEMP/axp-source-$variant"
             cp tests/session_heap.rs "$source_dir/tests/"
+            install -D tests/support/allocation_meter.rs "$source_dir/tests/support/allocation_meter.rs"
             cargo +stable test --release --locked --manifest-path "$source_dir/Cargo.toml" \
               --target-dir "$RUNNER_TEMP/axp-stream-build-$variant" --test session_heap \
               quic_receive_allocations -- --ignored --exact --nocapture |

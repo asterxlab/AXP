@@ -7,6 +7,10 @@ use std::{
     time::Duration,
 };
 use tokio::net::TcpListener;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/support/allocation_meter.rs"]
+mod allocation_meter;
 use tonic::{
     Request, Response, Status, Streaming,
     codegen::{
@@ -422,9 +426,11 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(5), async {
+    async fn cycle_cancellations(
+        cycles: usize,
+        mut sample_idle: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(20), async {
             let credentials = Credentials::new()?;
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let endpoint =
@@ -434,7 +440,7 @@ mod tests {
             let server = tokio::spawn(serve(listener, echo, Some(credentials.grpc_server())));
             let mut client = packet_lab_client::PacketLabClient::new(endpoint.connect().await?);
             let mut slowest = Duration::ZERO;
-            for _ in 0..32 {
+            for cycle in 1..=cycles {
                 let (send, receive) = tokio::sync::mpsc::channel(1);
                 let mut replies = client
                     .exchange(ReceiverStream::new(receive))
@@ -450,6 +456,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 slowest = slowest.max(started.elapsed());
+                sample_idle(cycle)?;
             }
             let mut replies = client
                 .exchange(tokio_stream::iter((0..128).map(packet)))
@@ -461,7 +468,7 @@ mod tests {
             assert!(replies.message().await?.is_none());
             assert_eq!(live.load(Ordering::Relaxed), 0);
             println!(
-                "AXP_GRPC_CANCEL cycles=32 remaining_streams=0 max_observed_cleanup_us={}",
+                "AXP_GRPC_CANCEL cycles={cycles} remaining_streams=0 max_observed_cleanup_us={}",
                 slowest.as_micros()
             );
             server.abort();
@@ -469,6 +476,57 @@ mod tests {
         })
         .await??;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
+        cycle_cancellations(32, |_| Ok(())).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "measure the whole process in a dedicated invocation"]
+    async fn grpc_cancellation_resource_budget() -> Result<()> {
+        const WARMUP: usize = 128;
+        const CYCLES: usize = 384;
+        const MAX_HEAP_GROWTH: usize = 128 * 1024;
+        const MAX_RSS_GROWTH_KIB: usize = 8 * 1024;
+
+        let mut warm = None;
+        cycle_cancellations(CYCLES, |cycle| {
+            if cycle < WARMUP || !cycle.is_multiple_of(64) {
+                return Ok(());
+            }
+            let heap = allocation_meter::LIVE.load(Ordering::Relaxed);
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let rss: usize = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|value| value.split_whitespace().next())
+                .ok_or("missing VmRSS in /proc/self/status")?
+                .parse()?;
+            let fds = std::fs::read_dir("/proc/self/fd")?
+                .try_fold(0usize, |count, item| item.map(|_| count + 1))?
+                - 1;
+            let (warm_heap, warm_rss, warm_fds) = *warm.get_or_insert((heap, rss, fds));
+            println!(
+                "AXP_GRPC_RESOURCES cycle={cycle} live_heap_bytes={heap} rss_kib={rss} fds={fds}"
+            );
+            assert!(
+                heap <= warm_heap + MAX_HEAP_GROWTH,
+                "idle Rust heap exceeded budget at cycle {cycle}"
+            );
+            assert!(
+                rss <= warm_rss + MAX_RSS_GROWTH_KIB,
+                "idle RSS exceeded budget at cycle {cycle}"
+            );
+            assert!(
+                fds <= warm_fds,
+                "idle descriptor count exceeded warm baseline at cycle {cycle}"
+            );
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]
