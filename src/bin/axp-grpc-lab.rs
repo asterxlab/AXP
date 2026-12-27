@@ -442,7 +442,8 @@ mod tests {
 
     async fn cycle_cancellations(
         cycles: usize,
-        mut sample_idle: impl FnMut(usize) -> Result<()>,
+        idle_before_probe: Duration,
+        mut sample_idle: impl FnMut(&str, usize) -> Result<()>,
     ) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(60), async {
             let credentials = Credentials::new()?;
@@ -471,7 +472,11 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 slowest = slowest.max(started.elapsed());
-                sample_idle(cycle)?;
+                sample_idle("channel_open", cycle)?;
+            }
+            if !idle_before_probe.is_zero() {
+                tokio::time::sleep(idle_before_probe).await;
+                sample_idle("after_idle", cycles)?;
             }
             let mut replies = client
                 .exchange(tokio_stream::iter((0..128).map(packet)))
@@ -483,11 +488,14 @@ mod tests {
             assert!(replies.message().await?.is_none());
             assert_eq!(live.load(Ordering::Relaxed), 0);
             assert_eq!(accepted.load(Ordering::Relaxed), 1, "client reconnected during the cancellation workload");
+            drop(replies);
+            if !idle_before_probe.is_zero() {
+                sample_idle("after_probe", cycles)?;
+            }
             println!(
                 "AXP_GRPC_CANCEL cycles={cycles} connections=1 remaining_streams=0 max_observed_cleanup_us={}",
                 slowest.as_micros()
             );
-            drop(replies);
             drop(client);
             server.abort();
             let _ = server.await;
@@ -499,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn streams_ordered_packets_and_reuses_channel_after_cancellation() -> Result<()> {
-        cycle_cancellations(32, |_| Ok(())).await
+        cycle_cancellations(32, Duration::ZERO, |_, _| Ok(())).await
     }
 
     #[cfg(target_os = "linux")]
@@ -534,12 +542,18 @@ mod tests {
         for (index, cycles) in CHANNEL_CYCLES.into_iter().enumerate() {
             let channel = index + 1;
             let mut open_fds = None;
-            cycle_cancellations(cycles, |cycle| {
+            // Leave time for HTTP/2 reset tracking to expire before traffic resumes.
+            let idle = if index == 0 {
+                Duration::from_secs(8)
+            } else {
+                Duration::ZERO
+            };
+            cycle_cancellations(cycles, idle, |phase, cycle| {
                 if matches!(cycle, 128 | 256 | 512 | 1024 | 1536) || cycle == cycles {
                     let (heap, rss, fds) = snapshot()?;
                     let baseline = *open_fds.get_or_insert(fds);
                     assert_eq!(fds, baseline, "descriptor count changed on the open channel");
-                    println!("AXP_GRPC_RESOURCES phase=channel_open channel={channel} cycle={cycle} live_heap_bytes={heap} rss_kib={rss} fds={fds}");
+                    println!("AXP_GRPC_RESOURCES phase={phase} channel={channel} cycle={cycle} live_heap_bytes={heap} rss_kib={rss} fds={fds}");
                 }
                 Ok(())
             }).await?;

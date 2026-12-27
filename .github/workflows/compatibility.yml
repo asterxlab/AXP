@@ -115,9 +115,17 @@ jobs:
           cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab tests::compare_grpc_and_tcp_tls_echo -- --ignored --exact --nocapture
           cargo +stable test --release --locked --features grpc-lab --bin axp-grpc-lab tests::grpc_cancellation_resource_budget -- --ignored --exact --nocapture | tee target/grpc-resources.log
           grep -q '^AXP_GRPC_CANCEL cycles=2048 connections=1 remaining_streams=0 ' target/grpc-resources.log
+          grep -q '^AXP_GRPC_RESOURCES phase=after_probe channel=1 cycle=2048 ' target/grpc-resources.log
           while IFS= read -r row; do
             printf '::notice title=gRPC cancellation resources::%s\n' "$row"
           done < <(grep '^AXP_GRPC_RESOURCES ' target/grpc-resources.log)
+      - name: Retain gRPC resource measurements
+        if: always() && matrix.runner == 'ubuntu-24.04' && hashFiles('target/grpc-resources.log') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grpc-resources-linux-x64
+          path: target/grpc-resources.log
+          retention-days: 14
       - name: Verify handoff between Rust and Python
         timeout-minutes: 2
         run: cargo +stable test --locked --test handoff python_and_rust_interoperate_in_both_handoff_roles -- --ignored --exact
