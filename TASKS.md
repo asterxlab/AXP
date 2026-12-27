@@ -49,6 +49,8 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 Thứ tự triển khai là 53 → 54 → 56, song song với 61. Sau khi có số đo mốc, thử 57–59 và xác thực danh tính ở 55. Dùng kết quả đó để quyết định phạm vi thử nghiệm 60 và SDK ở 65.
 
+**AXP-57 đã có chế độ DATAGRAM bắt buộc cho IPv4.** Tại `4326fd4`, hồ sơ Linux và Windows dùng `transport=quic` và `required_delivery=datagram` để thương lượng `axp-ip-quic-datagram/0.1`. Client kiểm tra khả năng trước khi mở adapter và dùng MTU 1.100 byte. Hai đầu bỏ gói gửi quá giới hạn hoặc khi hàng đợi DATAGRAM đầy. Linux x64 và ARM64 đã thử probe, thiết lập TUN và ping với gói IP đủ 1.100 byte. Kiểm thử Windows xác nhận từ chối peer thiếu DATAGRAM và gói quá khổ không rơi xuống stream. Còn hợp đồng hạn sử dụng và phép đo p95 khi có tải hỗn hợp. [Cấu hình](axp-core/README.md#transport-requirements) · [CI](https://github.com/asterxlab/AXP/actions/runs/52045016697)
+
 **AXP-55 đạt trong phạm vi `pqc-lab`.** So sánh hai CA thử và chứng chỉ của cả hai đầu, dùng ECDSA P-256 hoặc ML-DSA-65 với cùng nhóm trao đổi khóa X25519MLKEM768. Ghi kích thước DER, trung vị thời gian thiết lập TCP/QUIC trên loopback và kiểm tra từ chối CA không tin cậy ở từng vai trò. [Bài thử](tests/quic.rs) · [Định dạng X.509](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 Tại `20bb0fe`, Linux x64, ARM64 và Windows x64 đều qua thử nghiệm. Chứng chỉ máy chủ thử tăng từ 389–390 lên 5.515 byte DER. Trên Linux x64, trung vị thiết lập TCP từ 1.129 lên 1.251 µs và QUIC từ 867 lên 1.062 µs. Mỗi cặp thuật toán và transport có 10 lượt loopback. Đây là thời gian thiết lập cả phiên, gồm xác thực hai đầu. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51924227838)
