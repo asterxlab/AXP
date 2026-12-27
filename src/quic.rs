@@ -31,6 +31,117 @@ use send_queue::SendQueue;
 const IDLE_SEND_BUFFERS: usize = 4;
 const DATAGRAM_RECEIVE_BATCH: usize = 4;
 
+/// Optional readiness notification for a nonblocking Linux packet device.
+#[derive(Default)]
+pub struct AdapterReady {
+    #[cfg(target_os = "linux")]
+    device: Option<tokio::io::unix::AsyncFd<std::fs::File>>,
+}
+
+struct ReadWake<'a> {
+    _source: std::marker::PhantomData<&'a AdapterReady>,
+    #[cfg(target_os = "linux")]
+    guard: Option<tokio::io::unix::AsyncFdReadyGuard<'a, std::fs::File>>,
+}
+
+impl ReadWake<'_> {
+    fn drained(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(guard) = &mut self.guard {
+            guard.clear_ready();
+        }
+    }
+}
+
+impl AdapterReady {
+    /// Register the descriptor in the current Tokio runtime. The read callback
+    /// must read from this same device and report WouldBlock when drained.
+    #[cfg(target_os = "linux")]
+    pub fn from_file(device: &std::fs::File) -> io::Result<Self> {
+        Ok(Self {
+            device: Some(tokio::io::unix::AsyncFd::with_interest(
+                device.try_clone()?,
+                tokio::io::Interest::READABLE,
+            )?),
+        })
+    }
+
+    async fn wait(
+        &self,
+        tick: &mut tokio::time::Interval,
+        _retry: bool,
+    ) -> io::Result<ReadWake<'_>> {
+        #[cfg(target_os = "linux")]
+        let guard = if let Some(device) = &self.device {
+            tokio::select! {
+                result = device.readable() => Some(result?),
+                _ = tick.tick(), if _retry => None,
+            }
+        } else {
+            tick.tick().await;
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        tick.tick().await;
+        Ok(ReadWake {
+            _source: std::marker::PhantomData,
+            #[cfg(target_os = "linux")]
+            guard,
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod readiness_tests {
+    use super::*;
+    use std::{
+        fs::File,
+        io::Read,
+        os::{fd::OwnedFd, unix::net::UnixDatagram},
+    };
+
+    #[tokio::test]
+    async fn adapter_retains_readiness_until_drained_then_rearms() -> Result<()> {
+        let (send, receive) = UnixDatagram::pair()?;
+        receive.set_nonblocking(true)?;
+        let file = File::from(OwnedFd::from(receive));
+        let adapter = AdapterReady::from_file(&file)?;
+        let mut tick = tokio::time::interval(Duration::from_millis(1));
+        let deadline = Duration::from_secs(2);
+        assert!(
+            timeout(Duration::from_millis(20), adapter.wait(&mut tick, false))
+                .await
+                .is_err()
+        );
+
+        send.send(b"A")?;
+        send.send(b"B")?;
+        let mut byte = [0];
+        for expected in [b'A', b'B'] {
+            let _wake = timeout(deadline, adapter.wait(&mut tick, false)).await??;
+            assert_eq!((&file).read(&mut byte)?, 1);
+            assert_eq!(byte[0], expected);
+        }
+        let mut wake = timeout(deadline, adapter.wait(&mut tick, false)).await??;
+        assert_eq!(
+            (&file).read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        wake.drained();
+        assert!(
+            timeout(Duration::from_millis(20), adapter.wait(&mut tick, false))
+                .await
+                .is_err()
+        );
+
+        send.send(b"C")?;
+        let _wake = timeout(deadline, adapter.wait(&mut tick, false)).await??;
+        assert_eq!((&file).read(&mut byte)?, 1);
+        assert_eq!(byte, *b"C");
+        Ok(())
+    }
+}
+
 /// Application close code for an authorized peer waiting for its TUN queue to drain.
 pub const PEER_TUN_BUSY: u32 = 3;
 
@@ -490,7 +601,16 @@ pub async fn pump(
     read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     write: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<()> {
-    pump_reserved(conn, read, write, Vec::new(), None, false).await
+    pump_with_adapter(conn, read, write, &AdapterReady::default()).await
+}
+
+pub async fn pump_with_adapter(
+    conn: Connection,
+    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+    ready: &AdapterReady,
+) -> Result<()> {
+    pump_reserved(conn, read, write, Vec::new(), None, false, ready).await
 }
 
 /// Report once all stream tasks have released their work, including on abort.
@@ -500,7 +620,16 @@ pub async fn pump_with_report(
     write: impl FnMut(&[u8]) -> io::Result<()>,
     report: oneshot::Sender<ShutdownReport>,
 ) -> Result<()> {
-    pump_reserved(conn, read, write, Vec::new(), Some(report), false).await
+    pump_reserved(
+        conn,
+        read,
+        write,
+        Vec::new(),
+        Some(report),
+        false,
+        &AdapterReady::default(),
+    )
+    .await
 }
 
 fn available_uni(conn: &Connection) -> Result<Option<quinn::SendStream>> {
@@ -577,6 +706,7 @@ async fn pump_reserved(
     mut reserved: Vec<quinn::SendStream>,
     report: Option<oneshot::Sender<ShutdownReport>>,
     priority_queue: bool,
+    ready: &AdapterReady,
 ) -> Result<()> {
     use std::task::{Context, Poll, Waker};
 
@@ -635,7 +765,9 @@ async fn pump_reserved(
                     spare_send_buffers.push(buffer);
                 }
             }
-            _=tick.tick(),if scheduled.is_some() || outbound.len()<QUIC_STREAMS as usize=>{
+            wake=ready.wait(&mut tick, scheduled.as_ref().is_some_and(|queue| !queue.is_empty())),
+            if scheduled.is_some() || outbound.len()<QUIC_STREAMS as usize=>{
+                let mut wake = wake?;
                 let mut queue_was_full = false;
                 if let Some(queue) = &mut scheduled {
                     queue.expire(Instant::now());
@@ -643,7 +775,10 @@ async fn pump_reserved(
                         match read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => queue.push(&mut buf, n, Instant::now(), &mut spare_send_buffers),
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                wake.drained();
+                                break;
+                            }
                             Err(e) => return Err(e.into()),
                         }
                     }
@@ -685,7 +820,10 @@ async fn pump_reserved(
                     let n=match read(&mut buf){
                         Ok(0)=>break,
                         Ok(n)=>n,
-                        Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
+                        Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{
+                            wake.drained();
+                            break;
+                        }
                         Err(e)=>return Err(e.into()),
                     };
                     let Some(bytes)=buf.get(..n) else {continue};
@@ -843,13 +981,36 @@ impl Managed {
 
     pub fn drive_managed(
         &self,
+        read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+        write: impl FnMut(&[u8]) -> io::Result<()>,
+        stop: impl Fn() -> Result<bool>,
+        tcp: Option<impl FnMut() -> Result<()>>,
+        observation: Option<&crate::failover::Observation>,
+        independent: bool,
+        activate: impl Fn(&Connection) -> Result<()>,
+        options: ProfileOptions,
+    ) -> Result<()> {
+        self.drive_managed_with_adapter(
+            read,
+            write,
+            stop,
+            tcp,
+            observation,
+            independent,
+            |conn| activate(conn).map(|()| AdapterReady::default()),
+            options,
+        )
+    }
+
+    pub fn drive_managed_with_adapter(
+        &self,
         mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
         mut write: impl FnMut(&[u8]) -> io::Result<()>,
         stop: impl Fn() -> Result<bool>,
         mut tcp: Option<impl FnMut() -> Result<()>>,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
-        activate: impl Fn(&Connection) -> Result<()>,
+        activate: impl Fn(&Connection) -> Result<AdapterReady>,
         options: ProfileOptions,
     ) -> Result<()> {
         if options.priority_queue && tcp.is_some() {
@@ -921,7 +1082,7 @@ impl Managed {
         automatic: bool,
         observation: Option<&crate::failover::Observation>,
         independent: bool,
-        activate: impl Fn(&Connection) -> Result<()>,
+        activate: impl Fn(&Connection) -> Result<AdapterReady>,
         options: ProfileOptions,
     ) -> Result<Outcome> {
         tokio::runtime::Builder::new_current_thread()
@@ -989,13 +1150,13 @@ impl Managed {
                         Vec::new()
                     };
                     clock.check()?;
-                    activate(&conn)?;
+                    let ready = activate(&conn)?;
                     let transfer = async {
                     if let Some(sample) = observation {
                         sample.connected();
                         let connection = measured.get_or_init(|| conn.clone());
                         let transfer =
-                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None, options.priority_queue);
+                            pump_reserved(conn.clone(), &mut receive, &mut deliver, reserved, None, options.priority_queue, &ready);
                         tokio::pin!(transfer);
                         loop {
                             tokio::select! {
@@ -1004,7 +1165,7 @@ impl Managed {
                             }
                         }
                     } else {
-                        pump_reserved(conn, &mut receive, &mut deliver, reserved, None, options.priority_queue).await?;
+                        pump_reserved(conn, &mut receive, &mut deliver, reserved, None, options.priority_queue, &ready).await?;
                     }
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
                     };
@@ -1052,9 +1213,22 @@ pub fn run_with_device(
     listen: bool,
     dir: &Path,
     addr: SocketAddr,
+    read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
+    write: impl FnMut(&[u8]) -> io::Result<()>,
+    activate: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    run_with_adapter(listen, dir, addr, read, write, || {
+        activate().map(|()| AdapterReady::default())
+    })
+}
+
+pub fn run_with_adapter(
+    listen: bool,
+    dir: &Path,
+    addr: SocketAddr,
     mut read: impl FnMut(&mut [u8; MTU]) -> io::Result<usize>,
     mut write: impl FnMut(&[u8]) -> io::Result<()>,
-    activate: impl FnOnce() -> Result<()>,
+    activate: impl FnOnce() -> Result<AdapterReady>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1062,13 +1236,14 @@ pub fn run_with_device(
         .block_on(async {
             let endpoint;
             if listen {
-                activate()?;
+                let ready = activate()?;
                 endpoint = server(addr, tls::server(dir)?)?;
                 println!("READY {}", endpoint.local_addr()?);
                 loop {
                     let incoming = endpoint.accept().await.ok_or("QUIC endpoint closed")?;
                     if let Ok(Ok(conn)) = timeout(Duration::from_secs(8), incoming).await {
-                        if let Err(e) = pump(conn, &mut read, &mut write).await {
+                        if let Err(e) = pump_with_adapter(conn, &mut read, &mut write, &ready).await
+                        {
                             let reason = crate::failover::diagnostic_label(e.as_ref());
                             eprintln!("AXP QUIC session ended: {reason}");
                         }
@@ -1087,8 +1262,8 @@ pub fn run_with_device(
                 )?;
                 let connection =
                     timeout(Duration::from_secs(8), endpoint.connect(addr, "axp.test")?).await??;
-                activate()?;
-                pump(connection, read, write).await
+                let ready = activate()?;
+                pump_with_adapter(connection, read, write, &ready).await
             }
         })
 }

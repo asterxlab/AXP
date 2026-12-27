@@ -610,7 +610,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     }
                     Ok(())
                 };
-                managed.drive_managed(
+                managed.drive_managed_with_adapter(
                     read,
                     write,
                     stop,
@@ -618,7 +618,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                     observation,
                     independent,
                     |quic_connection| {
-                        activate()?;
+                        let device = activate()?;
                         if let Some(security) = &security {
                             let connection = axp_lab::tls::ConnectionSecurity::established_quic(
                                 quic_connection,
@@ -626,7 +626,7 @@ pub fn run(command: &str, path: &Path) -> Result<()> {
                             );
                             eprintln!("{}", security.line(server, "quic", &connection));
                         }
-                        Ok(())
+                        Ok(axp_lab::quic::AdapterReady::from_file(device)?)
                     },
                     quic_options,
                 )

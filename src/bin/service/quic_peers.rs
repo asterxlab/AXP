@@ -92,7 +92,8 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
         access: &peer.access,
         connection: conn,
     };
-    quic::pump(
+    let ready = quic::AdapterReady::from_file(&peer.tunnel.lock().unwrap())?;
+    quic::pump_with_adapter(
         session.connection.clone(),
         |buf| {
             let access = peer.access.lock().unwrap();
@@ -138,6 +139,7 @@ async fn session(conn: quinn::Connection, peer: Arc<Peer>) -> Result<()> {
             }
             Ok(())
         },
+        &ready,
     )
     .await
 }

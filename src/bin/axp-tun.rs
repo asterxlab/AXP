@@ -211,16 +211,15 @@ mod linux {
         match role.as_str() {
             "quic-client" | "quic-server" => {
                 let device = axp_lab::transport::SessionDevice::<File>::default();
-                axp_lab::quic::run_with_device(
+                axp_lab::quic::run_with_adapter(
                     role == "quic-server",
                     dir.as_ref(),
                     address,
                     |buf| device.active()?.read(buf),
                     |bytes| deliver(device.active()?, bytes),
                     || {
-                        device
-                            .activate(|| Ok(attach(interface, false)?))
-                            .map(|_| ())
+                        let file = device.activate(|| Ok(attach(interface, false)?))?;
+                        Ok(axp_lab::quic::AdapterReady::from_file(file)?)
                     },
                 )
             }

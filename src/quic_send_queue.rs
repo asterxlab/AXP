@@ -88,6 +88,10 @@ pub(super) struct SendQueue {
 }
 
 impl SendQueue {
+    pub(super) fn is_empty(&self) -> bool {
+        self.lanes.iter().all(|lane| lane.queue.is_empty())
+    }
+
     pub(super) fn push(
         &mut self,
         buffer: &mut Box<[u8; MTU]>,

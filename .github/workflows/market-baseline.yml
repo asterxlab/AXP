@@ -8,6 +8,11 @@ on:
       - '.github/market-workload.py'
       - '.github/market-proxies.py'
       - '.github/tun.sh'
+      - 'src/quic.rs'
+      - 'src/quic_send_queue.rs'
+      - 'src/bin/axp-tun.rs'
+      - 'src/bin/service/quic_peers.rs'
+      - 'src/bin/service/tun_profile.rs'
 
 permissions:
   contents: read
