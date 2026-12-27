@@ -18,11 +18,11 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Có 44 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 8 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 45 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 7 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
-| Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 40 | 06, 38 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. Chỉ đánh giá 38 sau khi có bộ đo 13. |
+| Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 38, 40 | 06 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
 | Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–49, 51 | 15–16, 37, 39, 50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
 
@@ -100,6 +100,8 @@ Tại `07c3875`, với độ trễ cấu hình 20 ± 5 ms mỗi chiều và mứ
 **AXP-62 giới hạn 8 lượt bắt tay đang chờ cho mỗi listener nhiều peer trên Linux.** Tại `ec0f391`, TCP tách lượt bắt tay khỏi phiên đã xác thực và trả chỗ khi bước TLS kết thúc. Bài kiểm tra Linux x64 và ARM64 mở 8 kết nối TCP chờ TLS, xác nhận kết nối thứ 9 bị đóng, rồi xác nhận listener nhận lại kết nối và phục vụ IPv6 qua TUN sau khi có chỗ trống. Còn bài chạy tải 24 giờ và ngân sách CPU/RSS, mô tả tệp. [Triển khai](src/bin/service/tun_peers.rs) · [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51935156812)
 
 QUIC cũng có giới hạn trước khi ứng dụng nhận lượt bắt tay. Quinn giữ tối đa 32 lượt chờ và tối đa 128 KiB dữ liệu bổ sung, với giới hạn 8 KiB trên mỗi lượt. Listener nhiều peer giữ tối đa tám lượt bắt tay đang chạy. Khi hết chỗ cho worker đã xác thực, peer nhận tín hiệu có thể thử lại theo chính sách kết nối hiện có. [Giới hạn QUIC](src/quic.rs) · [Listener nhiều peer](src/bin/service/quic_peers.rs)
+
+`axp-lab soak --csv` ghi mô tả tệp trên Linux và handle tiến trình trên Windows. Windows chạy một phiên làm nóng để khởi tạo Winsock và TLS trước mốc idle. Mẫu sau tải được lấy khi các luồng đã kết thúc. Bài QUIC sáu chu kỳ cũng kiểm tra mô tả tệp hoặc handle so với lần dọn đầu tiên. [Bộ đo tiến trình](src/resources/mod.rs) · [Bài QUIC](src/resources/tunnel_load.rs)
 
 Bài thử QUIC hybrid ghi tài nguyên của tiến trình server khi phiên đang gửi probe, sau khi ngắt và thu hồi, và sau lần kết nối phục hồi cuối. Ngân sách sau khi tải dừng dùng mốc idle của chu kỳ đầu, với tối đa thêm 8 MiB RSS, hai luồng và không thêm mô tả tệp. Báo cáo JSON ghi đỉnh lấy mẫu, chênh lệch lúc idle và CPU trung bình tính theo phần trăm một lõi. CI chạy ngắn trên Linux x64 và ARM64. Để chạy đủ 24 giờ trên máy Linux có TUN và `ip netns`, dùng đúng bộ binary `pqc-lab` vừa dựng và lưu stdout. [Bài chạy](.github/tun-peer-soak.py) · [CI](.github/workflows/pqc-lab.yml)
 
@@ -296,8 +298,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 
 ## P2 · Nghiên cứu có đối chứng
 
-- [ ] **AXP-38 · Trao đổi khóa hậu lượng tử kết hợp** — So sánh nhóm khóa hiện tại với phương án kết hợp trên cùng môi trường. Tách số liệu OpenSSL thử độc lập khỏi kết quả AXP. Đo byte bắt tay, thời gian, CPU, bộ nhớ và khả năng tương tác hai chiều. Chỉ đề xuất tích hợp khi có kết quả từ chính AXP. Phụ thuộc AXP-31, AXP-13.
-  - [Bản thử `1bde639`](https://github.com/asterxlab/AXP/actions/runs/51903385722) đạt TCP/QUIC và từ chối nhóm không tương thích trên Linux x64, ARM64 và Windows x64. Trung vị tổng byte TLS từ 1.697 với X25519 lên 3.969 với X25519MLKEM768. p50 thời gian trong bộ nhớ lần lượt là 747 → 802 µs trên Linux x64, 1.379 → 1.456 µs trên ARM64 và 5.250 → 5.391 µs trên Windows. Đây là số đo mỗi runner, gồm 50 mẫu mỗi nhóm. Chưa đo CPU/RSS hoặc tác động của mất gói đối với lần bắt tay hybrid.
+- [x] **AXP-38 · Trao đổi khóa hậu lượng tử kết hợp** — So sánh nhóm khóa hiện tại với phương án kết hợp trên cùng môi trường. Tách số liệu OpenSSL thử độc lập khỏi kết quả AXP. Đo byte bắt tay, thời gian, CPU, bộ nhớ và khả năng tương tác hai chiều. Chỉ đề xuất tích hợp khi có kết quả từ chính AXP. Phụ thuộc AXP-31, AXP-13.
+  - [Bản thử `1bde639`](https://github.com/asterxlab/AXP/actions/runs/51903385722) đạt TCP/QUIC và từ chối nhóm không tương thích trên Linux x64, ARM64 và Windows x64. Trung vị tổng byte TLS từ 1.697 với X25519 lên 3.969 với X25519MLKEM768. p50 thời gian trong bộ nhớ lần lượt là 747 → 802 µs trên Linux x64, 1.379 → 1.456 µs trên ARM64 và 5.250 → 5.391 µs trên Windows. Đây là số đo mỗi runner, gồm 50 mẫu mỗi nhóm.
+  - AXP-53 bổ sung CPU/RSS và đối chứng mất gói trong chính AXP. AXP-54 xác minh chính sách hybrid thử nghiệm và AXP-55 xác minh tương tác hai vai trò với OpenSSL. AXP-38 đạt trong phạm vi Lab. [CPU/RSS và mất gói](https://github.com/asterxlab/AXP/actions/runs/51906547074) · [Tương tác OpenSSL](https://github.com/asterxlab/AXP/actions/runs/52059589451/job/160969293756)
   - Bản thử nghiệm `pqc-lab` dùng nhóm chuẩn `X25519MLKEM768` qua rustls/AWS-LC. Lệnh `axp-lab handshake pqc` so sánh 50 lần bắt tay mTLS đầy đủ mỗi nhóm với X25519 trên cùng nhà cung cấp, ghi byte từng chiều và thời gian trong bộ nhớ. CI thử đường TCP và QUIC thật trên loopback và kiểm tra từ chối khi hai đầu chỉ hỗ trợ các nhóm khác nhau. Mặc định dịch vụ vẫn dùng ring. Chữ ký danh tính vẫn là loại hiện có. [Workflow](.github/workflows/pqc-lab.yml)
 - [ ] **AXP-39 · Tối ưu cấp phát và sao chép** — Đo số lần cấp phát và số byte sao chép mỗi gói. Thử từng thay đổi riêng cho tái sử dụng bộ đệm, giảm sao chép và xử lý theo lô. So sánh với mốc TCP/TLS, kiểm tra dữ liệu cũ không xuất hiện trong gói mới và loại thay đổi vượt ngân sách bộ nhớ hoặc độ trễ. Phụ thuộc AXP-13, AXP-37.
   - Bài đo DATAGRAM ban đầu nhận đủ 10.240 phản hồi mỗi biến thể. Kiểm tra dung lượng trước mọi gói tăng CPU QUIC từ 78,1 lên 80,1 ms trên 1.000 phản hồi ở x64 và từ 156,3 lên 166,0 ms ở ARM64. p95 giữ 2,17 ms ở x64 và từ 2,25 lên 2,26 ms ở ARM64. Đường gửi qua TUN chỉ kiểm tra dung lượng sau khi Quinn báo hàng đợi đầy trong cùng lượt, rồi quay lại đường gửi thường khi có DATAGRAM được nhận. [Số đo ban đầu](https://github.com/asterxlab/AXP/actions/runs/51898150247)

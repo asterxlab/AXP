@@ -61,12 +61,42 @@ impl Report {
     }
 }
 
+#[cfg(windows)]
+fn warm_up_windows() -> Result<()> {
+    use std::net::TcpStream;
+
+    let opts = Config {
+        report_each: false,
+        ..Config::default()
+    };
+    let (client, server) = tls::configs(false, false)?;
+    let connection = rustls::ClientConnection::new(client, "localhost".try_into()?)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let client_socket = TcpStream::connect_timeout(&listener.local_addr()?, opts.timeout)?;
+    let (server_socket, _) = listener.accept()?;
+    thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(|| peer::handle(1, server_socket, server, &opts));
+        peer::exchange_socket(client_socket, &opts, connection)?;
+        worker
+            .join()
+            .map_err(|_| "soak warm-up server panicked")??;
+        Ok(())
+    })?;
+    thread::sleep(INTERVAL);
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let (args, csv) = match args {
         [_, _, flag, path] if flag == "--csv" => (&args[..2], Some(path)),
         _ => (args, None),
     };
     let (duration, clients) = parameters(args)?;
+    #[cfg(windows)]
+    if csv.is_some() {
+        // Initialize Windows networking and TLS process state before the idle baseline.
+        warm_up_windows()?;
+    }
     let mut monitor = csv
         .map(|path| crate::resources::Monitor::create(path))
         .transpose()?;
@@ -92,10 +122,11 @@ pub fn run(args: &[String]) -> Result<()> {
             scope.spawn(move || server::run(listener, server_config, options, Some(control)));
         let started = Instant::now();
         let deadline = started + duration;
+        let mut workers = Vec::with_capacity(clients);
         for _ in 0..clients {
             let sender = tx.clone();
             let config = client.clone();
-            scope.spawn(move || {
+            workers.push(scope.spawn(move || {
                 while Instant::now() < deadline {
                     let sent = Instant::now();
                     let result = peer::exchange(port, options, config.clone(), "localhost");
@@ -108,7 +139,7 @@ pub fn run(args: &[String]) -> Result<()> {
                             .saturating_duration_since(Instant::now()),
                     );
                 }
-            });
+            }));
         }
         drop(tx);
         let mut report = Report::default();
@@ -144,12 +175,14 @@ pub fn run(args: &[String]) -> Result<()> {
         drop(rx);
         drop(stop);
         let status = service.join().map_err(|_| "soak server panicked")?;
+        for worker in workers {
+            worker.join().map_err(|_| "soak client panicked")?;
+        }
         report.print("SOAK_RESULT", started.elapsed());
         if let Some(error) = monitoring_error {
             return Err(error.into());
         }
         if let Some(m) = monitor.as_mut() {
-            #[cfg(target_os = "linux")]
             thread::sleep(INTERVAL);
             m.record(
                 report.completed,

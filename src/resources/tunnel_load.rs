@@ -1,4 +1,4 @@
-use super::sample;
+use super::{IdleBudget, csv_count, sample};
 use crate::{Result, quic, tls};
 use std::time::{Duration, Instant};
 use tokio::{task::JoinSet, time::timeout};
@@ -86,19 +86,26 @@ async fn concurrent_quic_cycles() -> Result<()> {
         .await?;
         let closed = sample()?;
         println!(
-            "QUIC cycle={cycle} replies={} p95_us={} active_kib={} idle_kib={} threads={}",
+            "QUIC cycle={cycle} replies={} p95_us={} active_kib={} idle_kib={} threads={} idle_fds={} idle_handles={}",
             times.len(),
             times[(times.len() * 95).div_ceil(100) - 1],
             active.rss,
             closed.rss,
-            closed.threads
+            closed.threads,
+            csv_count(closed.fds),
+            csv_count(closed.handles)
         );
-        let (rss, threads) = *baseline.get_or_insert((closed.rss, closed.threads));
-        assert!(
-            closed.rss <= rss + 8192,
-            "post-session RSS exceeded growth budget"
-        );
-        assert!(closed.threads <= threads + 2, "post-session thread growth");
+        let (budget, rss) = baseline.get_or_insert_with(|| {
+            (
+                IdleBudget {
+                    threads: closed.threads + 2,
+                    fds: closed.fds,
+                    handles: closed.handles,
+                },
+                closed.rss,
+            )
+        });
+        budget.check(&closed, Some(*rss))?;
     }
     Ok(())
 }

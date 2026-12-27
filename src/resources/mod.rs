@@ -29,21 +29,32 @@ struct Sample {
     rss: u64,
     threads: u64,
     fds: Option<usize>,
+    handles: Option<usize>,
 }
 
-#[cfg(any(test, target_os = "linux"))]
 struct IdleBudget {
     threads: u64,
-    fds: usize,
+    fds: Option<usize>,
+    handles: Option<usize>,
 }
 
-#[cfg(any(test, target_os = "linux"))]
 impl IdleBudget {
-    fn check(&self, idle: &Sample, fds: usize, warm_rss: Option<u64>) -> io::Result<()> {
-        if fds > self.fds {
+    fn check(&self, idle: &Sample, warm_rss: Option<u64>) -> io::Result<()> {
+        if idle
+            .fds
+            .zip(self.fds)
+            .is_some_and(|(idle, baseline)| idle > baseline)
+        {
             return Err(io::Error::other(
                 "soak retained file descriptors after idle",
             ));
+        }
+        if idle
+            .handles
+            .zip(self.handles)
+            .is_some_and(|(idle, baseline)| idle > baseline)
+        {
+            return Err(io::Error::other("soak retained Windows handles after idle"));
         }
         if idle.threads > self.threads {
             return Err(io::Error::other("soak retained threads after idle"));
@@ -57,16 +68,22 @@ impl IdleBudget {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn checkpoint(phase: &str, sample: &Sample) -> io::Result<usize> {
-    let fds = sample
-        .fds
-        .ok_or_else(|| io::Error::other("missing Linux descriptor count"))?;
+fn checkpoint(phase: &str, sample: &Sample) {
+    let (label, count) = if let Some(fds) = sample.fds {
+        ("fds", fds)
+    } else if let Some(handles) = sample.handles {
+        ("handles", handles)
+    } else {
+        return;
+    };
     println!(
-        "SOAK_CHECKPOINT phase={phase} rss_kib={} threads={} fds={fds}",
+        "SOAK_CHECKPOINT phase={phase} rss_kib={} threads={} {label}={count}",
         sample.rss, sample.threads
     );
-    Ok(fds)
+}
+
+fn csv_count(value: Option<usize>) -> String {
+    value.map(|count| count.to_string()).unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -96,7 +113,6 @@ impl Growth {
 }
 
 pub(crate) struct Monitor {
-    #[cfg(target_os = "linux")]
     budget: IdleBudget,
     file: File,
     started: Instant,
@@ -116,23 +132,22 @@ impl Monitor {
         let started = Instant::now();
         writeln!(
             file,
-            "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning,phase,fds"
+            "elapsed_ms,cpu_pct,rss_kib,threads,completed,failed,probes,payload_bytes,growth_warning,phase,fds,handles"
         )?;
         writeln!(
             file,
-            "0,,{},{},0,0,0,0,0,baseline,{}",
+            "0,,{},{},0,0,0,0,0,baseline,{},{}",
             previous.rss,
             previous.threads,
-            previous
-                .fds
-                .map(|count| count.to_string())
-                .unwrap_or_default(),
+            csv_count(previous.fds),
+            csv_count(previous.handles),
         )?;
+        checkpoint("baseline", &previous);
         Ok(Self {
-            #[cfg(target_os = "linux")]
             budget: IdleBudget {
                 threads: previous.threads,
-                fds: checkpoint("baseline", &previous)?,
+                fds: previous.fds,
+                handles: previous.handles,
             },
             file,
             started,
@@ -187,22 +202,19 @@ impl Monitor {
         }
         writeln!(
             self.file,
-            "{},{cpu:.2},{},{},{completed},{failed},{probes},{bytes},{},{phase},{}",
+            "{},{cpu:.2},{},{},{completed},{failed},{probes},{bytes},{},{phase},{},{}",
             (now - self.started).as_millis(),
             current.rss,
             current.threads,
             u8::from(warning),
-            current
-                .fds
-                .map(|count| count.to_string())
-                .unwrap_or_default(),
+            csv_count(current.fds),
+            csv_count(current.handles),
         )?;
         self.previous = current;
         self.previous_at = now;
         if phase == "warm" {
             self.warm_rss = Some(self.previous.rss);
-            #[cfg(target_os = "linux")]
-            checkpoint("warm", &self.previous)?;
+            checkpoint("warm", &self.previous);
         }
         if final_row {
             self.file.flush()?;
@@ -210,12 +222,8 @@ impl Monitor {
                 "RESOURCES peak_cpu_pct={:.2} peak_rss_kib={} peak_threads={} growth_warning={}",
                 self.peak_cpu, self.peak_rss, self.peak_threads, self.warned
             );
-            #[cfg(target_os = "linux")]
-            self.budget.check(
-                &self.previous,
-                checkpoint("idle", &self.previous)?,
-                self.warm_rss,
-            )?;
+            checkpoint("idle", &self.previous);
+            self.budget.check(&self.previous, self.warm_rss)?;
         }
         Ok(())
     }
@@ -225,22 +233,32 @@ mod tests {
     use super::*;
     #[test]
     fn idle_budget_checks_each_resource_independently() {
-        let budget = IdleBudget { threads: 1, fds: 4 };
+        let budget = IdleBudget {
+            threads: 1,
+            fds: Some(4),
+            handles: Some(8),
+        };
         let warm_rss = Some(4096);
         let mut idle = Sample {
             cpu: Duration::ZERO,
             rss: 4096 + 8192,
             threads: 1,
             fds: Some(4),
+            handles: Some(8),
         };
-        assert!(budget.check(&idle, 4, warm_rss).is_ok());
-        assert!(budget.check(&idle, 5, warm_rss).is_err());
+        assert!(budget.check(&idle, warm_rss).is_ok());
+        idle.fds = Some(5);
+        assert!(budget.check(&idle, warm_rss).is_err());
+        idle.fds = Some(4);
+        idle.handles = Some(9);
+        assert!(budget.check(&idle, warm_rss).is_err());
+        idle.handles = Some(8);
         idle.threads = 2;
-        assert!(budget.check(&idle, 4, warm_rss).is_err());
+        assert!(budget.check(&idle, warm_rss).is_err());
         idle.threads = 1;
         idle.rss += 1;
-        assert!(budget.check(&idle, 4, warm_rss).is_err());
-        assert!(budget.check(&idle, 4, None).is_ok());
+        assert!(budget.check(&idle, warm_rss).is_err());
+        assert!(budget.check(&idle, None).is_ok());
     }
 
     #[test]

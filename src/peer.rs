@@ -96,6 +96,14 @@ pub(crate) fn exchange(
 ) -> Result<(u32, usize)> {
     let conn = ClientConnection::new(config, name.try_into()?)?;
     let socket = TcpStream::connect_timeout(&(opts.address, port).into(), opts.timeout)?;
+    exchange_socket(socket, opts, conn)
+}
+
+pub(crate) fn exchange_socket(
+    socket: TcpStream,
+    opts: &Config,
+    conn: ClientConnection,
+) -> Result<(u32, usize)> {
     tls::configure_timeout(&socket, opts.timeout)?;
     let mut wire = StreamOwned::new(conn, socket);
     let mut stats = Stats::start(opts, Role::Client, 1);

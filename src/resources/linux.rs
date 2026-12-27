@@ -32,5 +32,6 @@ pub(super) fn sample() -> io::Result<Sample> {
         threads: field(&status, "Threads:")?,
         // Exclude the descriptor opened by read_dir itself.
         fds: Some(fds.saturating_sub(1)),
+        handles: None,
     })
 }
