@@ -11,6 +11,38 @@ AXP Core is the Rust implementation of the AXP/0.2 wire protocol used by the AXP
 | [endpoint](src/endpoint.rs) | Apply client and server direction rules |
 | [error](src/error.rs) | Classify protocol errors |
 | [compatibility](src/compatibility.rs) | Check wire-level interoperability against fixed byte sequences |
+| [handoff](src/handoff.rs) | Track write generations and committed offsets |
+
+## Job handoff frames
+
+`handoff` implements an append-only job checkpoint and its ordered wire codec.
+The experimental identifier is `axp-handoff/0.1`.
+
+Exchange one request and one reply at a time. Each frame starts with a
+one-byte tag and a two-byte unsigned big-endian body length. Integer fields
+in the body are unsigned big-endian 64-bit values. A job ID is 16 opaque
+bytes. A checkpoint contains the write generation followed by the committed
+byte count.
+
+| Tag | Direction | Body |
+| --- | --- | --- |
+| 1 | Client | Job ID for a status query |
+| 2 | Client | Job ID and expected generation to claim write access |
+| 3 | Client | Job ID, checkpoint and 1–16,384 bytes to append |
+| 4 | Server | Current checkpoint in response to status |
+| 5 | Server | Checkpoint after a successful claim or append |
+| 6 | Server | Current checkpoint after a conflicting claim or append |
+
+The caller supplies a job authorized for the authenticated connection.
+A successful claim binds one generation to that connection. A new connection
+must claim access before appending. A storage transaction must check the
+expected checkpoint and atomically write the data and checkpoint. After a
+lost reply, open a new connection, query the checkpoint, claim access and
+resume from the checkpoint returned by the claim. Close the stream on a
+framing, authorization, storage or I/O error.
+
+The Core codec and session handler use `Read + Write`. TLS configuration,
+authorization and durable storage are supplied by the integrating application.
 
 ## Run from the workspace root
 

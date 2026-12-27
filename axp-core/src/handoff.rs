@@ -4,6 +4,9 @@
 
 use std::io;
 
+#[path = "handoff_wire.rs"]
+pub mod wire;
+
 pub type JobId = [u8; 16];
 pub const MAX_APPEND_BYTES: usize = 16 * 1024;
 
@@ -142,6 +145,135 @@ mod tests {
             }
             Ok(true)
         }
+    }
+
+    #[test]
+    fn wire_exchange_recovers_from_a_lost_reply() -> io::Result<()> {
+        use std::io::{Cursor, Read, Write};
+        use wire::{Reply, Request, ServerSession};
+
+        struct Stream {
+            input: Cursor<Vec<u8>>,
+            output: Vec<u8>,
+            disconnected: bool,
+        }
+        impl Read for Stream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for Stream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.disconnected {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.output.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let exchange = |session: &mut ServerSession,
+                        store: &mut MemoryStore,
+                        request: Request,
+                        disconnected| {
+            let mut input = Vec::new();
+            request.write(&mut input)?;
+            let mut stream = Stream {
+                input: Cursor::new(input),
+                output: Vec::new(),
+                disconnected,
+            };
+            session.exchange(&mut stream, store)?;
+            Reply::read(&mut stream.output.as_slice())
+        };
+        let mut store = MemoryStore::default();
+        let mut first = ServerSession::new(JOB);
+        let mut next = ServerSession::new(JOB);
+        let Reply::Applied(at) = exchange(
+            &mut first,
+            &mut store,
+            Request::Claim {
+                job: JOB,
+                expected_generation: 0,
+            },
+            false,
+        )?
+        else {
+            panic!("initial claim failed")
+        };
+        let error = exchange(
+            &mut first,
+            &mut store,
+            Request::Append {
+                job: JOB,
+                at,
+                bytes: b"first".to_vec(),
+            },
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
+        assert_eq!(
+            exchange(&mut next, &mut store, Request::Status(JOB), false)?,
+            Reply::Status(Checkpoint {
+                generation: 1,
+                committed_bytes: 5
+            })
+        );
+        let guessed = exchange(
+            &mut next,
+            &mut store,
+            Request::Append {
+                job: JOB,
+                at: Checkpoint {
+                    generation: 1,
+                    committed_bytes: 5,
+                },
+                bytes: b"x".to_vec(),
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(guessed.kind(), io::ErrorKind::PermissionDenied);
+        let Reply::Applied(at) = exchange(
+            &mut next,
+            &mut store,
+            Request::Claim {
+                job: JOB,
+                expected_generation: 1,
+            },
+            false,
+        )?
+        else {
+            panic!("handoff claim failed")
+        };
+        assert_eq!(
+            at,
+            Checkpoint {
+                generation: 2,
+                committed_bytes: 5
+            }
+        );
+        assert_eq!(
+            exchange(
+                &mut next,
+                &mut store,
+                Request::Append {
+                    job: JOB,
+                    at,
+                    bytes: b"second".to_vec(),
+                },
+                false
+            )?,
+            Reply::Applied(Checkpoint {
+                generation: 2,
+                committed_bytes: 11
+            })
+        );
+        assert_eq!(store.bytes, b"firstsecond");
+        Ok(())
     }
 
     #[test]
