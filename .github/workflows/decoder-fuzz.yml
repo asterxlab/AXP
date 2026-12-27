@@ -1,0 +1,63 @@
+name: AXP decoder fuzzing
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'axp-core/**'
+      - 'fuzz/**'
+      - '.github/workflows/decoder-fuzz.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ip-duplex:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the fuzz toolchain
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+      - name: Seed the corpus with the protocol fixtures
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          corpus = Path('fuzz/corpus/ip_duplex')
+          corpus.mkdir(parents=True, exist_ok=True)
+          vectors = Path('axp-core/tests/fixtures/ip-tcp.txt').read_text().splitlines()
+          for row in vectors:
+              if not row or row.startswith('#'):
+                  continue
+              name, frame, *_ = row.split()
+              wire = bytes.fromhex(frame) if frame != '-' else b''
+              (corpus / name).write_bytes(b'\x00' + wire)
+          PY
+      - name: Fuzz the offline duplex decoder
+        shell: bash
+        run: |
+          status=0
+          cargo +nightly fuzz run ip_duplex -- -max_total_time=45 -max_len=2805 -timeout=3 -rss_limit_mb=1024 2>&1 |
+            tee fuzz/decoder-fuzz.log || status=$?
+          if (( status != 0 )); then
+            shopt -s nullglob
+            for sample in fuzz/artifacts/ip_duplex/crash-*; do
+              timeout 40s cargo +nightly fuzz tmin ip_duplex "$sample" -- -max_total_time=20 || true
+            done
+          fi
+          exit "$status"
+      - name: Retain coverage output and failure samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decoder-fuzz-ip-duplex
+          path: |
+            fuzz/decoder-fuzz.log
+            fuzz/artifacts/ip_duplex/
+          retention-days: 14

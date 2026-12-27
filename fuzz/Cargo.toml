@@ -1,0 +1,21 @@
+[package]
+name = "axp-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+axp-core = { path = "../axp-core" }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "ip_duplex"
+path = "fuzz_targets/ip_duplex.rs"
+test = false
+doc = false
+bench = false
