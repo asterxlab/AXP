@@ -22,6 +22,7 @@ on:
       - '.github/tun.sh'
       - '.github/tun-peers.sh'
       - '.github/tun-peer-soak.py'
+      - '.github/verify-quic-endurance.py'
       - 'tests/profiles.rs'
       - 'tests/quic.rs'
       - 'tests/openssl_interop.rs'
@@ -124,9 +125,7 @@ jobs:
           grep -E '^\{"scenario": "quic_peer_soak(_result)?"' target/pqc-lab/hybrid-peer-soak.log \
             > target/pqc-lab/hybrid-peer-soak.jsonl || true
           test "$status" -eq 0
-          grep -q '"phase": "under_load".*"tls_policy": "x25519mlkem768"' target/pqc-lab/hybrid-peer-soak.jsonl
-          grep -q '"phase": "recovered".*"tls_policy": "x25519mlkem768"' target/pqc-lab/hybrid-peer-soak.jsonl
-          result=$(grep -F '{"scenario": "quic_peer_soak_result"' target/pqc-lab/hybrid-peer-soak.jsonl)
+          result=$(python3 -B .github/verify-quic-endurance.py target/pqc-lab/hybrid-peer-soak.jsonl --seconds 12 --hold 2)
           printf '::notice title=Hybrid QUIC peer lifecycle::%s\n' "$result"
       - name: Compare full classical and hybrid mTLS handshakes
         run: |

@@ -158,6 +158,7 @@ def main():
                 peaks[metric] = max(peaks[metric], counters[metric])
             print(json.dumps({"scenario": "quic_peer_soak", "phase": phase, "cycle": cycle,
                               "tls_policy": policy,
+                              "listener_pid": service.pid,
                               "elapsed_ms": round((time.monotonic() - started) * 1000),
                               **counters, **details}),
                   flush=True)
@@ -196,6 +197,7 @@ def main():
                 if rejected.wait(timeout=8) != 1 or "authentication failed" not in log.read_text():
                     raise RuntimeError("revoked certificate reconnected")
             wait_for(no_adapter, "rejected peer retained its adapter")
+            record("revoked_rejected", cycle)
             time.sleep(0.35)
             idle = record("warm" if warm is None else "idle", cycle)
             if warm is None:
@@ -214,6 +216,7 @@ def main():
         system_ms = final["cpu_system_ms"] - baseline["cpu_system_ms"]
         print(json.dumps({"scenario": "quic_peer_soak_result", "cycles": cycle,
                           "tls_policy": policy, "requested_seconds": duration,
+                          "listener_pid": service.pid,
                           "active_seconds_per_cycle": hold,
                           "probes_under_load": probes_under_load,
                           "elapsed_ms": elapsed_ms,

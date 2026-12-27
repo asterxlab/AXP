@@ -105,6 +105,8 @@ QUIC cũng có giới hạn trước khi ứng dụng nhận lượt bắt tay. 
 
 Bài thử QUIC hybrid ghi tài nguyên của tiến trình server khi phiên đang gửi probe, sau khi ngắt và thu hồi, và sau lần kết nối phục hồi cuối. Ngân sách sau khi tải dừng dùng mốc idle của chu kỳ đầu, với tối đa thêm 8 MiB RSS, hai luồng và không thêm mô tả tệp. Báo cáo JSON ghi đỉnh lấy mẫu, chênh lệch lúc idle và CPU trung bình tính theo phần trăm một lõi. CI chạy ngắn trên Linux x64 và ARM64. Để chạy đủ 24 giờ trên máy Linux có TUN và `ip netns`, dùng đúng bộ binary `pqc-lab` vừa dựng và lưu stdout. [Bài chạy](.github/tun-peer-soak.py) · [CI](.github/workflows/pqc-lab.yml)
 
+Workflow endurance nhận `workload=hybrid-24h` trên `main`, dùng runner Linux tự quản lý gắn nhãn `axp-endurance` với TUN, iproute2, Python 3, Rustup và quyền chạy `sudo -n` cho fixture. Bộ xác minh yêu cầu cùng PID listener, nhóm hybrid, đủ chu kỳ và thời lượng, cùng kết quả thu hồi, thử lại, phục hồi và ngân sách idle. Workflow lưu log, JSONL, kết quả xác minh và SHA-256 binary. [Workflow 24 giờ](.github/workflows/endurance.yml) · [Bộ xác minh](.github/verify-quic-endurance.py)
+
 ```bash
 cargo build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
 set -o pipefail

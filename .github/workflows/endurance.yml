@@ -1,16 +1,22 @@
 name: AXP Lab endurance
-run-name: AXP Lab soak · ${{ inputs.duration_seconds }} seconds · ${{ inputs.clients }} clients
+run-name: AXP Lab soak · ${{ inputs.workload }}
 on:
   workflow_dispatch:
     inputs:
+      workload:
+        description: Endurance workload
+        type: choice
+        required: true
+        default: loopback
+        options: [loopback, hybrid-24h]
       duration_seconds:
-        description: Loopback soak duration in seconds
+        description: Loopback only · duration in seconds
         type: choice
         required: true
         default: '7200'
         options: ['60', '7200', '18000']
       clients:
-        description: Concurrent clients
+        description: Loopback only · concurrent clients
         type: choice
         required: true
         default: '4'
@@ -20,11 +26,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: axp-lab-endurance
+  group: axp-lab-endurance-${{ inputs.workload }}
   cancel-in-progress: false
 
 jobs:
   soak:
+    if: inputs.workload == 'loopback'
     name: Loopback / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 330
@@ -61,3 +68,39 @@ jobs:
             target/endurance-config.txt
           if-no-files-found: error
           retention-days: 7
+
+  hybrid-endurance:
+    name: 24-hour hybrid QUIC peer lifecycle
+    if: inputs.workload == 'hybrid-24h' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, axp-endurance]
+    timeout-minutes: 1500
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build the managed peer and fixture binaries
+        run: cargo +stable build --release --locked --features pqc-lab --bin axp --bin axp-client --bin axp-server
+      - name: Run the same listener for 24 hours and verify the report
+        shell: bash
+        run: |
+          output="target/hybrid-endurance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$output"
+          printf 'commit=%s\narchitecture=%s\nseconds=86400\nactive_seconds_per_cycle=30\n' \
+            "$GITHUB_SHA" "$RUNNER_ARCH" > "$output/config.txt"
+          sha256sum target/release/{axp,axp-client,axp-server} >> "$output/config.txt"
+          status=0
+          sudo -n env AXP_SOAK_ACTIVE_SECONDS=30 bash .github/tun-peers.sh --soak-seconds 86400 --hybrid 2>&1 |
+            tee "$output/workload.log" || status=$?
+          grep -E '^\{"scenario": "quic_peer_soak(_result)?"' "$output/workload.log" > "$output/samples.jsonl" || true
+          test "$status" -eq 0
+          python3 -B .github/verify-quic-endurance.py "$output/samples.jsonl" --seconds 86400 --hold 30 |
+            tee "$output/verified.json"
+      - name: Retain the time series and final result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: hybrid-endurance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/hybrid-endurance-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: warn
+          retention-days: 14
