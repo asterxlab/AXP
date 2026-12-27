@@ -27,7 +27,7 @@ AXP is a network protocol research project by **asterxlabs**. It explores how au
 | Peer lifecycle | Linux TCP and QUIC listeners support multi-peer manifests, online status, enrollment export and import, live destination policy changes, certificate rotation, scheduled server identity changes and revocation. |
 | Authentication and observability | Certificate pinning or CA-based trust, DER revocation lists, authenticated probes, TLS group and signature reporting, adaptive endpoint selection and optional persisted quality scores. |
 | Post-quantum experiments | The opt-in `pqc-lab` build supports mandatory hybrid X25519MLKEM768 key exchange. The Lab verifies ML-DSA-65 mutual TLS with OpenSSL on both TCP and QUIC. |
-| WebSocket experiment | `axp websocket` runs a mutually authenticated IPv4 packet pipe over WSS. It uses binary stdin/stdout and the `axp-ip.0.1` WebSocket subprotocol. |
+| WebSocket experiment | `axp websocket` runs a mutually authenticated IPv4 packet pipe over WSS. It uses binary stdin/stdout and the `axp-ip.0.1` WebSocket subprotocol. Clients can use `--host=AUTHORITY` for HTTP virtual-host routing and `SERVER_NAME` for TLS verification. |
 
 Transport availability, configuration and tested platforms are detailed in the [AXP Core guide](axp-core/README.md). The implementation and acceptance status of each feature are tracked in [TASKS.md](TASKS.md).
 

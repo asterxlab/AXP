@@ -13,7 +13,7 @@ use tungstenite::{
     Error, Message, WebSocket,
     client::IntoClientRequest,
     handshake::server::{ErrorResponse, Request, Response},
-    http::{HeaderValue, StatusCode, header::SEC_WEBSOCKET_PROTOCOL},
+    http::{HeaderValue, StatusCode, header::SEC_WEBSOCKET_PROTOCOL, uri::Authority},
     protocol::WebSocketConfig,
 };
 
@@ -22,8 +22,9 @@ const HTTP_ALPN: &[u8] = b"http/1.1";
 const SUBPROTOCOL: &str = "axp-ip.0.1";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
-axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE]\n\
+axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
+Use --host to set the HTTP Host header for virtual-host routing. SERVER_NAME controls TLS verification.\n\
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
 
@@ -49,6 +50,23 @@ struct Options<'a> {
     path: Option<&'a str>,
     server_ca: Option<&'a str>,
     server_name: Option<&'a str>,
+    host: Option<Authority>,
+}
+
+fn checked_authority(value: &str) -> Result<Authority> {
+    let invalid = "invalid WebSocket Host authority";
+    let authority: Authority = value.parse().map_err(|_| invalid)?;
+    let host = authority.host();
+    let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.parse::<std::net::Ipv4Addr>().is_ok() || tls::profile_server_name(Some(host)).is_ok()
+    };
+    let suffix = value.strip_prefix(host).ok_or(invalid)?;
+    if !valid_host || (!suffix.is_empty() && authority.port_u16().is_none()) {
+        return Err(invalid.into());
+    }
+    Ok(authority)
 }
 
 fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
@@ -62,6 +80,10 @@ fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
         } else if let Some(file) = option.strip_prefix("--server-ca=").filter(|_| client) {
             if file.is_empty() || result.server_ca.replace(file).is_some() {
                 return Err("expected one DER CA file after --server-ca=".into());
+            }
+        } else if let Some(host) = option.strip_prefix("--host=").filter(|_| client) {
+            if result.host.replace(checked_authority(host)?).is_some() {
+                return Err("duplicate --host".into());
             }
         } else if client && !option.starts_with('-') && result.server_name.is_none() {
             result.server_name = Some(tls::profile_server_name(Some(option))?);
@@ -154,6 +176,7 @@ fn dial(
     server_name: &str,
     path: &str,
     mut tls: Arc<ClientConfig>,
+    host: Option<&Authority>,
 ) -> Result<WebSocket<StreamOwned<ClientConnection, TimedSocket>>> {
     let port = addresses
         .first()
@@ -164,6 +187,12 @@ fn dial(
         Err(_) => format!("{server_name}:{port}"),
     };
     let mut request = format!("wss://{authority}{path}").into_client_request()?;
+    if let Some(host) = host {
+        request.headers_mut().insert(
+            tungstenite::http::header::HOST,
+            HeaderValue::from_str(host.as_str())?,
+        );
+    }
     request.headers_mut().insert(
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static(SUBPROTOCOL),
@@ -305,7 +334,7 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
                 }
                 None => tls::tunnel_client(identity, None, name)?,
             };
-            let wire = dial(&addresses, name, path, tls)?;
+            let wire = dial(&addresses, name, path, tls, options.host.as_ref())?;
             bridge(wire, true, &mut input, &mut output)
         }
         _ => Err(HELP.into()),
@@ -338,7 +367,7 @@ mod tests {
             accept(listener.accept()?.0, DEFAULT_PATH, server_tls)?;
             Ok(())
         });
-        let wire = dial(&addresses, "axp.test", DEFAULT_PATH, client_tls)?;
+        let wire = dial(&addresses, "axp.test", DEFAULT_PATH, client_tls, None)?;
         assert_eq!(wire.get_ref().sock.socket.peer_addr()?, address);
         server.join().unwrap()
     }
@@ -365,7 +394,7 @@ mod tests {
                 let result = bridge(wire, false, &mut &[0, 0][..], &mut output);
                 Ok((result, output))
             });
-            let mut client = dial(&[address], "axp.test", "/gateway/axp", client_tls)?;
+            let mut client = dial(&[address], "axp.test", "/gateway/axp", client_tls, None)?;
             assert_eq!(client.get_ref().conn.alpn_protocol(), Some(HTTP_ALPN));
             let mut packet = vec![0; size];
             packet[0] = 0x45;
@@ -409,7 +438,7 @@ mod tests {
             assert!(accept(listener.accept()?.0, DEFAULT_PATH, server_tls).is_err());
             Ok(())
         });
-        assert!(dial(&[address], "axp.test", DEFAULT_PATH, client_tls).is_err());
+        assert!(dial(&[address], "axp.test", DEFAULT_PATH, client_tls, None).is_err());
         server.join().unwrap()
     }
 
@@ -422,7 +451,7 @@ mod tests {
             assert!(accept(listener.accept()?.0, "/gateway/axp", server_tls).is_err());
             Ok(())
         });
-        let error = dial(&[address], "axp.test", DEFAULT_PATH, client_tls)
+        let error = dial(&[address], "axp.test", DEFAULT_PATH, client_tls, None)
             .err()
             .expect("gateway accepted the wrong path");
         assert_eq!(
@@ -430,6 +459,54 @@ mod tests {
             "AXP WebSocket client upgrade rejected (HTTP 400)"
         );
         server.join().unwrap()
+    }
+
+    #[test]
+    fn routes_http_host_independently_of_the_tls_name() -> Result<()> {
+        let (client_tls, mut server_tls) = tls::configs(false, false)?;
+        Arc::make_mut(&mut server_tls).alpn_protocols = vec![HTTP_ALPN.to_vec()];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            let socket = TimedSocket::new(listener.accept()?.0, Instant::now() + TIMEOUT)?;
+            let wire = StreamOwned::new(ServerConnection::new(server_tls)?, socket);
+            let wire =
+                tungstenite::accept_hdr(wire, |request: &Request, mut response: Response| {
+                    assert_eq!(
+                        request.headers().get(tungstenite::http::header::HOST),
+                        Some(&HeaderValue::from_static("gateway.example:8443"))
+                    );
+                    response.headers_mut().insert(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        HeaderValue::from_static(SUBPROTOCOL),
+                    );
+                    Ok(response)
+                })?;
+            assert_eq!(wire.get_ref().conn.server_name(), Some("axp.test"));
+            Ok(())
+        });
+        let options = ["--host=gateway.example:8443".into()];
+        let options = parse_options(&options, true)?;
+        dial(
+            &[address],
+            "axp.test",
+            DEFAULT_PATH,
+            client_tls,
+            options.host.as_ref(),
+        )?;
+        server.join().unwrap()?;
+        for invalid in [
+            "",
+            "user@example.com",
+            "example.com:",
+            "example.com:65536",
+            "example.com/path",
+            "[broken]",
+        ] {
+            assert!(checked_authority(invalid).is_err(), "{invalid}");
+        }
+        assert!(checked_authority("[::1]:8443").is_ok());
+        Ok(())
     }
 
     #[test]
@@ -509,7 +586,13 @@ mod tests {
                 Ok(())
             });
             let mut samples = if websocket {
-                let mut wire = dial(&[address], "axp.test", DEFAULT_PATH, client_tls.clone())?;
+                let mut wire = dial(
+                    &[address],
+                    "axp.test",
+                    DEFAULT_PATH,
+                    client_tls.clone(),
+                    None,
+                )?;
                 measure(|| {
                     wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
                     wire.send(Message::Binary(packet.to_vec().into()))?;
