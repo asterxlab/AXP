@@ -6,6 +6,8 @@ use std::{
     io,
     time::{Duration, Instant, SystemTime},
 };
+#[path = "transport_handoff.rs"]
+pub mod handoff;
 #[path = "transport_tcp.rs"]
 pub mod tcp;
 

@@ -41,8 +41,11 @@ lost reply, open a new connection, query the checkpoint, claim access and
 resume from the checkpoint returned by the claim. Close the stream on a
 framing, authorization, storage or I/O error.
 
-The Core codec and session handler use `Read + Write`. TLS configuration,
-authorization and durable storage are supplied by the integrating application.
+The Core codec and session handler use `Read + Write`. The workspace TCP
+adapter in `axp_lab::transport::handoff` negotiates the handoff ALPN over
+TLS 1.3 and maps the authenticated client certificate to a job using an
+application callback. The integrating application supplies the TLS trust
+configuration, authorization and durable storage.
 
 ## Run from the workspace root
 

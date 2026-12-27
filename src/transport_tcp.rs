@@ -181,6 +181,25 @@ impl Write for Handshake<'_> {
     }
 }
 fn authenticate(
+    conn: Connection,
+    socket: TcpStream,
+    stop: impl Fn() -> Result<bool>,
+) -> Result<(Connection, TcpStream)> {
+    let (conn, socket) = authenticate_tls(conn, socket, stop)?;
+    if !conn
+        .alpn_protocol()
+        .is_some_and(|v| v == ip::ALPN || is_duplex(v))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "AXP-IP protocol negotiation failed",
+        )
+        .into());
+    }
+    Ok((conn, socket))
+}
+
+pub(super) fn authenticate_tls(
     mut conn: Connection,
     mut socket: TcpStream,
     stop: impl Fn() -> Result<bool>,
@@ -195,16 +214,6 @@ fn authenticate(
         conn.complete_io(&mut handshake)?;
     }
     tls::configure(&socket)?;
-    if !conn
-        .alpn_protocol()
-        .is_some_and(|v| v == ip::ALPN || is_duplex(v))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "AXP-IP protocol negotiation failed",
-        )
-        .into());
-    }
     conn.set_buffer_limit(Some(super::TCP_TLS_BUFFER));
     Ok((conn, socket))
 }
