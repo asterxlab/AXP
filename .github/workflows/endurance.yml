@@ -72,7 +72,7 @@ jobs:
   hybrid-endurance:
     name: 1-hour hybrid QUIC peer lifecycle
     if: inputs.workload == 'hybrid-1h' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, linux, axp-endurance]
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       AXP_HYBRID_SECONDS: '3600'
@@ -89,8 +89,8 @@ jobs:
         run: |
           output="target/hybrid-endurance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$output"
-          printf 'commit=%s\narchitecture=%s\nseconds=%s\nactive_seconds_per_cycle=%s\n' \
-            "$GITHUB_SHA" "$RUNNER_ARCH" "$AXP_HYBRID_SECONDS" "$AXP_SOAK_ACTIVE_SECONDS" > "$output/config.txt"
+          printf 'commit=%s\nrunner=%s\narchitecture=%s\nseconds=%s\nactive_seconds_per_cycle=%s\n' \
+            "$GITHUB_SHA" "$RUNNER_NAME" "$RUNNER_ARCH" "$AXP_HYBRID_SECONDS" "$AXP_SOAK_ACTIVE_SECONDS" > "$output/config.txt"
           sha256sum target/release/{axp,axp-client,axp-server} >> "$output/config.txt"
           status=0
           sudo -n env "AXP_SOAK_ACTIVE_SECONDS=$AXP_SOAK_ACTIVE_SECONDS" \
