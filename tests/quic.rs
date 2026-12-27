@@ -162,6 +162,193 @@ async fn full_datagram_queue_preserves_queued_packets_and_uses_stream() -> Resul
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn datagram_deadline_preserves_queued_packets_and_never_replays_expired_data() -> Result<()> {
+    use axp_lab::{quic::DatagramAdmission, transport::QUIC_DATAGRAM_QUEUE};
+    use std::task::{Context, Poll, Waker};
+
+    let (_client, _server, c, s) = pair(false, false).await?;
+    let data = packet(1024, false);
+    let mut stale = data.clone();
+    stale[20] = 0xa5;
+    let stale = Payload::parse(&stale)?;
+    assert_eq!(
+        quic::send_datagram_before(&c, stale, Instant::now()).await?,
+        DatagramAdmission::Expired,
+    );
+    for _ in 0..QUIC_DATAGRAM_QUEUE / data.len() {
+        if c.datagram_send_buffer_space() < data.len() {
+            break;
+        }
+        assert_eq!(
+            quic::send(&c, Payload::parse(&data)?).await?,
+            Delivery::Datagram
+        );
+    }
+    let remaining = c.datagram_send_buffer_space();
+    assert!(remaining < data.len());
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut admission = std::pin::pin!(quic::send_datagram_before(&c, stale, deadline));
+    assert!(matches!(
+        admission
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    ));
+    // Keep the endpoint driver paused until the waiting packet's deadline.
+    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    assert_eq!(admission.await?, DatagramAdmission::Expired);
+    assert_eq!(c.datagram_send_buffer_space(), remaining);
+    assert_eq!(
+        timeout(Duration::from_secs(2), s.read_datagram())
+            .await??
+            .as_ref(),
+        data
+    );
+    let mut fresh = data.clone();
+    fresh[20] = 0x5a;
+    assert_eq!(
+        quic::send_datagram_before(
+            &c,
+            Payload::parse(&fresh)?,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .await?,
+        DatagramAdmission::Queued,
+    );
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let received = s.read_datagram().await?;
+            if received.as_ref() == fresh {
+                return Ok::<_, quinn::ConnectionError>(());
+            }
+            assert_eq!(received.as_ref(), data);
+        }
+    })
+    .await??;
+    assert!(
+        timeout(Duration::from_millis(50), s.accept_uni())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "reports loopback latency under concurrent bulk stream traffic"]
+async fn compare_short_packets_during_bulk_quic_traffic() -> Result<()> {
+    use axp_lab::quic::DatagramAdmission;
+    use std::cell::Cell;
+
+    const PROBES: usize = 64;
+    const BULK_PER_PROBE: usize = 16;
+    const PROBE_BYTES: usize = 64;
+    const CADENCE: Duration = Duration::from_millis(3);
+    const DEADLINE: Duration = Duration::from_millis(10);
+
+    for stream_probe in [false, true] {
+        let (_client, _server, client, server) = pair(false, false).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(PROBES);
+        let bulk_received = Cell::new(0);
+        let bulk = packet(ip::MTU, false);
+        let pump = quic::pump(
+            server,
+            |_| Ok(0),
+            |data| {
+                if data.len() == ip::MTU {
+                    assert_eq!(data, bulk);
+                    bulk_received.set(bulk_received.get() + 1);
+                } else {
+                    assert_eq!(data.len(), PROBE_BYTES);
+                    let mut expected = packet(PROBE_BYTES, false);
+                    expected[20] = data[20];
+                    assert_eq!(data, expected);
+                    tx.try_send((usize::from(data[20]), Instant::now()))
+                        .map_err(std::io::Error::other)?;
+                }
+                Ok(())
+            },
+        );
+        let bulk_send = async {
+            for _ in 0..PROBES {
+                for _ in 0..BULK_PER_PROBE {
+                    let mut stream = client.open_uni().await?;
+                    stream.write_all(&bulk).await?;
+                    stream.finish()?;
+                }
+                tokio::time::sleep(CADENCE).await;
+            }
+            Result::Ok(())
+        };
+        let probes = async {
+            let mut starts = Vec::with_capacity(PROBES);
+            let mut expired = 0;
+            for seq in 0..PROBES {
+                let mut data = packet(PROBE_BYTES, false);
+                data[20] = seq as u8;
+                let start = Instant::now();
+                starts.push(start);
+                if stream_probe {
+                    let mut stream = client.open_uni().await?;
+                    stream.write_all(&data).await?;
+                    stream.finish()?;
+                } else if quic::send_datagram_before(
+                    &client,
+                    Payload::parse(&data)?,
+                    start + DEADLINE,
+                )
+                .await?
+                    == DatagramAdmission::Expired
+                {
+                    expired += 1;
+                }
+                tokio::time::sleep(CADENCE).await;
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((starts, expired))
+        };
+        let compare = async {
+            let ((), (starts, expired)) = tokio::try_join!(bulk_send, probes)?;
+            let mut samples = Vec::with_capacity(PROBES);
+            let mut seen = [false; PROBES];
+            let drain = async {
+                while bulk_received.get() < PROBES * BULK_PER_PROBE
+                    || samples.len() < PROBES - expired
+                {
+                    while let Ok((seq, received)) = rx.try_recv() {
+                        assert!(!seen[seq], "duplicate control packet {seq}");
+                        seen[seq] = true;
+                        samples.push(received.duration_since(starts[seq]));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let _ = timeout(Duration::from_secs(1), drain).await;
+            assert_eq!(bulk_received.get(), PROBES * BULK_PER_PROBE);
+            assert!(!samples.is_empty());
+            if stream_probe {
+                assert_eq!(samples.len(), PROBES);
+            }
+            let received = samples.len();
+            let [_, p95, _] = latency_percentiles(&mut samples);
+            let mode = if stream_probe { "stream" } else { "datagram" };
+            println!(
+                "AXP_SHORT_PACKET mode={mode} probes={PROBES} received={received} expired={expired} bulk_packets={} p95_us={}",
+                bulk_received.get(),
+                p95.as_micros()
+            );
+            Result::Ok(())
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                result = pump => result,
+                result = compare => result,
+            }
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn untrusted_peers_are_rejected() {
     for (c, s) in [(true, false), (false, true)] {
         let error = timeout(Duration::from_secs(6), pair(c, s))

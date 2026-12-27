@@ -108,6 +108,16 @@ jobs:
         run: cargo +stable build --release --locked
       - name: Report QUIC delivery order and latency under queue pressure
         run: cargo +stable test --locked --test quic -- overloaded_quic_delivery_order --exact --nocapture
+      - name: Measure short QUIC packets during bulk stream traffic
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable test --release --locked --test quic compare_short_packets_during_bulk_quic_traffic -- --ignored --exact --nocapture |
+            tee target/short-packet-latency.txt
+          test "$(grep -c '^AXP_SHORT_PACKET ' target/short-packet-latency.txt)" -eq 2
+          while IFS= read -r row; do
+            printf '::notice title=Short QUIC packet latency::%s\n' "$row"
+          done < <(grep '^AXP_SHORT_PACKET ' target/short-packet-latency.txt)
       - name: Measure concurrent QUIC sessions across six cycles
         timeout-minutes: 4
         run: cargo +stable test --locked --lib -- resources::tunnel_load::concurrent_quic_cycles --ignored --exact --nocapture

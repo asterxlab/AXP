@@ -66,6 +66,12 @@ The sender drops packets above this limit or the current path limit, and drops
 packets when the DATAGRAM queue cannot admit them. A stream in this mode closes
 the session. Existing QUIC profiles continue to negotiate `axp-ip-quic/0.1`.
 
+Rust applications using `axp_lab::quic::send_datagram_before` can pass a
+local monotonic deadline for admission to the QUIC DATAGRAM queue.
+`Expired` means the packet was never queued. `Queued` confirms local
+admission. Once admitted, a DATAGRAM is subject to the usual QUIC loss and
+reordering behavior. The deadline covers local admission only.
+
 TCP connection setup and the TLS handshake each have a five-second budget.
 Managed clients check for cancellation between TLS socket operations with
 a 200 ms socket timeout. An outstanding TCP connect can still wait for its

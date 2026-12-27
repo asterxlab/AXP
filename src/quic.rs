@@ -332,6 +332,48 @@ pub async fn send(conn: &Connection, payload: Payload<'_>) -> Result<Delivery> {
     send_stream(conn, payload.bytes()).await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatagramAdmission {
+    Queued,
+    Expired,
+}
+
+/// Wait for DATAGRAM queue space up to a sender-local deadline.
+///
+/// Checks the deadline before each admission attempt. `Expired` leaves the
+/// packet unqueued. Once queued, QUIC's ordinary DATAGRAM semantics apply.
+pub async fn send_datagram_before(
+    conn: &Connection,
+    payload: Payload<'_>,
+    deadline: Instant,
+) -> Result<DatagramAdmission> {
+    if Instant::now() >= deadline {
+        return Ok(DatagramAdmission::Expired);
+    }
+    if datagram_only(conn) && !datagram_packet(payload) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid AXP DATAGRAM-only packet",
+        )
+        .into());
+    }
+
+    let mut send = std::pin::pin!(conn.send_datagram_wait(payload.bytes().to_vec().into()));
+    let admission = std::future::poll_fn(|cx| {
+        if Instant::now() >= deadline {
+            return std::task::Poll::Ready(Ok(DatagramAdmission::Expired));
+        }
+        send.as_mut()
+            .poll(cx)
+            .map(|result| result.map(|()| DatagramAdmission::Queued))
+    });
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(deadline.into()) => Ok(DatagramAdmission::Expired),
+        result = admission => Ok(result?),
+    }
+}
+
 fn datagram_packet(payload: Payload<'_>) -> bool {
     matches!(payload, Payload::V4(_)) && payload.bytes().len() <= DATAGRAM_MTU
 }
