@@ -108,23 +108,69 @@ fn verify_quic_session(conn: &quinn::Connection, leaf: &CertificateDer<'_>) -> R
     Ok(())
 }
 
+const IPV4: &[u8] = &[
+    0x45, 0, 0, 20, 0, 0, 0, 0, 64, 59, 0xf6, 0xab, 192, 0, 2, 1, 192, 0, 2, 2,
+];
+const IPV6: &[u8] = &[
+    0x60, 0, 0, 0, 0, 0, 59, 64, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x20, 1,
+    0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+];
+
+fn quic_fixture(dir: &Path) -> Result<Command> {
+    let binary = std::env::var_os("AXP_OPENSSL_QUIC_SERVER")
+        .ok_or("AXP_OPENSSL_QUIC_SERVER must identify the OpenSSL QUIC peer fixture")?;
+    let mut command = Command::new(Path::new(&binary).canonicalize()?);
+    command
+        .current_dir(dir)
+        .arg(std::str::from_utf8(axp_core::ip::quic::ALPN)?);
+    Ok(command)
+}
+
+async fn exchange_ip(conn: &quinn::Connection, serving: bool) -> Result<()> {
+    use axp_core::ip::quic::{Delivery, Payload};
+
+    async fn send(conn: &quinn::Connection, packet: &[u8]) -> Result<()> {
+        assert_eq!(
+            quic::send(conn, Payload::parse(packet)?).await?,
+            Delivery::UniStream
+        );
+        Ok(())
+    }
+
+    async fn receive(conn: &quinn::Connection, packet: &[u8]) -> Result<()> {
+        let frame = conn.accept_uni().await?.read_to_end(packet.len()).await?;
+        assert_eq!(Payload::parse(&frame)?.bytes(), packet);
+        Ok(())
+    }
+
+    for packet in [IPV4, IPV6] {
+        if serving {
+            receive(conn, packet).await?;
+            send(conn, packet).await?;
+        } else {
+            send(conn, packet).await?;
+            receive(conn, packet).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_quic_peer(process: &mut OpenSslProcess) -> Result<()> {
+    loop {
+        if let Some(status) = process.0.try_wait()? {
+            assert!(status.success(), "OpenSSL QUIC peer failed: {status}");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn verify_quic_server(
     dir: &Path,
     client: Arc<ClientConfig>,
     server_cert: &CertificateDer<'_>,
 ) -> Result<()> {
-    use axp_core::ip::quic::{Delivery, Payload};
-
-    let binary = std::env::var_os("AXP_OPENSSL_QUIC_SERVER")
-        .ok_or("AXP_OPENSSL_QUIC_SERVER must identify the OpenSSL test fixture")?;
-    let binary = Path::new(&binary).canonicalize()?;
-    let mut process = OpenSslProcess(
-        Command::new(binary)
-            .current_dir(dir)
-            .arg(std::str::from_utf8(axp_core::ip::quic::ALPN)?)
-            .stdout(Stdio::piped())
-            .spawn()?,
-    );
+    let mut process = OpenSslProcess(quic_fixture(dir)?.stdout(Stdio::piped()).spawn()?);
     let stdout = process
         .0
         .stdout
@@ -140,25 +186,9 @@ async fn verify_quic_server(
         let address = ([127, 0, 0, 1], port.await??).into();
         let conn = endpoint.connect(address, "server.axp.test")?.await?;
         verify_quic_session(&conn, server_cert)?;
-        let packet = [
-            0x45, 0, 0, 20, 0, 0, 0, 0, 64, 59, 0xf6, 0xab, 192, 0, 2, 1, 192, 0, 2, 2,
-        ];
-        assert_eq!(
-            quic::send(&conn, Payload::parse(&packet)?).await?,
-            Delivery::UniStream
-        );
-        let reply = conn.accept_uni().await?.read_to_end(packet.len()).await?;
-        assert_eq!(Payload::parse(&reply)?.bytes(), packet);
+        exchange_ip(&conn, false).await?;
         conn.close(0u32.into(), b"");
-        // Keep driving the endpoint while the peer receives CONNECTION_CLOSE.
-        loop {
-            if let Some(status) = process.0.try_wait()? {
-                assert!(status.success(), "OpenSSL QUIC server failed: {status}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        Result::Ok(())
+        wait_for_quic_peer(&mut process).await
     })
     .await??;
     Ok(())
@@ -169,66 +199,12 @@ async fn verify_quic_client(
     server: Arc<rustls::ServerConfig>,
     client_cert: &CertificateDer<'_>,
 ) -> Result<()> {
-    const REQUEST: &[u8] = b"AXP QUIC request\n";
-    const RESPONSE: &[u8] = b"AXP QUIC response\n";
-    let mut config = quic::server_config(server)?;
-    // The OpenSSL CLI uses a single bidirectional stream for stdin and stdout.
-    // Keep the AXP TLS configuration and ALPN for this handshake fixture.
-    let mut transport = quinn::TransportConfig::default();
-    transport.max_concurrent_bidi_streams(1u32.into());
-    config.transport_config(Arc::new(transport));
-    let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse()?)?;
-    let alpn = std::str::from_utf8(axp_core::ip::quic::ALPN)?;
+    let endpoint = quic::server("127.0.0.1:0".parse()?, server)?;
     let mut process = OpenSslProcess(
-        openssl(dir)
-            .args([
-                "s_client",
-                "-connect",
-                &endpoint.local_addr()?.to_string(),
-                "-quic",
-                "-alpn",
-                alpn,
-            ])
-            .args([
-                "-groups",
-                "X25519MLKEM768",
-                "-sigalgs",
-                "mldsa65",
-                "-CAfile",
-                "ca.pem",
-                "-no-CApath",
-                "-no-CAstore",
-                "-verify_return_error",
-                "-servername",
-                "server.axp.test",
-                "-verify_hostname",
-                "server.axp.test",
-                "-cert",
-                "client.pem",
-                "-key",
-                "client-key.pem",
-                "-quiet",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+        quic_fixture(dir)?
+            .arg(endpoint.local_addr()?.port().to_string())
             .spawn()?,
     );
-    process
-        .0
-        .stdin
-        .as_mut()
-        .ok_or("missing QUIC client stdin")?
-        .write_all(REQUEST)?;
-    let mut stdout = process
-        .0
-        .stdout
-        .take()
-        .ok_or("missing QUIC client stdout")?;
-    let reply = tokio::task::spawn_blocking(move || {
-        let mut bytes = [0; RESPONSE.len()];
-        stdout.read_exact(&mut bytes)?;
-        std::io::Result::Ok(bytes)
-    });
     tokio::time::timeout(IO_TIMEOUT, async {
         let conn = endpoint
             .accept()
@@ -236,14 +212,8 @@ async fn verify_quic_client(
             .ok_or("AXP QUIC endpoint closed")?
             .await?;
         verify_quic_session(&conn, client_cert)?;
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let mut request = [0; REQUEST.len()];
-        recv.read_exact(&mut request).await?;
-        assert_eq!(&request, REQUEST);
-        send.write_all(RESPONSE).await?;
-        send.finish()?;
-        assert_eq!(&reply.await??, RESPONSE);
-        Result::Ok(())
+        exchange_ip(&conn, true).await?;
+        wait_for_quic_peer(&mut process).await
     })
     .await??;
     Ok(())
@@ -436,7 +406,7 @@ async fn openssl_mldsa_mutual_tls_with_axp() -> Result<()> {
     verify_quic_client(&dir.0, server, &client_cert).await?;
     verify_quic_server(&dir.0, client, &server_cert).await?;
     println!(
-        "AXP_OPENSSL_INTEROP transport=quic algorithm=ML_DSA_65 group=X25519MLKEM768 roles=both"
+        "AXP_OPENSSL_INTEROP transport=quic algorithm=ML_DSA_65 group=X25519MLKEM768 roles=both delivery=unidirectional_stream packets=ipv4,ipv6"
     );
     Ok(())
 }
