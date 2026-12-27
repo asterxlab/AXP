@@ -239,7 +239,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid handoff journal")
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -261,7 +261,7 @@ mod tests {
             drop(inherited);
             reopened.map(drop)
         })();
-        let cleanup = fs::remove_file(path);
+        let cleanup = std::fs::remove_file(path);
         result.and(cleanup)
     }
 }
