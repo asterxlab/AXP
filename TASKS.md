@@ -51,6 +51,8 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)
 
+Bộ chạy pilot tách dừng, tiếp tục và đối chiếu journal thành ba lệnh có kết quả JSON. Trên Windows x64 cục bộ, bộ chạy dừng ở 16.384 byte, từ chối tệp bị thay đổi trước khi gửi tiếp và kiểm tra SHA-256 của đủ 34.387 byte sau khi khởi động lại tiến trình máy chủ. CI tại `e6c5756` dùng bộ chạy trên Windows client với Linux VM server và đối chiếu đủ tệp trong cả hai chiều. Còn chạy trên nhóm thiết bị riêng. [Bộ chạy](.github/handoff_pilot.py) · [CI](https://github.com/asterxlab/AXP/actions/runs/52236775585)
+
 CLI `axp-handoff-upload` nhận `--exchange-timeout-ms MS` khi tải lên và khi đọc `--status`. Các phiên kết nối lại dùng cùng cấu hình thời hạn, với ngân sách riêng cho thiết lập TCP và TLS. [CLI](src/bin/axp-handoff-upload.rs)
 
 Tại `eb37be8`, CLI thêm `--output jsonl` để đọc checkpoint và tiến độ tự động. Windows client trong CI phân tích từng sự kiện JSON trước và sau khi khởi động lại Linux server, rồi đối chiếu SHA-256 của tệp hoàn chỉnh. Ca Windows x64 cục bộ đối chiếu cả đầu ra văn bản lẫn JSONL. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/52234647824)
