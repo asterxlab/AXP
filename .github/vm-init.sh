@@ -20,6 +20,15 @@ if [ -f /windows-handoff ]; then
         axp-handoff-server serve /identity 10.0.2.15:9395 "$job" /tmp/handoff.journal &
         pid=$!
         read -r command < /dev/ttyS0
+        test "$command" = restart
+        kill "$pid"
+        wait "$pid" || true
+        test "$(axp-handoff-server status "$job" /tmp/handoff.journal)" = \
+            "STATUS generation=1 committed_bytes=16384"
+        echo "HANDOFF_RESTART linux-server"
+        axp-handoff-server serve /identity 10.0.2.15:9395 "$job" /tmp/handoff.journal &
+        pid=$!
+        read -r command < /dev/ttyS0
         test "$command" = export
         kill "$pid"
         wait "$pid" || true
@@ -27,10 +36,19 @@ if [ -f /windows-handoff ]; then
         echo "HANDOFF_DIGEST $(sha256sum /tmp/handoff.out | cut -d ' ' -f1)"
     else
         endpoint="10.0.2.2:$(cat /host-port)"
-        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin --max-chunks 1
-        status=$(axp-handoff-upload /identity "$endpoint" axp.test "$job" --status)
+        upload() {
+            axp-handoff-upload /identity "$endpoint" axp.test "$job" "$@" --exchange-timeout-ms 3000
+        }
+        echo "WAIT windows-handoff-start"
+        read -r command < /dev/ttyS0
+        test "$command" = start
+        upload /source.bin --max-chunks 1
+        echo "WAIT windows-handoff-restart"
+        read -r command < /dev/ttyS0
+        test "$command" = resume
+        status=$(upload --status)
         test "$status" = "STATUS generation=1 committed_bytes=16384"
-        axp-handoff-upload /identity "$endpoint" axp.test "$job" /source.bin
+        upload /source.bin
     fi
     echo "PASS $role windows-handoff"
     while :; do sleep 1; done

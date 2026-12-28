@@ -57,7 +57,7 @@ jobs:
           $install = Start-Process -FilePath $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "QEMU installation failed ($($install.ExitCode))" }
       - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
-      - name: Verify both application handoff roles
+      - name: Verify application handoff after server restart in both roles
         shell: pwsh
         timeout-minutes: 6
         run: |
@@ -65,6 +65,8 @@ jobs:
           & $qemu --version
           python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest 2>&1 | Tee-Object target/handoff-cross-os.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $rows = @(Select-String -LiteralPath target/handoff-cross-os.log -Pattern '^HANDOFF .* bytes=34387 sha256=[0-9a-f]{64}$')
-          if ($rows.Count -ne 2) { throw 'Expected both application handoff roles' }
-          foreach ($row in $rows) { Write-Output "::notice title=Cross-OS application handoff::$($row.Line)" }
+          foreach ($role in 'windows-client linux-server', 'linux-client windows-server') {
+            $rows = @(Select-String -LiteralPath target/handoff-cross-os.log -Pattern "^HANDOFF $role restart=verified bytes=34387 sha256=[0-9a-f]{64}$")
+            if ($rows.Count -ne 1) { throw "Expected one post-restart result for $role" }
+            Write-Output "::notice title=Cross-OS application handoff::$($rows[0].Line)"
+          }

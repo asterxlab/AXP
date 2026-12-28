@@ -59,11 +59,11 @@ def running(args, log):
             print(log.read_text(errors="replace")[-5000:], flush=True)
 
 
-def wait_for(process, log, marker):
+def wait_for(process, log, marker, occurrences=1):
     deadline = time.monotonic() + 130
     while time.monotonic() < deadline:
         result = log.read_text(errors="replace")
-        if marker in result:
+        if result.count(marker) >= occurrences:
             return result
         if process.poll() is not None or "GUEST_FAILED" in result:
             raise RuntimeError(f"process exited before {marker!r}")
@@ -97,36 +97,59 @@ def main(qemu, base):
         source.write_bytes(SOURCE)
 
         port = free_port()
-        upload = command("handoff-upload", client, f"127.0.0.1:{port}", "axp.test", JOB, source)
+        uploader = command("handoff-upload", client, f"127.0.0.1:{port}", "axp.test", JOB)
+        deadline = ("--exchange-timeout-ms", "3000")
+        checkpoint = "STATUS generation=1 committed_bytes=16384"
         with boot(qemu, base, root, "server", server, port) as guest:
             log = root / "guest-server.log"
             wait_for(guest, log, "READY 10.0.2.15:9395")
-            paused = sp.check_output([*upload, "--max-chunks", "1"], timeout=15, text=True)
+            paused = sp.check_output([*uploader, source, "--max-chunks", "1", *deadline],
+                                     timeout=15, text=True)
             assert "PAUSED committed_bytes=16384" in paused, paused
-            status = sp.check_output([*upload[:-1], "--status"], timeout=15, text=True)
-            assert status.strip() == "STATUS generation=1 committed_bytes=16384", status
-            resumed = sp.check_output(upload, timeout=15, text=True)
-            assert "STATUS generation=1 committed_bytes=16384" in resumed, resumed
+            guest.stdin.write(b"restart\n")
+            guest.stdin.flush()
+            wait_for(guest, log, "HANDOFF_RESTART linux-server")
+            wait_for(guest, log, "READY 10.0.2.15:9395", occurrences=2)
+            status = sp.check_output([*uploader, "--status", *deadline], timeout=15, text=True)
+            assert status.strip() == checkpoint, status
+            resumed = sp.check_output([*uploader, source, *deadline], timeout=15, text=True)
+            assert checkpoint in resumed, resumed
             assert f"COMPLETE committed_bytes={len(SOURCE)}" in resumed, resumed
             guest.stdin.write(b"export\n")
             guest.stdin.flush()
             result = wait_for(guest, log, "PASS server windows-handoff")
             assert f"HANDOFF_DIGEST {DIGEST}" in result, result
-        print(f"HANDOFF windows-client linux-server bytes={len(SOURCE)} sha256={DIGEST}")
+        print(f"HANDOFF windows-client linux-server restart=verified bytes={len(SOURCE)} sha256={DIGEST}")
 
         journal = root / "windows.journal"
         sp.run(command("handoff-server", "init", JOB, journal), check=True, timeout=10)
         port = free_port()
-        log = root / "windows-server.log"
-        with running(command("handoff-server", "serve", server, f"127.0.0.1:{port}", JOB, journal), log) as host:
-            wait_for(host, log, f"READY 127.0.0.1:{port}")
-            with boot(qemu, base, root, "client", client, port) as guest:
-                result = wait_for(guest, root / "guest-client.log", "PASS client windows-handoff")
-                assert "STATUS generation=1 committed_bytes=16384" in result, result
+        endpoint = f"127.0.0.1:{port}"
+        serve = command("handoff-server", "serve", server, endpoint, JOB, journal)
+        with boot(qemu, base, root, "client", client, port) as guest:
+            guest_log = root / "guest-client.log"
+            log = root / "windows-server.log"
+            with running(serve, log) as host:
+                wait_for(host, log, f"READY {endpoint}")
+                wait_for(guest, guest_log, "WAIT windows-handoff-start")
+                guest.stdin.write(b"start\n")
+                guest.stdin.flush()
+                result = wait_for(guest, guest_log, "WAIT windows-handoff-restart")
+                assert "PAUSED committed_bytes=16384" in result, result
+            status = sp.check_output(command("handoff-server", "status", JOB, journal),
+                                     timeout=10, text=True)
+            assert status.strip() == checkpoint, status
+            log = root / "windows-server-restarted.log"
+            with running(serve, log) as host:
+                wait_for(host, log, f"READY {endpoint}")
+                guest.stdin.write(b"resume\n")
+                guest.stdin.flush()
+                result = wait_for(guest, guest_log, "PASS client windows-handoff")
+                assert checkpoint in result, result
                 assert f"COMPLETE committed_bytes={len(SOURCE)}" in result, result
         output = sp.check_output(command("handoff-server", "export", JOB, journal), timeout=10)
         assert output == SOURCE
-        print(f"HANDOFF linux-client windows-server bytes={len(output)} sha256={DIGEST}")
+        print(f"HANDOFF linux-client windows-server restart=verified bytes={len(output)} sha256={DIGEST}")
 
 
 if __name__ == "__main__":
