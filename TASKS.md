@@ -53,6 +53,8 @@ SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc ph
 
 CLI `axp-handoff-upload` nhận `--exchange-timeout-ms MS` khi tải lên và khi đọc `--status`. Các phiên kết nối lại dùng cùng cấu hình thời hạn, với ngân sách riêng cho thiết lập TCP và TLS. [CLI](src/bin/axp-handoff-upload.rs)
 
+Tại `e41f217`, Windows x64 và máy ảo Linux x64 đổi vai client/server qua mTLS. Mỗi chiều dừng tải sau 16.384 byte, khởi động lại tiến trình máy chủ trên cùng journal, đọc đúng checkpoint rồi tiếp tục đến 34.387 byte. Các lệnh tải lên và đọc checkpoint đặt thời hạn trao đổi 3.000 ms. SHA-256 của dữ liệu xuất từ journal khớp tệp nguồn ở cả hai vai trò. Phạm vi là Windows host và một Linux guest trên cùng runner. Còn triển khai thử trên nhóm thiết bị. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/52207727027/job/161444500454)
+
 Client mẫu `axp-handoff-upload` gửi tệp theo khối tối đa 16 KiB. Khi mất phản hồi, chạy lại với cùng job đã được máy chủ cấp quyền và cùng tệp bất biến. Bài tích hợp chạy hai tiến trình client liên tiếp, cắt kết nối sau khi kho lưu khối đầu rồi kiểm tra toàn bộ byte sau khi gửi tiếp. [Client mẫu](src/bin/axp-handoff-upload.rs) · [Bài tích hợp](tests/handoff.rs)
 
 Máy chủ mẫu `axp-handoff-server` tạo, mở lại và xuất journal của một job. Một chứng chỉ client đã ghim được phép dùng job, mỗi lần chỉ có một phiên. Bài tích hợp khởi động lại tiến trình máy chủ, gửi tiếp qua CLI và đối chiếu nội dung journal đã xuất. [Chạy thử](README.md#try-an-application-handoff) · [Máy chủ mẫu](src/bin/axp-handoff-server.rs)
