@@ -1,6 +1,10 @@
 name: AXP post-quantum release evidence
 
 on:
+  workflow_run:
+    workflows: [AXP Lab endurance]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       candidate:
@@ -14,7 +18,12 @@ permissions:
 
 jobs:
   evidence:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.display_title == 'AXP Lab soak · hybrid-1h' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -24,7 +33,7 @@ jobs:
           persist-credentials: false
       - name: Check candidate and collect CI evidence
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.candidate }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
