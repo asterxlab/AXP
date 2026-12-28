@@ -23,10 +23,13 @@ const SUBPROTOCOL: &str = "axp-ip.0.1";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
 axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
+axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
+axp websocket probe IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
 Use --host to set the HTTP Host header for virtual-host routing. SERVER_NAME controls TLS verification.\n\
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
-Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.";
+Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.\n\
+The probe exchanges synthetic IPv4 packets with the one-session mTLS echo-server.";
 
 fn checked_path(path: &str) -> Result<&str> {
     let valid_segment = |segment: &str| {
@@ -263,18 +266,7 @@ where
         wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
         if sending {
             if input.fill_buf()?.is_empty() {
-                wire.get_mut().sock.deadline = Instant::now() + ip::session::Shutdown::BUDGET;
-                wire.close(None)?;
-                loop {
-                    match wire.read() {
-                        Ok(Message::Close(_)) | Err(Error::ConnectionClosed) => return Ok(()),
-                        Err(error) => return Err(error.into()),
-                        Ok(Message::Binary(_) | Message::Text(_)) => {
-                            return Err("data after AXP WebSocket close".into());
-                        }
-                        Ok(_) => {}
-                    }
-                }
+                return close(&mut wire);
             }
             let data = ip::receive(input)?;
             wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
@@ -302,6 +294,90 @@ where
     }
 }
 
+fn close<C>(wire: &mut WebSocket<StreamOwned<C, TimedSocket>>) -> Result<()>
+where
+    StreamOwned<C, TimedSocket>: Read + Write,
+{
+    wire.get_mut().sock.deadline = Instant::now() + ip::session::Shutdown::BUDGET;
+    wire.close(None)?;
+    loop {
+        match wire.read() {
+            Ok(Message::Close(_)) | Err(Error::ConnectionClosed) => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(Message::Binary(_) | Message::Text(_)) => {
+                return Err("data after AXP WebSocket close".into());
+            }
+            Ok(_) => {}
+        }
+    }
+}
+
+fn echo(mut wire: WebSocket<StreamOwned<ServerConnection, TimedSocket>>) -> Result<()> {
+    loop {
+        wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+        loop {
+            match wire.read()? {
+                Message::Binary(data) => {
+                    ip::Packet::parse(&data)?;
+                    wire.send(Message::Binary(data))?;
+                    break;
+                }
+                Message::Close(_) => {
+                    return match wire.flush() {
+                        Ok(()) | Err(Error::ConnectionClosed) => Ok(()),
+                        Err(error) => Err(error.into()),
+                    };
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return Err("AXP WebSocket expects a binary IP packet".into()),
+            }
+        }
+    }
+}
+
+fn probe(
+    mut wire: WebSocket<StreamOwned<ClientConnection, TimedSocket>>,
+    setup: Duration,
+) -> Result<()> {
+    const SAMPLES: usize = 200;
+    const WARMUP: usize = 20;
+    let mut results = Vec::new();
+    for size in [96, ip::MTU] {
+        let mut data = vec![0; size];
+        data[0] = 0x45;
+        data[2..4].copy_from_slice(&(size as u16).to_be_bytes());
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for index in 0..SAMPLES + WARMUP {
+            data[20..22].copy_from_slice(&(index as u16).to_be_bytes());
+            let message = Message::Binary(data.clone().into());
+            let started = Instant::now();
+            wire.get_mut().sock.deadline = started + TIMEOUT;
+            wire.send(message)?;
+            loop {
+                match wire.read()? {
+                    Message::Binary(reply) if reply.as_ref() == data.as_slice() => break,
+                    Message::Ping(_) | Message::Pong(_) => {}
+                    _ => return Err("AXP WebSocket probe expected matching binary echo".into()),
+                }
+            }
+            if index >= WARMUP {
+                samples.push(started.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1];
+        results.push((size, percentile(50), percentile(95), percentile(99)));
+    }
+    close(&mut wire)?;
+    for (size, p50, p95, p99) in results {
+        println!(
+            "{{\"transport\":\"wss\",\"packet_bytes\":{size},\"samples\":{SAMPLES},\"setup_us\":{},\"p50_us\":{p50},\"p95_us\":{p95},\"p99_us\":{p99}}}",
+            setup.as_micros()
+        );
+    }
+    Ok(())
+}
+
 pub fn command(args: Vec<OsString>) -> Result<()> {
     if args == ["--help"] {
         println!("{HELP}");
@@ -312,20 +388,28 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     };
     let identity = Path::new(identity);
     let address = address.to_str().ok_or("invalid endpoint")?;
-    let options = parse_options(options, role == "client")?;
+    let client = role == "client" || role == "probe";
+    let options = parse_options(options, client)?;
     let path = options.path.unwrap_or(DEFAULT_PATH);
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     match role.to_str() {
-        Some("server") => {
+        Some("server" | "echo-server") => {
             let endpoint: SocketAddr = address.parse()?;
             let tls = tls::server(identity)?;
             let listener = TcpListener::bind(endpoint)?;
             eprintln!("READY {}", listener.local_addr()?);
             let wire = accept(listener.accept()?.0, path, tls)?;
-            bridge(wire, false, &mut input, &mut output)
+            if role == "echo-server" {
+                echo(wire)
+            } else {
+                bridge(
+                    wire,
+                    false,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                )
+            }
         }
-        Some("client") => {
+        Some("client" | "probe") => {
             let (addresses, default_name) = client_target(address)?;
             let name = options.server_name.unwrap_or(default_name);
             let (tls, _) = match options.server_ca {
@@ -334,8 +418,18 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
                 }
                 None => tls::tunnel_client(identity, None, name)?,
             };
+            let started = Instant::now();
             let wire = dial(&addresses, name, path, tls, options.host.as_ref())?;
-            bridge(wire, true, &mut input, &mut output)
+            if role == "probe" {
+                probe(wire, started.elapsed())
+            } else {
+                bridge(
+                    wire,
+                    true,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                )
+            }
         }
         _ => Err(HELP.into()),
     }

@@ -185,6 +185,12 @@ The [OpenSSL interoperability test](tests/openssl_interop.rs) verified ML-DSA-65
 
 ## Benchmarks
 
+### Measure a WebSocket route
+
+On a private test endpoint, start `axp websocket echo-server SERVER_IDENTITY IP:PORT --path=/pilot`. Run `axp websocket probe CLIENT_IDENTITY HOST:PORT SERVER_NAME --path=/pilot` with the paired client identity. The server handles one authenticated session. Restart it before each run and use a separate port for any load balancer health checks.
+
+The probe prints two JSON lines after a verified echo and clean close. It reports TCP/TLS/WebSocket setup time after DNS resolution and p50/p95/p99 round-trip time for 200 synthetic IPv4 packets each at 96 and 1,400 bytes, after 20 warmup packets per size. Run the same commands against the direct endpoint and a TCP passthrough endpoint to compare the two paths. Keep the identities, packet sizes and client device the same.
+
 ```sh
 cargo run --release --locked --bin axp-lab -- baseline
 cargo run --release --locked --bin axp-lab -- resilience
