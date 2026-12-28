@@ -45,6 +45,34 @@ ENDURANCE_JOBS = {
 HANDOFF_JOBS = {
     "handoff": {"Verify application handoff after server restart in both roles"}
 }
+ARTIFACT_NAMES = {
+    "compatibility.yml": tuple(f"package-{runner}" for runner in NATIVE_RUNNERS),
+    "pqc-lab.yml": tuple(f"pqc-lab-{runner}" for runner in NATIVE_RUNNERS),
+    "market-baseline.yml": tuple(f"market-baseline-{runner}" for runner in LINUX_RUNNERS),
+    "endurance.yml": ("hybrid-endurance-{id}-{run_attempt}",),
+}
+
+
+def artifact_evidence(workflow, run):
+    names = ARTIFACT_NAMES.get(workflow)
+    if names is None:
+        return {}
+    response = api(f"actions/runs/{run['id']}/artifacts?per_page=100")
+    if len(response["artifacts"]) != response["total_count"]:
+        raise ValueError("Incomplete artifact list")
+    by_name = {artifact["name"]: artifact for artifact in response["artifacts"]}
+    result = {}
+    for template in names:
+        name = template.format_map(run)
+        artifact = by_name.get(name)
+        if artifact is None:
+            result[name] = {"status": "missing"}
+        else:
+            result[name] = {
+                "status": "expired" if artifact["expired"] else "available",
+                "url": f"{run['html_url']}/artifacts/{artifact['id']}",
+            }
+    return result
 
 
 def require_steps(jobs, required):
@@ -87,9 +115,10 @@ def check(workflow, commit, required=None, event=None, title=None):
             verify(run, commit, jobs, open_issues())
         else:
             require_steps(jobs, required)
+        artifacts = artifact_evidence(workflow, run)
     except ValueError as error:
         return {**result, "status": "failed", "detail": str(error)}
-    return {**result, "status": "passed"}
+    return {**result, "status": "passed", "artifacts": artifacts}
 
 
 def main():

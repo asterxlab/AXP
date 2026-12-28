@@ -56,6 +56,9 @@ jobs:
             printf '| Check | Status | Run |\n| --- | --- | --- |\n'
             jq -r '.checks | to_entries[] |
               "| \(.key) | \(.value.status) | \(if .value.run_id then "[\(.value.run_id)](\(.value.url))" else "—" end) |"' "$report"
+            printf '\n### Packages and measurement files\n\n'
+            jq -r '.checks[].artifacts // {} | to_entries[] |
+              "- \(if .value.url then "[\(.key)](\(.value.url))" else .key end) — \(.value.status)"' "$report"
             printf '\n### Evidence to provide separately\n\n'
             jq -r '.requires_separate_evidence[] | "- " + .' "$report"
           } >> "$GITHUB_STEP_SUMMARY"
