@@ -56,7 +56,7 @@ jobs:
           # A core MSYS2 update can end the shell before the remaining packages
           # are installed. Complete the upgrade from a fresh shell.
           & $bash -lc 'pacman -Syu --noconfirm'
-          & $bash -lc 'pacman -Syu --needed --noconfirm mingw-w64-ucrt-x86_64-qemu'
+          & $bash -lc 'pacman -Syu --needed --noconfirm mingw-w64-ucrt-x86_64-qemu mingw-w64-ucrt-x86_64-ncurses'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qemu = 'C:\msys64\ucrt64\bin\qemu-system-x86_64.exe'
           & $qemu --version

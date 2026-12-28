@@ -66,6 +66,16 @@ def load_receipt(args, phase):
     receipt = json.loads(args.receipt.read_text(encoding="utf-8-sig"))
     if not isinstance(receipt, dict) or (receipt.get("phase"), receipt.get("job")) != (phase, args.job):
         raise ValueError(f"expected a {phase} receipt for this job")
+    size = receipt.get("bytes")
+    digest = receipt.get("sha256")
+    if (
+        not isinstance(size, int) or size <= CHUNK_BYTES
+        or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        raise ValueError("receipt has invalid source byte count or SHA-256")
+    expected = event("paused", 1, CHUNK_BYTES) if phase == "pause" else event("complete", 2, size)
+    if receipt.get("checkpoint") != expected:
+        raise ValueError(f"receipt checkpoint does not match the {phase} phase")
     return receipt
 
 
@@ -116,7 +126,7 @@ def main():
     args.job = args.job.lower()
     try:
         result = verify_journal(args) if args.phase == "verify" else client_phase(args)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Pilot {args.phase} failed: {error}")
     print(json.dumps({**result, "phase": args.phase, "job": args.job,
                       "system": platform.system(), "machine": platform.machine()}))

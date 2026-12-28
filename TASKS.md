@@ -65,6 +65,8 @@ Bộ chạy pilot tách dừng, tiếp tục và đối chiếu journal thành b
 
 Gói Windows x64 của ứng viên `7e29455` đã chạy trên máy Windows ngoài CI sau khi đối chiếu SHA-256 của archive. Pilot loopback khôi phục và xuất đủ 34.387 byte đúng SHA-256. Cùng gói này, WSS chuyển đúng một gói IPv4 96 byte mỗi chiều và đóng phiên sạch trên loopback. [Gói Compatibility](https://github.com/asterxlab/AXP/actions/runs/52256660229/artifacts/18034586532)
 
+Trên máy Windows ngoài CI, bộ chạy nhận `--bin-dir` để dùng gói Windows x64 đã xác minh chữ ký diễn tập của `948754b` cùng Linux guest dựng từ đúng SHA. Với QEMU 11.2.0, cả hai vai trò tiếp tục sau khi khởi động lại máy chủ tại 16.384 byte và xuất đủ 34.387 byte có cùng SHA-256. Bộ chạy từ chối receipt sai job, kích thước, digest hoặc checkpoint. Pilot vẫn cần bằng chứng từ thiết bị riêng. [Gói Windows](https://github.com/asterxlab/AXP/actions/runs/52309816917/artifacts/18054918453) · [Linux guest](https://github.com/asterxlab/AXP/actions/runs/52260129921/artifacts/18035736958) · [Bộ chạy](.github/windows-handoff-guest.py)
+
 CLI `axp-handoff-upload` nhận `--exchange-timeout-ms MS` khi tải lên và khi đọc `--status`. Các phiên kết nối lại dùng cùng cấu hình thời hạn, với ngân sách riêng cho thiết lập TCP và TLS. [CLI](src/bin/axp-handoff-upload.rs)
 
 Tại `eb37be8`, CLI thêm `--output jsonl` để đọc checkpoint và tiến độ tự động. Windows client trong CI phân tích từng sự kiện JSON trước và sau khi khởi động lại Linux server, rồi đối chiếu SHA-256 của tệp hoàn chỉnh. Ca Windows x64 cục bộ đối chiếu cả đầu ra văn bản lẫn JSONL. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/52234647824)

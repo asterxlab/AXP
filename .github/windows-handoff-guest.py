@@ -1,5 +1,6 @@
 """Run the native Windows handoff tools against one private Linux guest."""
 
+import argparse
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -14,11 +15,6 @@ import time
 JOB = "01010101010101010101010101010101"
 SOURCE = bytes(range(251)) * 137
 DIGEST = sha256(SOURCE).hexdigest()
-BIN = Path("target/release").resolve()
-
-
-def command(binary, *args):
-    return [BIN / ("axp-" + binary + ".exe"), *args]
 
 
 def free_port():
@@ -86,7 +82,10 @@ def boot(qemu, base, root, role, identity, port):
     ], root / f"guest-{role}.log")
 
 
-def main(qemu, base):
+def main(qemu, base, bin_dir):
+    def command(binary, *args):
+        return [bin_dir / ("axp-" + binary + ".exe"), *args]
+
     with tempfile.TemporaryDirectory(prefix="axp-cross-os-") as directory:
         root = Path(directory)
         client, server = root / "client", root / "server"
@@ -159,4 +158,10 @@ def main(qemu, base):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("qemu", type=Path)
+    parser.add_argument("guest", type=Path, help="Directory containing kernel and guest.img")
+    parser.add_argument("--bin-dir", type=Path, default=Path("target/release"),
+                        help="Directory containing the native Windows AXP binaries")
+    args = parser.parse_args()
+    main(args.qemu.resolve(), args.guest.resolve(), args.bin_dir.resolve())
