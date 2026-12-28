@@ -223,13 +223,10 @@ The Lab header contains `AX` (two bytes), wire version (one), type (one), lane (
 
 The three [Compatibility runners](.github/workflows/compatibility.yml) build and test the workspace, exercise cross-version peers, and package the native binaries. Linux jobs cover isolated TUN networking and multi-peer behavior. Windows jobs cover Wintun operation. Download development packages from the artifacts of the exact tested run.
 
-Publishing to GitHub Releases is a separate, manually confirmed step. The workflow checks the tag, commit, compatibility results, retained package artifacts and release blockers. One runner attests the checksum manifest. The publishing runner downloads that artifact and verifies its attestation and archive checksums before publishing. To verify an attested release, download its archives, `SHA256SUMS` and `SHA256SUMS.sigstore.json` together. [Releases](https://github.com/asterxlab/AXP/releases) · [Release workflow](.github/workflows/release.yml)
+Publishing to GitHub Releases is a separate, manually confirmed step. The workflow checks the tag, commit, compatibility results, retained package artifacts and release blockers. One runner attests the checksum manifest. A second runner verifies the signed distribution before the publishing job can run. To verify a release locally, put all three archives, `SHA256SUMS` and `SHA256SUMS.sigstore.json` in one directory. Run the verifier from a trusted checkout with Python 3.11 or later and GitHub CLI on PATH. Supply the version without the `v` prefix and the full commit SHA of the approved release tag. [Releases](https://github.com/asterxlab/AXP/releases) · [Release workflow](.github/workflows/release.yml)
 
 ```sh
-tag=vX.Y.Z
-gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
-  --repo asterxlab/AXP --signer-workflow asterxlab/AXP/.github/workflows/release.yml \
-  --source-ref "refs/tags/$tag" && sha256sum --check --strict SHA256SUMS
+python .github/verify_release.py RELEASE_DIRECTORY VERSION FULL_COMMIT_SHA
 ```
 
 ## Roadmap

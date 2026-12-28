@@ -126,7 +126,7 @@ jobs:
           retention-days: 7
 
   verify:
-    needs: sign
+    needs: [gate, sign]
     permissions:
       contents: read
       attestations: read
@@ -136,20 +136,24 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Fetch the signed distribution from the signing runner
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign.outputs.artifact_id }}
           path: packages
       - name: Verify the signed manifest and packages
-        working-directory: packages
         shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
+          REHEARSAL: ${{ needs.gate.outputs.rehearsal }}
         run: |
           set -euo pipefail
-          gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
-            --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
-            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
-          sha256sum --check --strict SHA256SUMS
+          args=(packages "$PACKAGE_VERSION" "$GITHUB_SHA" --repo "$GH_REPO")
+          if [[ "$REHEARSAL" == true ]]; then args+=(--rehearsal); fi
+          python3 -B .github/verify_release.py "${args[@]}"
 
   publish:
     needs: [gate, sign, verify]

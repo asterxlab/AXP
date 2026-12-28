@@ -1,0 +1,67 @@
+"""Verify a complete AXP distribution using GitHub CLI and its signed manifest."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def verify(directory, repo, version, commit, rehearsal):
+    source_ref = "refs/heads/main" if rehearsal else f"refs/tags/v{version}"
+    subprocess.run(
+        [
+            "gh", "attestation", "verify", "SHA256SUMS",
+            "--bundle", "SHA256SUMS.sigstore.json",
+            "--repo", repo,
+            "--signer-workflow", f"{repo}/.github/workflows/release.yml",
+            "--source-ref", source_ref,
+            "--source-digest", commit,
+        ],
+        cwd=directory,
+        check=True,
+    )
+
+    base = f"axp-lab-{version}"
+    names = [
+        f"{base}-windows-x86_64.zip",
+        f"{base}-linux-x86_64.tar.gz",
+        f"{base}-linux-aarch64.tar.gz",
+    ]
+    if rehearsal:
+        names.append("REHEARSAL.txt")
+    manifest = (directory / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+    if len(manifest) != len(names):
+        raise ValueError("unexpected number of entries in SHA256SUMS")
+    for name, entry in zip(names, manifest, strict=True):
+        digest, separator, manifest_name = entry.partition("  ")
+        if not separator or manifest_name != name or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"expected a SHA-256 entry for {name}")
+        with (directory / name).open("rb") as archive:
+            actual = hashlib.file_digest(archive, "sha256").hexdigest()
+        if actual != digest:
+            raise ValueError(f"SHA-256 mismatch for {name}")
+        print(f"{name}: OK")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("version", help="Package version without the v prefix")
+    parser.add_argument("commit", help="Full trusted SHA of the signing workflow run")
+    parser.add_argument("--repo", default="asterxlab/AXP")
+    parser.add_argument("--rehearsal", action="store_true")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
+        parser.error("expected a version such as 0.21.0")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        parser.error("expected the full signing commit SHA")
+    try:
+        verify(args.directory, args.repo, args.version, args.commit, args.rehearsal)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Release verification failed: {error}")
+
+
+if __name__ == "__main__":
+    main()
