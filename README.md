@@ -253,6 +253,8 @@ With the server running, use `axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAM
 
 Append `--exchange-timeout-ms MS` to an upload or status command to set the deadline for each request and its reply. The default is 5,000 ms. Each reconnect uses the same deadline setting. TCP connection and TLS handshake have separate time limits.
 
+Use `--output jsonl` for automation. Each stdout line has an `event` (`status`, `committed`, `paused` or `complete`) and integer `generation` and `committed_bytes` fields. A status-only command emits one `status` event. An upload can emit another `status` after reconnecting and ends with `paused` or `complete` on success. Diagnostics go to stderr. Check the exit status for failures. The default output format is `text`.
+
 ## Tiếng Việt
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.

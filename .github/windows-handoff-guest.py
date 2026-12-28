@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+import json
 from pathlib import Path
 import socket
 import subprocess as sp
@@ -100,21 +101,30 @@ def main(qemu, base):
         uploader = command("handoff-upload", client, f"127.0.0.1:{port}", "axp.test", JOB)
         deadline = ("--exchange-timeout-ms", "3000")
         checkpoint = "STATUS generation=1 committed_bytes=16384"
+        def upload_events(*args):
+            output = sp.check_output([*uploader, *args, *deadline, "--output", "jsonl"],
+                                     timeout=15, text=True)
+            return [json.loads(line) for line in output.splitlines()]
+
+        def event(name, generation, committed_bytes):
+            return dict(event=name, generation=generation, committed_bytes=committed_bytes)
+
         with boot(qemu, base, root, "server", server, port) as guest:
             log = root / "guest-server.log"
             wait_for(guest, log, "READY 10.0.2.15:9395")
-            paused = sp.check_output([*uploader, source, "--max-chunks", "1", *deadline],
-                                     timeout=15, text=True)
-            assert "PAUSED committed_bytes=16384" in paused, paused
+            paused = upload_events(source, "--max-chunks", "1")
+            assert paused == [event("status", 0, 0), event("committed", 1, 16384),
+                              event("paused", 1, 16384)], paused
             guest.stdin.write(b"restart\n")
             guest.stdin.flush()
             wait_for(guest, log, "HANDOFF_RESTART linux-server")
             wait_for(guest, log, "READY 10.0.2.15:9395", occurrences=2)
-            status = sp.check_output([*uploader, "--status", *deadline], timeout=15, text=True)
-            assert status.strip() == checkpoint, status
-            resumed = sp.check_output([*uploader, source, *deadline], timeout=15, text=True)
-            assert checkpoint in resumed, resumed
-            assert f"COMPLETE committed_bytes={len(SOURCE)}" in resumed, resumed
+            status = upload_events("--status")
+            assert status == [event("status", 1, 16384)], status
+            resumed = upload_events(source)
+            assert resumed == [event("status", 1, 16384), event("committed", 2, 32768),
+                               event("committed", 2, len(SOURCE)),
+                               event("complete", 2, len(SOURCE))], resumed
             guest.stdin.write(b"export\n")
             guest.stdin.flush()
             result = wait_for(guest, log, "PASS server windows-handoff")

@@ -12,15 +12,50 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS]\n\
-axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS]\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl]\n\
+axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
-fn print_status(at: Checkpoint) {
-    println!(
-        "STATUS generation={} committed_bytes={}",
-        at.generation, at.committed_bytes
-    );
+#[derive(Clone, Copy, Default)]
+enum Output {
+    #[default]
+    Text,
+    JsonLines,
+}
+
+#[derive(Clone, Copy)]
+enum Event {
+    Status,
+    Committed,
+    Paused,
+    Complete,
+}
+
+impl Output {
+    fn emit(self, event: Event, at: Checkpoint) {
+        let Checkpoint {
+            generation,
+            committed_bytes,
+        } = at;
+        let label = match event {
+            Event::Status => "STATUS",
+            Event::Committed => "COMMITTED",
+            Event::Paused => "PAUSED",
+            Event::Complete => "COMPLETE",
+        };
+        match self {
+            Self::Text if matches!(event, Event::Status | Event::Committed) => {
+                println!("{label} generation={generation} committed_bytes={committed_bytes}");
+            }
+            Self::Text => println!("{label} committed_bytes={committed_bytes}"),
+            Self::JsonLines => {
+                let event = label.to_ascii_lowercase();
+                println!(
+                    "{{\"event\":\"{event}\",\"generation\":{generation},\"committed_bytes\":{committed_bytes}}}"
+                );
+            }
+        }
+    }
 }
 
 fn read_checkpoint(connect: impl FnOnce() -> Result<Client>) -> Result<(Client, Checkpoint)> {
@@ -75,6 +110,7 @@ fn run() -> Result<()> {
     let mut max_chunks = None;
     let mut resume_retries = None;
     let mut exchange_timeout = None;
+    let mut output = None;
     let mut options = options.chunks_exact(2);
     if !options.remainder().is_empty() {
         return Err(USAGE.into());
@@ -91,9 +127,17 @@ fn run() -> Result<()> {
                 let millis = option[1].parse::<NonZeroU64>()?.get();
                 exchange_timeout = Some(Duration::from_millis(millis));
             }
+            "--output" if output.is_none() => {
+                output = Some(match option[1].as_str() {
+                    "text" => Output::Text,
+                    "jsonl" => Output::JsonLines,
+                    _ => return Err(USAGE.into()),
+                });
+            }
             _ => return Err(USAGE.into()),
         }
     }
+    let output = output.unwrap_or_default();
     let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
     let connect = || match exchange_timeout {
         Some(timeout) => Client::connect_with_exchange_timeout(
@@ -108,7 +152,7 @@ fn run() -> Result<()> {
     if status_only {
         let (client, at) = read_checkpoint(connect)?;
         client.close()?;
-        print_status(at);
+        output.emit(Event::Status, at);
         return Ok(());
     }
     let mut remaining_retries = resume_retries.map_or(0, NonZeroUsize::get);
@@ -123,7 +167,7 @@ fn run() -> Result<()> {
     if observed.committed_bytes > size {
         return Err("server checkpoint is beyond the end of the source file".into());
     }
-    print_status(observed);
+    output.emit(Event::Status, observed);
     let mut at = observed;
     let mut claim_up_to = Some(size);
     let mut chunks = 0;
@@ -148,7 +192,7 @@ fn run() -> Result<()> {
                     if recovered != at {
                         return Err("job changed after an unconfirmed claim; inspect the job before retrying".into());
                     }
-                    print_status(recovered);
+                    output.emit(Event::Status, recovered);
                     client = reconnected;
                     claim_up_to = Some(recovered.committed_bytes);
                     continue;
@@ -177,7 +221,7 @@ fn run() -> Result<()> {
                 {
                     return Err("job changed during reconnect; inspect the job before retrying".into());
                 }
-                print_status(recovered);
+                output.emit(Event::Status, recovered);
                 chunks += usize::from(recovered.committed_bytes == committed_offset);
                 at = recovered;
                 claim_up_to = Some(at.committed_bytes);
@@ -185,17 +229,14 @@ fn run() -> Result<()> {
             }
             Err(error) => return Err(format!("append outcome unknown: {error}. Rerun with the same job and immutable file to read the server checkpoint").into()),
         };
-        println!(
-            "COMMITTED generation={} committed_bytes={}",
-            at.generation, at.committed_bytes
-        );
+        output.emit(Event::Committed, at);
         chunks += 1;
     }
     client.close()?;
     if at.committed_bytes == size {
-        println!("COMPLETE committed_bytes={size}");
+        output.emit(Event::Complete, at);
     } else {
-        println!("PAUSED committed_bytes={}", at.committed_bytes);
+        output.emit(Event::Paused, at);
     }
     Ok(())
 }

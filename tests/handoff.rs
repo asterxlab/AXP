@@ -646,34 +646,51 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         );
         Ok(String::from_utf8(output.stdout)?)
     };
-    assert!(
-        upload(address, &["--max-chunks", "1"])?
-            .contains(&format!("PAUSED committed_bytes={MAX_APPEND_BYTES}"))
+    let event = |name, generation, committed_bytes| {
+        format!(
+            r#"{{"event":"{name}","generation":{generation},"committed_bytes":{committed_bytes}}}"#
+        )
+    };
+    let paused = upload(address, &["--max-chunks", "1", "--output", "jsonl"])?;
+    assert_eq!(
+        paused.lines().collect::<Vec<_>>(),
+        [
+            event("status", 0, 0),
+            event("committed", 1, MAX_APPEND_BYTES),
+            event("paused", 1, MAX_APPEND_BYTES),
+        ]
     );
-    for _ in 0..2 {
+    for (format, expected) in [
+        (
+            "text",
+            format!("STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}"),
+        ),
+        ("jsonl", event("status", 1, MAX_APPEND_BYTES)),
+    ] {
         let status = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
             .arg(peer.identity.path())
             .arg(address.to_string())
-            .args(["axp.test", JOB_HEX, "--status"])
+            .args(["axp.test", JOB_HEX, "--status", "--output", format])
             .output()?;
         assert!(
             status.status.success(),
             "{}",
             String::from_utf8_lossy(&status.stderr)
         );
-        assert_eq!(
-            String::from_utf8(status.stdout)?.trim(),
-            format!("STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}")
-        );
+        assert_eq!(String::from_utf8(status.stdout)?.trim(), expected);
     }
     drop(first);
 
     let (restarted, address) = launch()?;
-    let stdout = upload(address, &[])?;
-    assert!(stdout.contains(&format!(
-        "STATUS generation=1 committed_bytes={MAX_APPEND_BYTES}"
-    )));
-    assert!(stdout.contains(&format!("COMPLETE committed_bytes={}", data.len())));
+    let stdout = upload(address, &["--output", "jsonl"])?;
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            event("status", 1, MAX_APPEND_BYTES),
+            event("committed", 2, data.len()),
+            event("complete", 2, data.len()),
+        ]
+    );
     let config = tls::client(peer.identity.path())?;
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
     let mut excess = Client::connect(config.clone(), address, name.clone(), JOB)?;
