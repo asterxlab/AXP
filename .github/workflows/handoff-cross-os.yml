@@ -39,8 +39,6 @@ jobs:
     needs: image
     runs-on: windows-2025
     timeout-minutes: 20
-    env:
-      QEMU_SHA256: '43314F79211C787B33CBEE2647FD7DADEB95D805643C34613279663177A1E64A'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,45 +47,26 @@ jobs:
         with:
           name: handoff-linux-guest
           path: target/handoff-linux-guest
-      - name: Restore the pinned QEMU installer
-        id: qemu-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/qemu-w64-setup.exe
-          key: qemu-windows-x64-${{ env.QEMU_SHA256 }}
-      - name: Install QEMU
+      - name: Install QEMU from the MSYS2 repository
         shell: pwsh
         timeout-minutes: 8
         run: |
-          $installer = Join-Path $env:RUNNER_TEMP 'qemu-w64-setup.exe'
-          $uri = 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe'
-          if (!(Test-Path -LiteralPath $installer) -or (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $env:QEMU_SHA256) {
-            if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer }
-            $deadline = [DateTime]::UtcNow.AddMinutes(6)
-            do {
-              $remaining = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds)
-              if ($remaining -le 0) { throw 'QEMU installer download exceeded its time budget' }
-              curl.exe -fsSL --continue-at - --connect-timeout 15 --max-time ([Math]::Min(75, $remaining)) $uri -o $installer
-              $status = $LASTEXITCODE
-              if ($status -ne 0) { Start-Sleep -Seconds 2 }
-            } until ($status -eq 0)
-          }
-          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $env:QEMU_SHA256) { throw 'Unexpected QEMU package digest' }
-          $install = Start-Process -FilePath $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "QEMU installation failed ($($install.ExitCode))" }
-      - name: Save the verified QEMU installer
-        if: steps.qemu-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/qemu-w64-setup.exe
-          key: ${{ steps.qemu-cache.outputs.cache-primary-key }}
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          $env:MSYSTEM = 'UCRT64'
+          # A core MSYS2 update can end the shell before the remaining packages
+          # are installed. Complete the upgrade from a fresh shell.
+          & $bash -lc 'pacman -Syu --noconfirm'
+          & $bash -lc 'pacman -Syu --needed --noconfirm mingw-w64-ucrt-x86_64-qemu'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $qemu = 'C:\msys64\ucrt64\bin\qemu-system-x86_64.exe'
+          & $qemu --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
       - name: Verify application handoff after server restart in both roles
         shell: pwsh
         timeout-minutes: 6
         run: |
-          $qemu = Join-Path $env:ProgramFiles 'QEMU/qemu-system-x86_64.exe'
-          & $qemu --version
+          $qemu = 'C:\msys64\ucrt64\bin\qemu-system-x86_64.exe'
           python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest 2>&1 | Tee-Object target/handoff-cross-os.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($role in 'windows-client linux-server', 'linux-client windows-server') {
