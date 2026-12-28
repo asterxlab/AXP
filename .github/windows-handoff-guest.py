@@ -98,33 +98,29 @@ def main(qemu, base):
         source.write_bytes(SOURCE)
 
         port = free_port()
-        uploader = command("handoff-upload", client, f"127.0.0.1:{port}", "axp.test", JOB)
-        deadline = ("--exchange-timeout-ms", "3000")
+        pilot = Path(__file__).with_name("handoff_pilot.py")
+        pause_receipt = root / "pause.json"
+        uploader = command("handoff-upload")[0]
+        endpoint = f"127.0.0.1:{port}"
         checkpoint = "STATUS generation=1 committed_bytes=16384"
-        def upload_events(*args):
-            output = sp.check_output([*uploader, *args, *deadline, "--output", "jsonl"],
-                                     timeout=15, text=True)
-            return [json.loads(line) for line in output.splitlines()]
 
-        def event(name, generation, committed_bytes):
-            return dict(event=name, generation=generation, committed_bytes=committed_bytes)
+        def run_pilot(phase, *options):
+            return sp.check_output(
+                [sys.executable, "-B", pilot, phase, uploader, client,
+                 endpoint, "axp.test", JOB, source, *options],
+                timeout=45, encoding="utf-8",
+            )
 
         with boot(qemu, base, root, "server", server, port) as guest:
             log = root / "guest-server.log"
             wait_for(guest, log, "READY 10.0.2.15:9395")
-            paused = upload_events(source, "--max-chunks", "1")
-            assert paused == [event("status", 0, 0), event("committed", 1, 16384),
-                              event("paused", 1, 16384)], paused
+            pause_receipt.write_text(run_pilot("pause"), encoding="utf-8")
             guest.stdin.write(b"restart\n")
             guest.stdin.flush()
             wait_for(guest, log, "HANDOFF_RESTART linux-server")
             wait_for(guest, log, "READY 10.0.2.15:9395", occurrences=2)
-            status = upload_events("--status")
-            assert status == [event("status", 1, 16384)], status
-            resumed = upload_events(source)
-            assert resumed == [event("status", 1, 16384), event("committed", 2, 32768),
-                               event("committed", 2, len(SOURCE)),
-                               event("complete", 2, len(SOURCE))], resumed
+            resumed = json.loads(run_pilot("resume", pause_receipt))
+            assert (resumed["bytes"], resumed["sha256"]) == (len(SOURCE), DIGEST), resumed
             guest.stdin.write(b"export\n")
             guest.stdin.flush()
             result = wait_for(guest, log, "PASS server windows-handoff")

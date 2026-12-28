@@ -9,6 +9,7 @@ on:
       - '.github/vm-init.sh'
       - '.github/vm-pair.sh'
       - '.github/windows-handoff-guest.py'
+      - '.github/handoff_pilot.py'
       - 'src/bin/axp-handoff-*.rs'
       - 'src/transport_handoff.rs'
       - 'src/handoff_journal.rs'

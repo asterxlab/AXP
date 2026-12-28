@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Có 45 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 7 mục còn mở. Bảng phân công bao phủ đủ AXP-01 đến AXP-52. Mỗi mục có mô tả và tiêu chí nghiệm thu ở phần bên dưới.
+Có 49 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và 3 mục còn mở trong AXP-01 đến AXP-52. Ba mục mở của giai đoạn AXP-53 đến AXP-66 được liệt kê ở bảng kế tiếp.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
-| Lõi giao thức, tương thích và TLS | 01, 03–05, 12, 18–21, 27–33, 38, 40 | 06 | Hoàn thiện kiểm thử bộ giải mã và đối chiếu mẫu giao thức. |
+| Lõi giao thức, tương thích và TLS | 01, 03–06, 12, 18–21, 27–33, 38, 40 | — | — |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
-| Đo lường, phục hồi và phát hành | 13–14, 17, 36, 41–49, 51 | 15–16, 37, 39, 50, 52 | Dùng bộ đo 13 cho các so sánh transport và số liệu phiên 36 cho bài chạy dài. Kiểm tra bản dựng và chữ ký ở 52. |
+| Đo lường, phục hồi và phát hành | 13–14, 16–17, 36–37, 39, 41–49, 51 | 15, 50, 52 | Xác minh WSS qua dịch vụ được quản lý, bàn giao rà soát độc lập và kiểm tra bộ gói phát hành chính thức. |
 
 ## AXP-53 đến AXP-66 · Hậu lượng tử, truyền tải và kiểm chứng
 
@@ -382,6 +382,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
   - Bài QEMU dùng ba kernel Linux độc lập trên một runner, với hai link socketpair riêng cho client. Bài đo tắt máy ảo chính khi đang ping, xác nhận QUIC kết nối lại qua máy dự phòng có chứng chỉ riêng và kiểm tra chỉ số TUN giữ nguyên. [Workflow](.github/workflows/compatibility.yml)
   - Tại `5a99293`, lượt Ubuntu x64 gửi ICMP mỗi 200 ms. Runner ghi nhận phản hồi đầu tiên từ máy dự phòng sau 5.375 ms tính từ lệnh tắt máy chính, với 25 probe mất và 0 phản hồi trùng. AXP ghi 99 ms từ lúc phát hiện gián đoạn đến khi thiết lập phiên dự phòng. Chỉ số TUN giữ nguyên. Đây là một lượt đo trên ba máy ảo chia sẻ cùng máy chủ vật lý. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/51779980347/job/160076920338)
 - [ ] **AXP-50 · Đánh giá độc lập** — Ghi phạm vi, kết quả và bằng chứng xử lý phát hiện.
+  - Phạm vi bàn giao AXP-50/64 gồm hợp đồng wire và thương lượng phiên bản, xác thực và quyền peer, chính sách bắt buộc hybrid trên TCP/QUIC/Auto, vòng đời chứng chỉ, ngân sách tài nguyên và provenance của gói. Mốc đầu vào là một SHA đầy đủ trên `main` cùng phiên bản công cụ và cấu hình thực tế của từng nền tảng. [Đặc tả và hướng dẫn](axp-core/README.md) · [Danh tính](README.md#security-and-identities) · [Kiểm tra hybrid](.github/workflows/pqc-lab.yml) · [Tải dài hạn](.github/workflows/endurance.yml) · [Phát hành](.github/workflows/release.yml)
+  - Người đánh giá ghi phạm vi đã kiểm tra, SHA, nền tảng, kết quả và bằng chứng. Mỗi phát hiện cần mức độ, điều kiện quan sát, tác động, commit khắc phục và kết quả xác nhận của người đánh giá. AXP-64 cần kết luận riêng về chính sách hybrid, giới hạn tài nguyên và chuỗi phát hành. Biên bản do nhóm dự án chuẩn bị chỉ là đầu vào cho đánh giá độc lập.
 - [x] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
   - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
   - Tại `9946c3e`, `python -B -m unittest discover -s .github -p test_release_gate.py` đạt 6/6 trên Windows. Dùng dữ liệu GitHub API chỉ đọc, gate chấp nhận [run 51474218319](https://github.com/asterxlab/AXP/actions/runs/51474218319) của đúng SHA trên `main`, với 12/12 job và 27 bước bắt buộc. Gate từ chối khi thay SHA, bỏ job Windows bắt buộc hoặc thêm issue giả có nhãn chặn phát hành. Quy trình ký và xác minh gói thực tế thuộc AXP-52.

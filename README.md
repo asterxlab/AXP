@@ -255,6 +255,14 @@ Append `--exchange-timeout-ms MS` to an upload or status command to set the dead
 
 Use `--output jsonl` for automation. Each stdout line has an `event` (`status`, `committed`, `paused` or `complete`) and integer `generation` and `committed_bytes` fields. A status-only command emits one `status` event. An upload can emit another `status` after reconnecting and ends with `paused` or `complete` on success. Diagnostics go to stderr. Check the exit status for failures. The default output format is `text`.
 
+For a two-device pilot, use Python 3.11 or later and the [pilot runner](.github/handoff_pilot.py) against a fresh, dedicated job and an immutable test file larger than 16 KiB. Use the provisioned identity and endpoint from the setup above and absolute paths to the packaged binaries.
+
+1. On the client, run `python .github/handoff_pilot.py pause UPLOADER IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID SOURCE > pause.json`. The command requires the first 16 KiB to be committed.
+2. Restart the server process with the same journal. On the client, run `python .github/handoff_pilot.py resume UPLOADER IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID SOURCE pause.json > resume.json`. The runner checks the source digest and checkpoint before continuing.
+3. Stop the server and copy `resume.json` to the server device. Run `python .github/handoff_pilot.py verify SERVER JOB_ID JOURNAL resume.json` to compare the journal export to the source digest and byte count.
+
+Record the package commit and OS version for both devices alongside the receipts. A receipt records progress and the file digest. Share it only with the pilot participants.
+
 ## Tiếng Việt
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.
