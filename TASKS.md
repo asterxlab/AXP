@@ -49,6 +49,8 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 
 Để lập báo cáo CI cho AXP-66, chạy `python -B .github/pqc_release_evidence.py FULL_COMMIT_SHA` với GitHub CLI đã đăng nhập. Báo cáo đối chiếu đúng SHA trên `main` và kiểm tra các bước bắt buộc trong Compatibility, hybrid lab, đối chứng thị trường, tải hybrid một giờ và bàn giao Windows–Linux. Mã thoát 1 báo bằng chứng CI còn thiếu, đang chạy hoặc không đạt. Đánh giá ngân sách theo nền tảng, rà soát độc lập, pilot thiết bị riêng và xác minh tag chính thức cần bằng chứng riêng. [Trình đối chiếu](.github/pqc_release_evidence.py)
 
+Có thể chạy [workflow báo cáo](.github/workflows/pqc-release-evidence.yml) trên `main` với SHA ứng viên hoặc để trống để dùng commit của lượt chạy. Workflow hiển thị kết quả từng kiểm tra trong trang tổng kết và lưu JSON trong 30 ngày, kể cả khi bằng chứng CI chưa đủ.
+
 **AXP-65 có API Rust thử nghiệm cho bàn giao công việc.** `Client` gắn với một job qua mTLS và cung cấp `status`, `claim`, `append` và `close`. Khi phản hồi mất, client đóng phiên; ứng dụng mở phiên mới và đọc offset đã commit trước khi gửi tiếp. Bài tích hợp dùng lại server Rust trên đĩa và đối chứng với server Python. Còn triển khai thử trên nhóm thiết bị và nghiệm thu SDK. [API](src/transport_handoff.rs) · [Tích hợp](tests/handoff.rs)
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)

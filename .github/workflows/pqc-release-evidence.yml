@@ -1,0 +1,64 @@
+name: AXP post-quantum release evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Full main commit SHA (defaults to this run's main commit)
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  issues: read
+
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check candidate and collect CI evidence
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          candidate=${CANDIDATE:-$GITHUB_SHA}
+          if [[ ! "$candidate" =~ ^[0-9a-f]{40}$ ]] ||
+            ! git merge-base --is-ancestor "$candidate" "$GITHUB_SHA"; then
+            echo '::error::Candidate must be a full SHA in the history of main'
+            exit 2
+          fi
+          mkdir -p target/pqc-release-evidence
+          report=target/pqc-release-evidence/report.json
+          status=0
+          python3 -B .github/pqc_release_evidence.py "$candidate" > "$report" || status=$?
+          if [[ "$status" != 0 && "$status" != 1 ]] || [[ ! -s "$report" ]]; then
+            exit 2
+          fi
+          {
+            printf '## Automated evidence for `%s`\n\n' "$candidate"
+            printf '| Check | Status | Run |\n| --- | --- | --- |\n'
+            jq -r '.checks | to_entries[] |
+              "| \(.key) | \(.value.status) | \(if .value.run_id then "[\(.value.run_id)](\(.value.url))" else "—" end) |"' "$report"
+            printf '\n### Evidence to provide separately\n\n'
+            jq -r '.requires_separate_evidence[] | "- " + .' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == 1 ]]; then
+            echo '::error::Automated evidence is incomplete. See the summary and report.'
+          fi
+          exit "$status"
+      - name: Retain the candidate evidence report
+        if: ${{ !cancelled() && hashFiles('target/pqc-release-evidence/report.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pqc-release-evidence
+          path: target/pqc-release-evidence/report.json
+          if-no-files-found: error
+          retention-days: 30
