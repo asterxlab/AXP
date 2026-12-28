@@ -39,6 +39,8 @@ jobs:
     needs: image
     runs-on: windows-2025
     timeout-minutes: 20
+    env:
+      QEMU_SHA256: '43314F79211C787B33CBEE2647FD7DADEB95D805643C34613279663177A1E64A'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,20 +49,38 @@ jobs:
         with:
           name: handoff-linux-guest
           path: target/handoff-linux-guest
+      - name: Restore the pinned QEMU installer
+        id: qemu-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/qemu-w64-setup.exe
+          key: qemu-windows-x64-${{ env.QEMU_SHA256 }}
       - name: Install QEMU
         shell: pwsh
         timeout-minutes: 8
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'qemu-w64-setup.exe'
           $uri = 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe'
-          for ($attempt = 1; $attempt -le 4; $attempt++) {
-            curl.exe -fsSL --continue-at - --connect-timeout 15 --max-time 95 $uri -o $installer
-            if ($LASTEXITCODE -eq 0) { break }
+          if (!(Test-Path -LiteralPath $installer) -or (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $env:QEMU_SHA256) {
+            if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer }
+            $deadline = [DateTime]::UtcNow.AddMinutes(6)
+            do {
+              $remaining = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds)
+              if ($remaining -le 0) { throw 'QEMU installer download exceeded its time budget' }
+              curl.exe -fsSL --continue-at - --connect-timeout 15 --max-time ([Math]::Min(75, $remaining)) $uri -o $installer
+              $status = $LASTEXITCODE
+              if ($status -ne 0) { Start-Sleep -Seconds 2 }
+            } until ($status -eq 0)
           }
-          if (!(Test-Path -LiteralPath $installer)) { throw 'QEMU installer download failed' }
-          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '43314F79211C787B33CBEE2647FD7DADEB95D805643C34613279663177A1E64A') { throw 'Unexpected QEMU package digest' }
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $env:QEMU_SHA256) { throw 'Unexpected QEMU package digest' }
           $install = Start-Process -FilePath $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "QEMU installation failed ($($install.ExitCode))" }
+      - name: Save the verified QEMU installer
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/qemu-w64-setup.exe
+          key: ${{ steps.qemu-cache.outputs.cache-primary-key }}
       - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
       - name: Verify application handoff after server restart in both roles
         shell: pwsh
