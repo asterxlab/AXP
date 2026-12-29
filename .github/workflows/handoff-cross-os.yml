@@ -62,18 +62,36 @@ jobs:
           & $qemu --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: cargo +stable build --release --locked --bin axp-client --bin axp-server --bin axp-handoff-server --bin axp-handoff-upload
+      - name: Check out the pre-0.2 handoff baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5244cd50a7cdbdc4caa09ccd219624b108f197b6
+          path: target/handoff-legacy
+          persist-credentials: false
+      - name: Build the old handoff binaries with their lockfile
+        working-directory: target/handoff-legacy
+        run: cargo +stable build --release --locked --bin axp-handoff-server --bin axp-handoff-upload
       - name: Verify application handoff after server restart in both roles
         shell: pwsh
         timeout-minutes: 6
         run: |
           $qemu = 'C:\msys64\ucrt64\bin\qemu-system-x86_64.exe'
-          python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest 2>&1 | Tee-Object target/handoff-cross-os.log
+          $baseline = git -C target/handoff-legacy rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "HANDOFF_COMPAT baseline=$baseline" | Set-Content target/handoff-cross-os.log
+          python -Bu .github/windows-handoff-guest.py $qemu target/handoff-linux-guest --legacy-bin-dir target/handoff-legacy/target/release 2>&1 | Tee-Object -Append target/handoff-cross-os.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($role in 'windows-client linux-server', 'linux-client windows-server') {
             $rows = @(Select-String -LiteralPath target/handoff-cross-os.log -Pattern "^HANDOFF $role restart=verified bytes=34387 sha256=[0-9a-f]{64}$")
             if ($rows.Count -ne 1) { throw "Expected one post-restart result for $role" }
             Write-Output "::notice title=Cross-OS application handoff::$($rows[0].Line)"
           }
+          foreach ($role in 'current-to-legacy', 'legacy-to-current') {
+            $rows = @(Select-String -LiteralPath target/handoff-cross-os.log -Pattern "^HANDOFF_COMPAT $role bytes=34387 sha256=[0-9a-f]{64}$")
+            if ($rows.Count -ne 1) { throw "Expected one compatibility result for $role" }
+          }
+          $rejected = @(Select-String -LiteralPath target/handoff-cross-os.log -SimpleMatch 'HANDOFF_COMPAT exact-claim-to-legacy=rejected generation=0 committed_bytes=0')
+          if ($rejected.Count -ne 1) { throw 'Expected a rejected exact claim with an unchanged legacy checkpoint' }
       - name: Retain cross-OS handoff evidence
         if: ${{ !cancelled() && hashFiles('target/handoff-cross-os.log') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

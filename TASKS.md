@@ -93,6 +93,8 @@ Uploader yêu cầu `axp-handoff/0.2` khi chọn kiểm tra checkpoint đầy đ
 
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)
 
+Cùng workflow dựng bộ công cụ Windows từ baseline `5244cd5` bằng lockfile của bản đó. Bài đối chứng kiểm tra tải lên và xuất byte theo hai chiều giữa bản cũ và bản hiện tại. Khi uploader mới yêu cầu checkpoint đầy đủ với máy chủ cũ, bài kiểm tra yêu cầu báo thiếu hỗ trợ và checkpoint vẫn là `0:0`. Log đối chứng nằm cùng artifact bàn giao. [Bộ chạy](.github/windows-handoff-guest.py)
+
 Bộ chạy pilot tách dừng, tiếp tục và đối chiếu journal thành ba lệnh có kết quả JSON. Trên Windows x64 cục bộ, bộ chạy dừng ở 16.384 byte, từ chối tệp bị thay đổi trước khi gửi tiếp và kiểm tra SHA-256 của đủ 34.387 byte sau khi khởi động lại tiến trình máy chủ. CI tại `e6c5756` dùng bộ chạy trên Windows client với Linux VM server và đối chiếu đủ tệp trong cả hai chiều. Còn chạy trên nhóm thiết bị riêng. [Bộ chạy](.github/handoff_pilot.py) · [CI](https://github.com/asterxlab/AXP/actions/runs/52236775585)
 
 Gói Windows x64 của ứng viên `7e29455` đã chạy trên máy Windows ngoài CI sau khi đối chiếu SHA-256 của archive. Pilot loopback khôi phục và xuất đủ 34.387 byte đúng SHA-256. Cùng gói này, WSS chuyển đúng một gói IPv4 96 byte mỗi chiều và đóng phiên sạch trên loopback. [Gói Compatibility](https://github.com/asterxlab/AXP/actions/runs/52256660229/artifacts/18034586532)

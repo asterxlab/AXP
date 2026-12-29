@@ -84,7 +84,39 @@ def boot(qemu, base, root, role, identity, port):
     ], root / f"guest-{role}.log")
 
 
-def main(qemu, base, bin_dir):
+def verify_legacy_compatibility(root, server, client, source, bin_dir, legacy_bin_dir):
+    for label, server_binaries, client_binaries in (
+        ("current-to-legacy", legacy_bin_dir, bin_dir),
+        ("legacy-to-current", bin_dir, legacy_bin_dir),
+    ):
+        server_exe = server_binaries / "axp-handoff-server.exe"
+        uploader = client_binaries / "axp-handoff-upload.exe"
+        journal = root / f"{label}.journal"
+        sp.run([server_exe, "init", JOB, journal], check=True, timeout=10)
+        log = root / f"{label}.log"
+        address = f"127.0.0.1:{free_port()}"
+        with running([server_exe, "serve", server, address, JOB, journal], log) as host:
+            wait_for(host, log, f"READY {address}")
+            command = [uploader, client, address, "axp.test", JOB]
+            if label == "current-to-legacy":
+                rejected = sp.run([*command, source, "--expect-checkpoint", "0:0", "--resume-retries", "1"],
+                                  timeout=10, capture_output=True, encoding="utf-8")
+                assert rejected.returncode != 0 and not rejected.stdout, rejected
+                assert "does not support exact checkpoint claims" in rejected.stderr, rejected
+                assert "retrying" not in rejected.stderr, rejected
+                status = sp.check_output([*command, "--status", "--output", "jsonl"], timeout=10)
+                assert json.loads(status) == {"event": "status", "generation": 0, "committed_bytes": 0}
+                print("HANDOFF_COMPAT exact-claim-to-legacy=rejected generation=0 committed_bytes=0")
+            result = sp.check_output([*command, source, "--output", "jsonl"], timeout=15)
+            assert json.loads(result.splitlines()[-1]) == {
+                "event": "complete", "generation": 1, "committed_bytes": len(SOURCE),
+            }, result
+        output = sp.check_output([server_exe, "export", JOB, journal], timeout=10)
+        assert output == SOURCE
+        print(f"HANDOFF_COMPAT {label} bytes={len(output)} sha256={DIGEST}")
+
+
+def main(qemu, base, bin_dir, legacy_bin_dir):
     def command(binary, *args):
         return [bin_dir / ("axp-" + binary + ".exe"), *args]
 
@@ -164,6 +196,9 @@ def main(qemu, base, bin_dir):
         assert output == SOURCE
         print(f"HANDOFF linux-client windows-server restart=verified bytes={len(output)} sha256={DIGEST}")
 
+        if legacy_bin_dir is not None:
+            verify_legacy_compatibility(root, server, client, source, bin_dir, legacy_bin_dir)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -171,5 +206,8 @@ if __name__ == "__main__":
     parser.add_argument("guest", type=Path, help="Directory containing kernel and guest.img")
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"),
                         help="Directory containing the native Windows AXP binaries")
+    parser.add_argument("--legacy-bin-dir", type=Path,
+                        help="Directory containing pre-0.2 Windows handoff binaries")
     args = parser.parse_args()
-    main(args.qemu.resolve(), args.guest.resolve(), args.bin_dir.resolve())
+    main(args.qemu.resolve(), args.guest.resolve(), args.bin_dir.resolve(),
+         args.legacy_bin_dir.resolve() if args.legacy_bin_dir is not None else None)
