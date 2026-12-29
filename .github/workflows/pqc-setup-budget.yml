@@ -1,0 +1,98 @@
+name: Check AXP hybrid handshake budgets
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Full SHA of the measured main commit
+        type: string
+        required: true
+      hybrid_run:
+        description: Successful post-quantum lab run ID
+        type: string
+        required: true
+      runner:
+        description: Architecture of the measurements
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        required: true
+      budget_json:
+        description: JSON limits for tcp/0, tcp/3, quic/0 and quic/3
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  budget:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CANDIDATE: ${{ inputs.candidate }}
+      HYBRID_RUN: ${{ inputs.hybrid_run }}
+      MEASUREMENT_RUNNER: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate source workflow and select measurements
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$HYBRID_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$MEASUREMENT_RUNNER" == ubuntu-24.04 || "$MEASUREMENT_RUNNER" == ubuntu-24.04-arm ]]
+          gh api "repos/$GH_REPO/actions/runs/$HYBRID_RUN" |
+            jq -e --arg sha "$CANDIDATE" --arg repo "$GH_REPO" '
+              .path == ".github/workflows/pqc-lab.yml" and .head_branch == "main" and
+              .head_repository.full_name == $repo and .head_sha == $sha and
+              .status == "completed" and .conclusion == "success"
+            ' > /dev/null
+          name="pqc-lab-$MEASUREMENT_RUNNER"
+          artifact=$(gh api "repos/$GH_REPO/actions/runs/$HYBRID_RUN/artifacts?name=$name" |
+            jq -er --arg name "$name" '
+              [.artifacts[] | select(.name == $name and .expired == false)] |
+              if length == 1 then .[0].id else error("Expected one available measurement artifact") end
+            ')
+          printf 'artifact=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
+      - name: Download the selected measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.hybrid_run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          path: measurements
+      - name: Evaluate the supplied limits
+        env:
+          BUDGET_JSON: ${{ inputs.budget_json }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$BUDGET_JSON" > "$RUNNER_TEMP/budget.json"
+          status=0
+          python3 -B .github/pqc_setup_summary.py measurements --budget "$RUNNER_TEMP/budget.json" +            > "$RUNNER_TEMP/budget-result.json" || status=$?
+          if [[ ! -s "$RUNNER_TEMP/budget-result.json" ]]; then exit 2; fi
+          mkdir -p target/pqc-setup-budget
+          report=target/pqc-setup-budget/report.json
+          jq --arg commit "$CANDIDATE" --arg runner "$MEASUREMENT_RUNNER" +            --argjson source_run_id "$HYBRID_RUN" --argjson source_artifact_id "$ARTIFACT_ID" +            '. + {$commit, $runner, $source_run_id, $source_artifact_id}' +            "$RUNNER_TEMP/budget-result.json" > "$report"
+          {
+            printf '## %s · `%s`\n\n' "$MEASUREMENT_RUNNER" "$CANDIDATE"
+            printf 'Source run %s, artifact %s\n\n' "$HYBRID_RUN" "$ARTIFACT_ID"
+            printf '| Scenario | Result | Limits missed |\n| --- | --- | --- |\n'
+            jq -r '.checks[] |
+              "| \(.scenario) | \(if .passed then "pass" else "fail" end) | \([.failures[].limit] | join(", ")) |"' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Retain the budget report
+        if: ${{ !cancelled() && hashFiles('target/pqc-setup-budget/report.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pqc-setup-budget-${{ inputs.runner }}
+          path: target/pqc-setup-budget/report.json
+          if-no-files-found: error
+          retention-days: 30
