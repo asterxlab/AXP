@@ -18,13 +18,13 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Có 50 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và hai mục còn mở trong AXP-01 đến AXP-52. Hai mục mở của giai đoạn AXP-53 đến AXP-66 được liệt kê ở bảng kế tiếp.
+Có 51 mục đã nghiệm thu trong phạm vi ghi dưới từng mục và một mục còn mở trong AXP-01 đến AXP-52. Hai mục mở của giai đoạn AXP-53 đến AXP-66 được liệt kê ở bảng kế tiếp.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
 | Lõi giao thức, tương thích và TLS | 01, 03–06, 12, 18–21, 27–33, 38, 40 | — | — |
 | Mạng riêng, hồ sơ và hệ điều hành | 02, 07–11, 22–26, 34–35 | — | — |
-| Đo lường, phục hồi và phát hành | 13–14, 16–17, 36–37, 39, 41–51 | 15, 52 | Xác minh WSS qua dịch vụ được quản lý và kiểm tra bộ gói phát hành chính thức. |
+| Đo lường, phục hồi và phát hành | 13–14, 16–17, 36–37, 39, 41–52 | 15 | Xác minh WSS qua dịch vụ được quản lý. |
 
 ## AXP-53 đến AXP-66 · Hậu lượng tử, truyền tải và kiểm chứng
 
@@ -56,6 +56,8 @@ Khi lượt tải hybrid một giờ trên `main` kết thúc, GitHub Actions t�
 Ứng viên `948754b` có đủ 5/5 workflow đạt trên cùng SHA. Báo cáo tự động sau bài tải xác nhận Compatibility, hybrid lab, đối chứng thị trường, tải hybrid và bàn giao Windows–Linux. Linux x64 dùng cùng listener trong 3.601,442 giây, hoàn tất 117 chu kỳ với 3.500 probe khi tải. RSS đỉnh lấy mẫu là 8.528 KiB. Sau tải, RSS tăng 112 KiB so với mốc idle ban đầu, số luồng và mô tả tệp giữ nguyên. Đây là bằng chứng CI cho phạm vi ứng viên; ngân sách theo môi trường, rà soát độc lập, pilot thiết bị riêng và xác minh tag phát hành vẫn cần nghiệm thu. [Báo cáo tự động](https://github.com/asterxlab/AXP/actions/runs/52317244415/artifacts/18059996119) · [Dữ liệu tải](https://github.com/asterxlab/AXP/actions/runs/52306448219/artifacts/18059780639)
 
 Ứng viên `5244cd5` có đủ 5/5 workflow đạt trên cùng SHA. Linux x64 dùng cùng listener trong 3.601,461 giây, hoàn tất 117 chu kỳ với 3.502 probe khi tải. RSS đỉnh lấy mẫu là 8.484 KiB. Sau tải, RSS tăng 116 KiB so với mốc idle sau chu kỳ đầu, số luồng và mô tả tệp giữ nguyên. Chạy lại trình xác minh trên dữ liệu tải từ CI cho kết quả trùng với `verified.json`. [Báo cáo tự động](https://github.com/asterxlab/AXP/actions/runs/52499908775/artifacts/18133809720) · [Dữ liệu tải](https://github.com/asterxlab/AXP/actions/runs/52489839603/artifacts/18134828293)
+
+Trên `6ce454a`, ở mức mất gói cấu hình 3%, TCP hybrid hoàn tất 60/60 lần bắt tay trên cả hai kiến trúc Linux. QUIC hybrid hoàn tất 60/60 trên x64 và 59/60 trên ARM64, so với 60/60 của X25519 trên cả hai. p99 của các lượt QUIC hybrid hoàn tất lần lượt là 1.108 và 1.067 ms. Đây là số đo trong lab để đối chiếu ngân sách AXP-66. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/52595645282/artifacts/18176945954) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/52595645282/artifacts/18177020886)
 
 Báo cáo ghi riêng trạng thái và liên kết tải của gói Compatibility, số đo hybrid, đối chứng thị trường, tải dài hạn và log bàn giao Windows–Linux. Một workflow đã đạt vẫn có thể có artifact hết hạn hoặc thiếu. Trạng thái của artifact chỉ cho biết bằng chứng còn tải được hay không.
 
@@ -453,7 +455,8 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 - [x] **AXP-51 · Điều kiện phát hành** — Chặn phát hành khi thiếu kiểm thử bắt buộc hoặc còn lỗi nghiêm trọng.
   - 23/12/2026 · AXP Lab 0.21.0 đạt 5/5 trên Windows với `python -m unittest discover -s .github -p test_release_gate.py`. Production workflow is manually dispatched on a tag matching the Cargo version and requires an exact successful main push, đủ 12 job và các bước bắt buộc. Issue hoặc PR mở phải được gắn nhãn `release-blocker`, `severity:critical`, `critical` hoặc `P0` để chặn phát hành. Development builds use Compatibility artifacts.
   - Tại `9946c3e`, `python -B -m unittest discover -s .github -p test_release_gate.py` đạt 6/6 trên Windows. Dùng dữ liệu GitHub API chỉ đọc, gate chấp nhận [run 51474218319](https://github.com/asterxlab/AXP/actions/runs/51474218319) của đúng SHA trên `main`, với 12/12 job và 27 bước bắt buộc. Gate từ chối khi thay SHA, bỏ job Windows bắt buộc hoặc thêm issue giả có nhãn chặn phát hành. Quy trình ký và xác minh gói thực tế thuộc AXP-52.
-- [ ] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
+- [x] **AXP-52 · Bản dựng tái lập và chữ ký** — So sánh hai bản dựng sạch và xác minh chữ ký gói phân phối.
+  - `v0.21.0` phát hành từ `cd6bc52627fcae4bd17d8438933f1a03ba7070dc`. Compatibility dựng lại ba archive từ checkout sạch và đối chiếu từng byte. Runner sau phát hành tải từ GitHub Releases và xác minh attestation gắn với tag, SHA nguồn và checksum. Máy Windows ngoài CI lặp lại xác minh trên cả ba archive chính thức. Gói AXP Lab dùng cấu hình mặc định. Phạm vi hậu lượng tử vẫn thuộc AXP-66. [Compatibility](https://github.com/asterxlab/AXP/actions/runs/52596377559) · [Workflow phát hành](https://github.com/asterxlab/AXP/actions/runs/52606010071) · [AXP Lab v0.21.0](https://github.com/asterxlab/AXP/releases/tag/v0.21.0)
   - Với ứng viên `948754b`, Compatibility đạt ở lần chạy thứ hai sau khi chạy lại job ARM64 và các job tái lập. Workflow diễn tập ký đúng ba gói của lượt Compatibility này. Trình xác minh chạy đạt trên runner kiểm tra và trên máy Windows bên ngoài CI, với chữ ký gắn đúng SHA ứng viên. Job publish được bỏ qua. [Compatibility](https://github.com/asterxlab/AXP/actions/runs/52260130130) · [Lượt ký](https://github.com/asterxlab/AXP/actions/runs/52309816917) · [Artifact](https://github.com/asterxlab/AXP/actions/runs/52309816917/artifacts/18054918453)
   - 23/12/2026 · Linux x64 chạy `bash .github/repro.sh` để so sánh từng byte và SHA-256 của hai gói Lab cùng môi trường. CI dùng `--verify-existing` để tận dụng bản dựng đầu. Còn chữ ký và xác minh trên máy độc lập.
   - Tại `fa24825`, hai runner riêng tải gói đã qua kiểm thử của cùng commit, dựng lại từ checkout sạch và xác nhận archive giống từng byte. Gate phát hành yêu cầu cả bước đối chiếu [Linux x64](https://github.com/asterxlab/AXP/actions/runs/51704228905/job/159836755110) lẫn [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/51704228905/job/159836755118). [Workflow CI](.github/workflows/compatibility.yml) · [Gate](.github/release_gate.py)
