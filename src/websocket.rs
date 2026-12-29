@@ -1,10 +1,13 @@
 //! Experimental AXP IPv4 packet pipe over mutually authenticated WebSocket.
 use crate::transport::connect_tcp_addresses as connect;
 use crate::{Result, ip, tls};
-use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
+use rustls::{
+    ClientConfig, ClientConnection, Connection, ProtocolVersion, ServerConfig, ServerConnection,
+    StreamOwned, pki_types::ServerName,
+};
 use std::{
     ffi::OsString,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     path::Path,
     sync::Arc,
@@ -25,13 +28,13 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ECHO_SESSIONS: usize = 1000;
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
 axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
-axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH] [--sessions=COUNT] [--max-failed-sessions=COUNT]\n\
-axp websocket probe IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
+axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH] [--sessions=COUNT] [--max-failed-sessions=COUNT] [--transport=tcp]\n\
+axp websocket probe IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY] [--transport=tcp]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
 Use --host to set the HTTP Host header for virtual-host routing. SERVER_NAME controls TLS verification.\n\
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.\n\
-The probe exchanges synthetic IPv4 packets with the mTLS echo-server. The echo-server defaults to one completed session and no tolerated failures.";
+The probe exchanges synthetic IPv4 packets with the mTLS echo-server. Use --transport=tcp on both ends for a TCP/TLS baseline. The echo-server defaults to one completed session and no tolerated failures.";
 
 fn checked_path(path: &str) -> Result<&str> {
     let valid_segment = |segment: &str| {
@@ -58,6 +61,7 @@ struct Options<'a> {
     host: Option<Authority>,
     sessions: Option<usize>,
     max_failed_sessions: Option<usize>,
+    tcp_baseline: bool,
 }
 
 fn checked_authority(value: &str) -> Result<Authority> {
@@ -113,6 +117,8 @@ fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
             if result.max_failed_sessions.replace(count).is_some() {
                 return Err("duplicate --max-failed-sessions".into());
             }
+        } else if option == "--transport=tcp" && !result.tcp_baseline {
+            result.tcp_baseline = true;
         } else if client && !option.starts_with('-') && result.server_name.is_none() {
             result.server_name = Some(tls::profile_server_name(Some(option))?);
         } else {
@@ -355,19 +361,19 @@ fn echo(mut wire: WebSocket<StreamOwned<ServerConnection, TimedSocket>>) -> Resu
 
 fn serve_echo(
     listener: TcpListener,
-    path: &str,
-    tls: Arc<ServerConfig>,
     mut sessions: usize,
     mut remaining_failures: usize,
+    transport: &str,
+    mut serve: impl FnMut(TcpStream) -> Result<()>,
 ) -> Result<()> {
     while sessions > 0 {
         let (socket, _) = listener.accept()?;
-        match accept(socket, path, tls.clone()).and_then(echo) {
+        match serve(socket) {
             Ok(()) => sessions -= 1,
             Err(error) if remaining_failures > 0 => {
                 remaining_failures -= 1;
                 eprintln!(
-                    "AXP WebSocket session failed ({remaining_failures} further failures allowed): {error}"
+                    "AXP {transport} session failed ({remaining_failures} further failures allowed): {error}"
                 );
             }
             Err(error) => return Err(error),
@@ -380,8 +386,37 @@ fn probe(
     mut wire: WebSocket<StreamOwned<ClientConnection, TimedSocket>>,
     setup: Duration,
 ) -> Result<()> {
-    const SAMPLES: usize = 200;
-    const WARMUP: usize = 20;
+    let results = measure_probe(|data| {
+        let message = Message::Binary(data.to_vec().into());
+        let started = Instant::now();
+        wire.get_mut().sock.deadline = started + TIMEOUT;
+        wire.send(message)?;
+        loop {
+            match wire.read()? {
+                Message::Binary(reply) if reply.as_ref() == data => return Ok(started.elapsed()),
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return Err("AXP WebSocket probe expected matching binary echo".into()),
+            }
+        }
+    })?;
+    close(&mut wire)?;
+    print_probe("wss", setup, results);
+    Ok(())
+}
+
+const SAMPLES: usize = 200;
+const WARMUP: usize = 20;
+
+struct ProbeTiming {
+    bytes: usize,
+    p50: u128,
+    p95: u128,
+    p99: u128,
+}
+
+fn measure_probe(
+    mut round_trip: impl FnMut(&[u8]) -> Result<Duration>,
+) -> Result<Vec<ProbeTiming>> {
     let mut results = Vec::new();
     for size in [96, ip::MTU] {
         let mut data = vec![0; size];
@@ -390,32 +425,115 @@ fn probe(
         let mut samples = Vec::with_capacity(SAMPLES);
         for index in 0..SAMPLES + WARMUP {
             data[20..22].copy_from_slice(&(index as u16).to_be_bytes());
-            let message = Message::Binary(data.clone().into());
-            let started = Instant::now();
-            wire.get_mut().sock.deadline = started + TIMEOUT;
-            wire.send(message)?;
-            loop {
-                match wire.read()? {
-                    Message::Binary(reply) if reply.as_ref() == data.as_slice() => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
-                    _ => return Err("AXP WebSocket probe expected matching binary echo".into()),
-                }
-            }
+            let elapsed = round_trip(&data)?;
             if index >= WARMUP {
-                samples.push(started.elapsed().as_micros());
+                samples.push(elapsed.as_micros());
             }
         }
         samples.sort_unstable();
         let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1];
-        results.push((size, percentile(50), percentile(95), percentile(99)));
+        results.push(ProbeTiming {
+            bytes: size,
+            p50: percentile(50),
+            p95: percentile(95),
+            p99: percentile(99),
+        });
     }
-    close(&mut wire)?;
-    for (size, p50, p95, p99) in results {
+    Ok(results)
+}
+
+fn print_probe(transport: &str, setup: Duration, results: Vec<ProbeTiming>) {
+    for ProbeTiming {
+        bytes,
+        p50,
+        p95,
+        p99,
+    } in results
+    {
         println!(
-            "{{\"transport\":\"wss\",\"packet_bytes\":{size},\"samples\":{SAMPLES},\"setup_us\":{},\"p50_us\":{p50},\"p95_us\":{p95},\"p99_us\":{p99}}}",
+            "{{\"transport\":\"{transport}\",\"packet_bytes\":{bytes},\"samples\":{SAMPLES},\"setup_us\":{},\"p50_us\":{p50},\"p95_us\":{p95},\"p99_us\":{p99}}}",
             setup.as_micros()
         );
     }
+}
+
+fn tcp_probe_handshake(
+    mut conn: Connection,
+    mut socket: TimedSocket,
+) -> Result<(Connection, TimedSocket)> {
+    conn.set_buffer_limit(Some(crate::transport::TCP_TLS_BUFFER));
+    while conn.is_handshaking() {
+        conn.complete_io(&mut socket)?;
+    }
+    if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
+        || conn.alpn_protocol() != Some(ip::ALPN)
+    {
+        return Err("AXP TCP baseline requires TLS 1.3 and AXP-IP/0.1".into());
+    }
+    Ok((conn, socket))
+}
+
+fn echo_tcp(socket: TcpStream, mut tls: Arc<ServerConfig>) -> Result<()> {
+    Arc::make_mut(&mut tls).alpn_protocols = vec![ip::ALPN.to_vec()];
+    let conn = Connection::Server(ServerConnection::new(tls)?);
+    let (conn, socket) =
+        tcp_probe_handshake(conn, TimedSocket::new(socket, Instant::now() + TIMEOUT)?)?;
+    let Connection::Server(conn) = conn else {
+        unreachable!()
+    };
+    let mut wire = BufReader::new(StreamOwned::new(conn, socket));
+    let mut buffer = [0; ip::MTU];
+    loop {
+        wire.get_mut().sock.deadline = Instant::now() + TIMEOUT;
+        if wire.fill_buf()?.is_empty() {
+            let wire = wire.get_mut();
+            wire.sock.deadline = Instant::now() + ip::session::Shutdown::BUDGET;
+            wire.conn.send_close_notify();
+            return Ok(wire.flush()?);
+        }
+        let packet = ip::receive_into(&mut wire, &mut buffer)?
+            .ok_or("AXP TCP baseline expects an IPv4 packet")?;
+        ip::send(wire.get_mut(), packet.bytes())?;
+    }
+}
+
+fn probe_tcp(
+    addresses: &[SocketAddr],
+    name: ServerName<'static>,
+    mut tls: Arc<ClientConfig>,
+) -> Result<()> {
+    let started = Instant::now();
+    let settings = Arc::make_mut(&mut tls);
+    settings.alpn_protocols = vec![ip::ALPN.to_vec()];
+    settings.resumption = rustls::client::Resumption::disabled();
+    settings.enable_early_data = false;
+    let conn = Connection::Client(ClientConnection::new(tls, name)?);
+    let deadline = started + TIMEOUT;
+    let socket = TimedSocket::new(connect(addresses, deadline)?, deadline)?;
+    let (conn, socket) = tcp_probe_handshake(conn, socket)?;
+    let setup = started.elapsed();
+    let Connection::Client(conn) = conn else {
+        unreachable!()
+    };
+    let mut wire = StreamOwned::new(conn, socket);
+    let mut buffer = [0; ip::MTU];
+    let results = measure_probe(|data| {
+        let started = Instant::now();
+        wire.sock.deadline = started + TIMEOUT;
+        ip::send(&mut wire, data)?;
+        let reply = ip::receive_into(&mut wire, &mut buffer)?;
+        if reply.map(ip::Packet::bytes) != Some(data) {
+            return Err("AXP TCP baseline expected matching IPv4 echo".into());
+        }
+        Ok(started.elapsed())
+    })?;
+    wire.sock.deadline = Instant::now() + ip::session::Shutdown::BUDGET;
+    wire.conn.send_close_notify();
+    wire.flush()?;
+    if wire.read(&mut [0; 1])? != 0 {
+        return Err("data after AXP TCP baseline close".into());
+    }
+    print_probe("tcp_tls", setup, results);
     Ok(())
 }
 
@@ -437,6 +555,14 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     if options.max_failed_sessions.is_some() && role != "echo-server" {
         return Err("--max-failed-sessions applies to echo-server".into());
     }
+    if options.tcp_baseline {
+        if role != "echo-server" && role != "probe" {
+            return Err("--transport=tcp applies to echo-server and probe".into());
+        }
+        if options.path.is_some() || options.host.is_some() {
+            return Err("--path and --host apply to WebSocket probes".into());
+        }
+    }
     let path = options.path.unwrap_or(DEFAULT_PATH);
     match role.to_str() {
         Some("server" | "echo-server") => {
@@ -445,13 +571,17 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
             let listener = TcpListener::bind(endpoint)?;
             eprintln!("READY {}", listener.local_addr()?);
             if role == "echo-server" {
-                serve_echo(
-                    listener,
-                    path,
-                    tls,
-                    options.sessions.unwrap_or(1),
-                    options.max_failed_sessions.unwrap_or(0),
-                )
+                let sessions = options.sessions.unwrap_or(1);
+                let failures = options.max_failed_sessions.unwrap_or(0);
+                if options.tcp_baseline {
+                    serve_echo(listener, sessions, failures, "TCP/TLS", |socket| {
+                        echo_tcp(socket, tls.clone())
+                    })
+                } else {
+                    serve_echo(listener, sessions, failures, "WebSocket", |socket| {
+                        accept(socket, path, tls.clone()).and_then(echo)
+                    })
+                }
             } else {
                 let wire = accept(listener.accept()?.0, path, tls)?;
                 bridge(
@@ -465,12 +595,15 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
         Some("client" | "probe") => {
             let (addresses, default_name) = client_target(address)?;
             let name = options.server_name.unwrap_or(default_name);
-            let (tls, _) = match options.server_ca {
+            let (tls, tls_name) = match options.server_ca {
                 Some(file) => {
                     tls::tunnel_client_ca(identity, name, tls::read_der(Path::new(""), file)?)?
                 }
                 None => tls::tunnel_client(identity, None, name)?,
             };
+            if options.tcp_baseline {
+                return probe_tcp(&addresses, tls_name, tls);
+            }
             let started = Instant::now();
             let wire = dial(&addresses, name, path, tls, options.host.as_ref())?;
             if role == "probe" {
@@ -497,6 +630,19 @@ mod tests {
     };
 
     #[test]
+    fn tcp_baseline_echoes_the_probe_and_closes_cleanly() -> Result<()> {
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept()?;
+            echo_tcp(socket, server_tls)
+        });
+        probe_tcp(&[address], "axp.test".try_into()?, client_tls)?;
+        server.join().unwrap()
+    }
+
+    #[test]
     fn rejected_upgrades_do_not_consume_the_completed_session_limit() -> Result<()> {
         let (client_tls, server_tls) = tls::configs(false, false)?;
         for (max_failed, rejected, success) in [(0, 1, false), (1, 2, false), (1, 1, true)] {
@@ -504,7 +650,9 @@ mod tests {
             let address = listener.local_addr()?;
             let server_tls = server_tls.clone();
             let server = std::thread::spawn(move || {
-                serve_echo(listener, DEFAULT_PATH, server_tls, 1, max_failed)
+                serve_echo(listener, 1, max_failed, "WebSocket", |socket| {
+                    accept(socket, DEFAULT_PATH, server_tls.clone()).and_then(echo)
+                })
             });
             for _ in 0..rejected {
                 assert!(dial(&[address], "axp.test", "/wrong", client_tls.clone(), None).is_err());
