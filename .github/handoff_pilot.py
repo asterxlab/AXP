@@ -83,15 +83,20 @@ def load_receipt(args, phase):
 
 def verify_journal(args):
     receipt = load_receipt(args, "resume")
+    checkpoint = receipt["checkpoint"]
     with tempfile.TemporaryFile() as output:
-        subprocess.run([args.server, "export", args.job, args.journal], stdout=output,
-                       check=True, timeout=args.command_timeout)
+        subprocess.run(
+            [args.server, "export", args.job, args.journal, "--expect-checkpoint",
+             str(checkpoint["generation"]), str(checkpoint["committed_bytes"])],
+            stdout=output, check=True, timeout=args.command_timeout,
+        )
         size = output.tell()
         output.seek(0)
         digest = hashlib.file_digest(output, "sha256").hexdigest()
     if (size, digest) != (receipt["bytes"], receipt["sha256"]):
         raise ValueError("exported journal differs from the source receipt")
-    return {"bytes": size, "sha256": digest}
+    return {"bytes": size, "sha256": digest,
+            "checkpoint": event("verified", checkpoint["generation"], size)}
 
 
 def positive(value):

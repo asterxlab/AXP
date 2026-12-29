@@ -13,7 +13,7 @@ use std::{
 const USAGE: &str = "axp-handoff-server init JOB_ID_HEX NEW_JOURNAL\n\
 axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL [--max-bytes LIMIT]\n\
 axp-handoff-server status JOB_ID_HEX JOURNAL\n\
-axp-handoff-server export JOB_ID_HEX JOURNAL\n\
+axp-handoff-server export JOB_ID_HEX JOURNAL [--expect-checkpoint GENERATION BYTES]\n\
 Serve one job to one pinned client certificate, one session at a time. Stop serving before exporting the committed bytes to stdout.";
 
 struct LimitedJournal {
@@ -125,9 +125,21 @@ fn run() -> Result<()> {
                 at.generation, at.committed_bytes
             );
         }
-        [command, job, path] if command == "export" => {
+        [command, job, path, options @ ..] if command == "export" => {
+            let job = cli::handoff_job_id(job)?;
+            let path = Path::new(path);
             let mut output = io::stdout().lock();
-            Journal::export(path.as_ref(), cli::handoff_job_id(job)?, &mut output)?;
+            match options {
+                [] => Journal::export(path, job, &mut output)?,
+                [flag, generation, bytes] if flag == "--expect-checkpoint" => {
+                    let expected = Checkpoint {
+                        generation: generation.parse()?,
+                        committed_bytes: bytes.parse()?,
+                    };
+                    Journal::export_at(path, job, &mut output, expected)?;
+                }
+                _ => return Err(USAGE.into()),
+            }
             output.flush()?;
         }
         _ => return Err(USAGE.into()),

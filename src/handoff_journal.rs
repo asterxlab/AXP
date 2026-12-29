@@ -82,8 +82,33 @@ impl Journal {
     /// Export complete records under a shared lock. Validate the journal
     /// before writing any payload to the caller's output.
     pub fn export(path: &Path, job: JobId, output: &mut impl Write) -> io::Result<()> {
+        Self::export_checked(path, job, output, None)
+    }
+
+    /// Export only if the committed checkpoint matches the expected one.
+    pub fn export_at(
+        path: &Path,
+        job: JobId,
+        output: &mut impl Write,
+        expected: Checkpoint,
+    ) -> io::Result<()> {
+        Self::export_checked(path, job, output, Some(expected))
+    }
+
+    fn export_checked(
+        path: &Path,
+        job: JobId,
+        output: &mut impl Write,
+        expected: Option<Checkpoint>,
+    ) -> io::Result<()> {
         with_read_only(path, job, |file| {
-            scan(file, &mut io::sink())?;
+            let (checkpoint, _) = scan(file, &mut io::sink())?;
+            if expected.is_some_and(|expected| checkpoint != expected) {
+                return Err(io::Error::other(format!(
+                    "handoff journal checkpoint differs from expected (generation={}, committed_bytes={})",
+                    checkpoint.generation, checkpoint.committed_bytes
+                )));
+            }
             file.seek(SeekFrom::Start(HEADER_LEN as u64))?;
             scan(file, output)?;
             Ok(())

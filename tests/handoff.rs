@@ -783,5 +783,23 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         String::from_utf8_lossy(&export.stderr)
     );
     assert_eq!(export.stdout, data);
+
+    let checked_export = |checkpoint: Checkpoint| {
+        server_command()
+            .args(["export", JOB_HEX])
+            .arg(&journal)
+            .arg("--expect-checkpoint")
+            .arg(checkpoint.generation.to_string())
+            .arg(checkpoint.committed_bytes.to_string())
+            .output()
+    };
+    let export = checked_export(at)?;
+    assert!(export.status.success(), "{:?}", export.stderr);
+    assert_eq!(export.stdout, data);
+    assert_eq!(complete.committed_bytes, at.committed_bytes);
+    let stale = checked_export(complete)?;
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8(stale.stderr)?.contains("checkpoint differs from expected"));
     Ok(())
 }
