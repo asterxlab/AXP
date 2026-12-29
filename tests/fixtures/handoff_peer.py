@@ -56,7 +56,9 @@ def client(context, port):
             assert stream.recv(1) == b"", "unexpected append confirmation"
         except ConnectionResetError:
             pass
+    context.set_alpn_protocols(["axp-handoff/0.2"])
     with connect() as stream:
+        assert stream.selected_alpn_protocol() == "axp-handoff/0.2"
         exchange(stream, 1, JOB, (4, 1, 5))
         exchange(stream, 7, JOB + CHECKPOINT.pack(1, 4), (6, 1, 5))
         exchange(stream, 7, JOB + CHECKPOINT.pack(1, 5), (5, 2, 5))
@@ -64,6 +66,7 @@ def client(context, port):
 
 
 def server(context):
+    context.set_alpn_protocols(["axp-handoff/0.2", "axp-handoff/0.1"])
     generation = 0
     data = bytearray()
     with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -74,7 +77,7 @@ def server(context):
             with connection:
                 connection.settimeout(5)
                 with context.wrap_socket(connection, server_side=True) as stream:
-                    assert stream.selected_alpn_protocol() == "axp-handoff/0.1"
+                    assert stream.selected_alpn_protocol() == ("axp-handoff/0.1", "axp-handoff/0.2")[phase]
                     claimed = None
                     for _ in range(count):
                         tag, length = read_header(stream)

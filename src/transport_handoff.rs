@@ -7,7 +7,7 @@ use super::{connect_tcp_addresses, tcp::authenticate_tls};
 use crate::Result;
 use axp_core::handoff::{
     Checkpoint, JobId, Outcome, Store,
-    wire::{ALPN, Reply, Request, ServerSession},
+    wire::{ALPN, EXACT_CLAIM_ALPN, Reply, Request, ServerSession},
 };
 use rustls::{
     ClientConfig, ClientConnection, Connection, ProtocolVersion, ServerConfig, ServerConnection,
@@ -24,9 +24,11 @@ use std::{
 pub const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn verify(conn: &Connection) -> Result<()> {
+fn verify(conn: &Connection, protocols: &[&[u8]]) -> Result<()> {
     if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
-        || conn.alpn_protocol() != Some(ALPN)
+        || !conn
+            .alpn_protocol()
+            .is_some_and(|protocol| protocols.contains(&protocol))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -37,28 +39,62 @@ fn verify(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn unsupported_exact_claim() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "AXP handoff peer does not support exact checkpoint claims (axp-handoff/0.2)",
+    )
+}
+
 /// Use a client configuration that validates the server and supplies a client identity.
 pub fn dial(
     config: Arc<ClientConfig>,
     address: SocketAddr,
     name: ServerName<'static>,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
-    dial_addresses(config, &[address], name)
+    dial_addresses(config, &[address], name, ALPN)
 }
 
 fn dial_addresses(
     mut config: Arc<ClientConfig>,
     addresses: &[SocketAddr],
     name: ServerName<'static>,
+    protocol: &[u8],
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
     let settings = Arc::make_mut(&mut config);
-    settings.alpn_protocols = vec![ALPN.to_vec()];
+    settings.alpn_protocols = if protocol == EXACT_CLAIM_ALPN {
+        vec![EXACT_CLAIM_ALPN.to_vec(), ALPN.to_vec()]
+    } else {
+        vec![ALPN.to_vec()]
+    };
     settings.resumption = rustls::client::Resumption::disabled();
     settings.enable_early_data = false;
     let conn = Connection::Client(ClientConnection::new(config, name)?);
     let socket = connect_tcp_addresses(addresses, Instant::now() + CONNECT_TIMEOUT)?;
-    let (conn, socket) = authenticate_tls(conn, socket, || Ok(false))?;
-    verify(&conn)?;
+    let (mut conn, mut socket) = authenticate_tls(conn, socket, || Ok(false)).map_err(|error| {
+        let tls_error = error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .and_then(|source| source.downcast_ref::<rustls::Error>());
+        if protocol == EXACT_CLAIM_ALPN
+            && matches!(
+                tls_error,
+                Some(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::NoApplicationProtocol
+                ))
+            )
+        {
+            unsupported_exact_claim().into()
+        } else {
+            error
+        }
+    })?;
+    if protocol == EXACT_CLAIM_ALPN && conn.alpn_protocol() != Some(protocol) {
+        conn.send_close_notify();
+        let _ = conn.write_tls(&mut socket);
+        return Err(unsupported_exact_claim().into());
+    }
+    verify(&conn, &[protocol])?;
     let Connection::Client(conn) = conn else {
         unreachable!()
     };
@@ -147,10 +183,39 @@ impl Client {
         job: JobId,
         exchange_timeout: Option<Duration>,
     ) -> Result<Self> {
+        Self::connect_for_protocol(config, endpoint, name, job, exchange_timeout, ALPN)
+    }
+
+    /// Require the peer to negotiate support for exact checkpoint claims.
+    pub fn connect_endpoint_requiring_exact_claim(
+        config: Arc<ClientConfig>,
+        endpoint: impl ToSocketAddrs,
+        name: ServerName<'static>,
+        job: JobId,
+        exchange_timeout: Option<Duration>,
+    ) -> Result<Self> {
+        Self::connect_for_protocol(
+            config,
+            endpoint,
+            name,
+            job,
+            exchange_timeout,
+            EXACT_CLAIM_ALPN,
+        )
+    }
+
+    fn connect_for_protocol(
+        config: Arc<ClientConfig>,
+        endpoint: impl ToSocketAddrs,
+        name: ServerName<'static>,
+        job: JobId,
+        exchange_timeout: Option<Duration>,
+        protocol: &[u8],
+    ) -> Result<Self> {
         let exchange_timeout = exchange_timeout.unwrap_or(DEFAULT_EXCHANGE_TIMEOUT);
         exchange_deadline(exchange_timeout)?;
         let addresses: Vec<_> = endpoint.to_socket_addrs()?.collect();
-        let StreamOwned { conn, sock } = dial_addresses(config, &addresses, name)?;
+        let StreamOwned { conn, sock } = dial_addresses(config, &addresses, name, protocol)?;
         Ok(Self {
             job,
             stream: Some(StreamOwned::new(conn, ExchangeSocket::new(sock))),
@@ -177,6 +242,7 @@ impl Client {
     }
 
     /// Claim without changing the generation if the full checkpoint differs.
+    /// To require peer support during TLS setup, use `connect_endpoint_requiring_exact_claim`.
     pub fn claim_at(&mut self, at: Checkpoint) -> io::Result<Outcome> {
         self.request_claim(
             Request::ClaimAt { job: self.job, at },
@@ -312,14 +378,15 @@ impl Server {
     ) -> Result<Self> {
         exchange_deadline(exchange_timeout)?;
         let settings = Arc::make_mut(&mut config);
-        settings.alpn_protocols = vec![ALPN.to_vec()];
+        let protocols = [EXACT_CLAIM_ALPN, ALPN];
+        settings.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
         settings.send_tls13_tickets = 0;
         settings.max_tls13_tickets = 0;
         settings.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         settings.max_early_data_size = 0;
         let conn = Connection::Server(ServerConnection::new(config)?);
         let (conn, socket) = authenticate_tls(conn, socket, || Ok(false))?;
-        verify(&conn)?;
+        verify(&conn, &protocols)?;
         let job = conn
             .peer_certificates()
             .and_then(|chain| chain.first())

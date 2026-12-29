@@ -52,6 +52,51 @@ fn sdk_exchange_timeout_closes_the_session() -> Result<()> {
 }
 
 #[test]
+fn exact_claim_negotiation_closes_legacy_sessions_before_sending_requests() -> Result<()> {
+    use std::{io::Read, sync::Arc};
+
+    let (client_tls, mut server_tls) = tls::configs(false, false)?;
+    Arc::make_mut(&mut server_tls).alpn_protocols = vec![axp_lab::handoff::wire::ALPN.to_vec()];
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let (socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let connection = rustls::ServerConnection::new(server_tls)?;
+        let mut stream = rustls::StreamOwned::new(connection, socket);
+        match stream.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::UnexpectedEof
+                ) => {}
+            result => panic!("expected the legacy session to close before a request: {result:?}"),
+        }
+        assert_eq!(
+            stream.conn.alpn_protocol(),
+            Some(axp_lab::handoff::wire::ALPN)
+        );
+        Ok(())
+    });
+    let name = rustls::pki_types::ServerName::try_from("axp.test")?;
+    let Err(error) =
+        Client::connect_endpoint_requiring_exact_claim(client_tls, address, name, JOB, None)
+    else {
+        panic!("legacy server was accepted for exact claims")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("does not support exact checkpoint claims")
+    );
+    peer.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
 fn server_releases_session_when_a_request_exceeds_its_deadline() -> Result<()> {
     use axp_lab::{handoff::wire::Request, transport::handoff::dial};
     use std::io::Write;
@@ -434,7 +479,8 @@ fn run_client(
     );
     first.close()?;
 
-    let mut resumed = Client::connect(client_tls, address, name, JOB)?;
+    let mut resumed =
+        Client::connect_endpoint_requiring_exact_claim(client_tls, address, name, JOB, None)?;
     let checkpoint = Checkpoint {
         generation: 1,
         committed_bytes: 5,

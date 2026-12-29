@@ -16,7 +16,7 @@ AXP Core is the Rust implementation of the AXP/0.2 wire protocol used by the AXP
 ## Job handoff frames
 
 `handoff` implements an append-only job checkpoint and its ordered wire codec.
-The experimental identifier is `axp-handoff/0.1`.
+The experimental identifiers are `axp-handoff/0.1` for the original exchange and `axp-handoff/0.2` for peers that support exact checkpoint claims.
 
 Exchange one request and one reply at a time. Each frame starts with a
 one-byte tag and a two-byte unsigned big-endian body length. Integer fields
@@ -42,7 +42,7 @@ lost reply, open a new connection, query the checkpoint, claim access and
 resume from the checkpoint returned by the claim. Close the stream on a
 framing, authorization, storage or I/O error.
 
-Tag 7 is an extension for clients that require the generation and offset to match in the same transaction. A mismatch returns tag 6 and leaves the generation unchanged. Tag 2 remains available to generation-only clients. Use a peer that supports tag 7 when an exact claim is required.
+Tag 7 is an extension for clients that require the generation and offset to match in the same transaction. A mismatch returns tag 6 and leaves the generation unchanged. Tag 2 remains available to generation-only clients. For an exact claim with negotiated support, require `axp-handoff/0.2` in TLS. Updated servers accept both identifiers, including the initial tag 7 implementation that used `axp-handoff/0.1`.
 
 The Core codec and session handler use `Read + Write`. The workspace TCP
 adapter in `axp_lab::transport::handoff` negotiates the handoff ALPN over

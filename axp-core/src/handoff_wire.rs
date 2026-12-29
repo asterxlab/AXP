@@ -4,6 +4,7 @@ use super::{Checkpoint, JobId, MAX_APPEND_BYTES, Outcome, Store, append, claim, 
 use std::io::{self, Read, Write};
 
 pub const ALPN: &[u8] = b"axp-handoff/0.1";
+pub const EXACT_CLAIM_ALPN: &[u8] = b"axp-handoff/0.2";
 const STATUS: u8 = 1;
 const CLAIM: u8 = 2;
 const APPEND: u8 = 3;

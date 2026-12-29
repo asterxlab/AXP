@@ -89,6 +89,8 @@ Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `paus
 
 Pilot dùng `axp-handoff-upload --expect-checkpoint GENERATION:BYTES` để kiểm tra checkpoint ngay trong phiên tải. Khi nhận quyền ghi, tag 7 yêu cầu máy chủ kiểm tra generation và offset trong cùng giao dịch. Kiểm thử Windows x64 xác nhận offset tăng giữa lúc đọc trạng thái và nhận quyền ghi dẫn tới xung đột, giữ nguyên generation và dữ liệu. Tag 2 vẫn hỗ trợ client chỉ gửi generation. [Đặc tả](axp-core/README.md#job-handoff-frames) · [Tích hợp](tests/handoff.rs)
 
+Uploader yêu cầu `axp-handoff/0.2` khi chọn kiểm tra checkpoint đầy đủ và đóng phiên nếu chỉ thương lượng được `0.1`. Đối chứng trên Windows với gói diễn tập `5244cd5` truyền đủ 18.600 byte ở cả hai chiều giữa bản cũ và bản mới. Khi yêu cầu chế độ đầy đủ với máy chủ cũ, uploader báo thiếu hỗ trợ và checkpoint vẫn là `0:0`. [Đặc tả](axp-core/README.md#job-handoff-frames) · [Gói đối chứng](https://github.com/asterxlab/AXP/actions/runs/52495988014/artifacts/18133811801)
+
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)
 
 Bộ chạy pilot tách dừng, tiếp tục và đối chiếu journal thành ba lệnh có kết quả JSON. Trên Windows x64 cục bộ, bộ chạy dừng ở 16.384 byte, từ chối tệp bị thay đổi trước khi gửi tiếp và kiểm tra SHA-256 của đủ 34.387 byte sau khi khởi động lại tiến trình máy chủ. CI tại `e6c5756` dùng bộ chạy trên Windows client với Linux VM server và đối chiếu đủ tệp trong cả hai chiều. Còn chạy trên nhóm thiết bị riêng. [Bộ chạy](.github/handoff_pilot.py) · [CI](https://github.com/asterxlab/AXP/actions/runs/52236775585)

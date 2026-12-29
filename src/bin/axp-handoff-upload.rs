@@ -157,8 +157,13 @@ fn run() -> Result<()> {
         Some(file) => tls::tunnel_client_ca(identity, name, tls::read_der(Path::new(""), file)?)?,
         None => tls::tunnel_client(identity, None, name)?,
     };
+    let connect_client = if expected_checkpoint.is_some() {
+        Client::connect_endpoint_requiring_exact_claim
+    } else {
+        Client::connect_endpoint
+    };
     let connect = || {
-        Client::connect_endpoint(
+        connect_client(
             config.clone(),
             address.as_str(),
             name.clone(),
