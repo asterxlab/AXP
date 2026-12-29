@@ -75,11 +75,18 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$BUDGET_JSON" > "$RUNNER_TEMP/budget.json"
           status=0
-          python3 -B .github/pqc_setup_summary.py measurements --budget "$RUNNER_TEMP/budget.json" +            > "$RUNNER_TEMP/budget-result.json" || status=$?
+          result="$RUNNER_TEMP/budget-result.json"
+          python3 -B .github/pqc_setup_summary.py measurements --budget "$RUNNER_TEMP/budget.json" > "$result" || status=$?
           if [[ ! -s "$RUNNER_TEMP/budget-result.json" ]]; then exit 2; fi
           mkdir -p target/pqc-setup-budget
           report=target/pqc-setup-budget/report.json
-          jq --arg commit "$CANDIDATE" --arg runner "$MEASUREMENT_RUNNER" +            --argjson source_run_id "$HYBRID_RUN" --argjson source_artifact_id "$ARTIFACT_ID" +            '. + {$commit, $runner, $source_run_id, $source_artifact_id}' +            "$RUNNER_TEMP/budget-result.json" > "$report"
+          source=(
+            --arg commit "$CANDIDATE"
+            --arg runner "$MEASUREMENT_RUNNER"
+            --argjson source_run_id "$HYBRID_RUN"
+            --argjson source_artifact_id "$ARTIFACT_ID"
+          )
+          jq "${source[@]}" '. + {$commit, $runner, $source_run_id, $source_artifact_id}' "$result" > "$report"
           {
             printf '## %s · `%s`\n\n' "$MEASUREMENT_RUNNER" "$CANDIDATE"
             printf 'Source run %s, artifact %s\n\n' "$HYBRID_RUN" "$ARTIFACT_ID"
