@@ -1,4 +1,5 @@
 name: AXP post-quantum release evidence
+run-name: AXP release evidence · ${{ github.event.workflow_run.head_sha || inputs.candidate || github.sha }}
 
 on:
   workflow_run:
