@@ -251,13 +251,45 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
             committed[..end],
             "inspection changed bytes"
         );
-        let mut recovered = Journal::open(&path, JOB)?;
+        let mut recovered = Journal::open_with_file_limit(&path, JOB, boundary)?;
         assert_eq!(recovered.load(JOB)?, Some(first), "cut at {end}");
         assert_eq!(fs::metadata(&path)?.len(), boundary);
         let mut bytes = Vec::new();
         recovered.copy_payload(&mut bytes)?;
         assert_eq!(bytes, b"saved");
     }
+    let limit = committed.len() as u64;
+    let mut limited = Journal::open_with_file_limit(&path, JOB, limit - 1)?;
+    assert!(
+        append(
+            &mut limited,
+            JOB,
+            first.generation,
+            first.committed_bytes,
+            b"second"
+        )
+        .is_err()
+    );
+    assert_eq!(limited.load(JOB)?, Some(first));
+    assert_eq!(fs::metadata(&path)?.len(), boundary);
+    drop(limited);
+    let mut exact = Journal::open_with_file_limit(&path, JOB, limit)?;
+    let Outcome::Applied(second) = append(
+        &mut exact,
+        JOB,
+        first.generation,
+        first.committed_bytes,
+        b"second",
+    )?
+    else {
+        panic!("append at the exact byte limit failed")
+    };
+    assert!(claim(&mut exact, JOB, second.generation).is_err());
+    assert_eq!(exact.load(JOB)?, Some(second));
+    drop(exact);
+    assert!(Journal::open_with_file_limit(&path, JOB, limit - 1).is_err());
+    assert_eq!(fs::read(&path)?, committed);
+
     let mut corrupt = committed.clone();
     *corrupt.last_mut().unwrap() ^= 1;
     fs::write(&path, &corrupt)?;
@@ -654,7 +686,7 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
             .status()?
             .success()
     );
-    let launch = || -> Result<(RunningServer, SocketAddr)> {
+    let launch = |options: &[&str]| -> Result<(RunningServer, SocketAddr)> {
         let limit = data.len().to_string();
         let mut child = RunningServer(
             server_command()
@@ -663,6 +695,7 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
                 .args(["127.0.0.1:0", JOB_HEX])
                 .arg(&journal)
                 .args(["--max-bytes", &limit, "--exchange-timeout-ms", "750"])
+                .args(options)
                 .stdout(Stdio::piped())
                 .spawn()?,
         );
@@ -677,7 +710,7 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
     };
     let config = tls::client(peer.identity.path())?;
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
-    let (first, address) = launch()?;
+    let (first, address) = launch(&[])?;
     let mut stalled = dial(config.clone(), address, name.clone())?;
     stalled
         .sock
@@ -757,7 +790,7 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
     }
     drop(first);
 
-    let (restarted, address) = launch()?;
+    let (restarted, address) = launch(&[])?;
     let stdout = upload(address, &["--output", "jsonl"])?;
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
@@ -775,10 +808,20 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         panic!("claim failed before checking quota");
     };
     assert!(excess.append(at, vec![0]).is_err());
-    let mut check = Client::connect(config, address, name, JOB)?;
+    let mut check = Client::connect(config.clone(), address, name.clone(), JOB)?;
     assert_eq!(check.status()?, at);
     check.close()?;
     drop(restarted);
+
+    let file_bytes = fs::metadata(&journal)?.len();
+    let (capped, address) = launch(&["--max-journal-bytes", &file_bytes.to_string()])?;
+    let mut client = Client::connect(config.clone(), address, name.clone(), JOB)?;
+    assert!(client.claim(at.generation).is_err());
+    let mut client = Client::connect(config, address, name, JOB)?;
+    assert_eq!(client.status()?, at);
+    client.close()?;
+    drop(capped);
+    assert_eq!(fs::metadata(&journal)?.len(), file_bytes);
 
     let status = server_command()
         .args(["status", JOB_HEX])

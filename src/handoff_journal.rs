@@ -18,6 +18,7 @@ pub struct Journal {
     file: File,
     job: JobId,
     checkpoint: Checkpoint,
+    max_file_bytes: u64,
     failed: bool,
 }
 
@@ -46,16 +47,26 @@ impl Journal {
             file,
             job,
             checkpoint: Checkpoint::default(),
+            max_file_bytes: u64::MAX,
             failed: false,
         })
     }
 
     pub fn open(path: &Path, job: JobId) -> io::Result<Self> {
+        Self::open_with_file_limit(path, job, u64::MAX)
+    }
+
+    /// Bound journal length, including the header and all transaction records.
+    /// Recover an incomplete tail only if the committed journal fits the limit.
+    pub fn open_with_file_limit(path: &Path, job: JobId, max_file_bytes: u64) -> io::Result<Self> {
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         lock(&file)?;
         validate_header(&mut file, job)?;
 
         let (checkpoint, end) = scan(&mut file, &mut io::sink())?;
+        if end > max_file_bytes {
+            return Err(file_limit_error());
+        }
         // Discard only the incomplete transaction at the end of the journal.
         if file.metadata()?.len() != end {
             file.set_len(end)?;
@@ -67,6 +78,7 @@ impl Journal {
             file,
             job,
             checkpoint,
+            max_file_bytes,
             failed: false,
         })
     }
@@ -168,7 +180,15 @@ impl Store for Journal {
             ));
         }
         self.failed = true;
-        self.file.seek(SeekFrom::End(0))?;
+        let end = self.file.seek(SeekFrom::End(0))?;
+        let record_bytes = (RECORD + bytes.len() + COMMIT.len()) as u64;
+        if end
+            .checked_add(record_bytes)
+            .is_none_or(|next_end| next_end > self.max_file_bytes)
+        {
+            self.failed = false;
+            return Err(file_limit_error());
+        }
         let mut record = [0; RECORD];
         record[..8].copy_from_slice(&next.generation.to_be_bytes());
         record[8..16].copy_from_slice(&next.committed_bytes.to_be_bytes());
@@ -272,6 +292,10 @@ fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid handoff journal")
+}
+
+fn file_limit_error() -> io::Error {
+    io::Error::other("handoff journal exceeds the configured file byte limit")
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]

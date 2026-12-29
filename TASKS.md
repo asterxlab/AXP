@@ -81,6 +81,8 @@ SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc ph
 
 Máy chủ đặt thời hạn riêng qua `Server::accept_with_exchange_timeout` hoặc `serve --exchange-timeout-ms MS`. Trên Windows x64, cấu hình 750 ms đóng yêu cầu chưa hoàn chỉnh và máy chủ vẫn phục vụ các lượt tiếp theo. Phần xác thực TLS có thời hạn riêng. [Tích hợp](tests/handoff.rs)
 
+`serve --max-journal-bytes LIMIT` giới hạn toàn bộ tệp journal. Ca Windows x64 ghi được bản ghi vừa khít hạn mức, từ chối append hoặc lần nhận quyền ghi vượt hạn mức, rồi vẫn đọc được checkpoint cũ. Khi mở lại, journal bỏ phần đuôi dở dang nếu các bản ghi đã commit vẫn nằm trong hạn mức. [Hướng dẫn](README.md#try-an-application-handoff)
+
 Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `pause`, `resume` và `verify` theo job, bản build, SHA-256, checkpoint và vai trò Windows/Linux. Người chạy cung cấp commit của gói và ghi lại hai thiết bị để phục vụ nghiệm thu. [Hướng dẫn](README.md#try-an-application-handoff)
 
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)
