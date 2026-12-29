@@ -180,3 +180,30 @@ jobs:
           archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
           gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS SHA256SUMS.sigstore.json \
             --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes
+
+  verify_published:
+    needs: [gate, publish]
+    permissions:
+      contents: read
+      attestations: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the downloadable release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="axp-lab-$PACKAGE_VERSION"
+          gh release download "$GITHUB_REF_NAME" --repo "$GH_REPO" --dir published \
+            --pattern "$base-windows-x86_64.zip" \
+            --pattern "$base-linux-x86_64.tar.gz" \
+            --pattern "$base-linux-aarch64.tar.gz" \
+            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
+          python3 -B .github/verify_release.py published "$PACKAGE_VERSION" "$GITHUB_SHA" --repo "$GH_REPO"

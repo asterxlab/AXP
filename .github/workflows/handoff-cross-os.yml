@@ -74,3 +74,11 @@ jobs:
             if ($rows.Count -ne 1) { throw "Expected one post-restart result for $role" }
             Write-Output "::notice title=Cross-OS application handoff::$($rows[0].Line)"
           }
+      - name: Retain cross-OS handoff evidence
+        if: ${{ !cancelled() && hashFiles('target/handoff-cross-os.log') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: handoff-cross-os-${{ github.run_attempt }}
+          path: target/handoff-cross-os.log
+          if-no-files-found: error
+          retention-days: 30

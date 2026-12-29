@@ -120,7 +120,10 @@ def main(qemu, base, bin_dir):
             wait_for(guest, log, "READY 10.0.2.15:9395", occurrences=2)
             resumed = json.loads(run_pilot("resume", pause_receipt))
             assert (resumed["bytes"], resumed["sha256"]) == (len(SOURCE), DIGEST), resumed
-            guest.stdin.write(b"export\n")
+            final_checkpoint = resumed["checkpoint"]
+            guest.stdin.write(
+                f"export {final_checkpoint['generation']} {final_checkpoint['committed_bytes']}\n".encode("ascii")
+            )
             guest.stdin.flush()
             result = wait_for(guest, log, "PASS server windows-handoff")
             assert f"HANDOFF_DIGEST {DIGEST}" in result, result
@@ -152,7 +155,10 @@ def main(qemu, base, bin_dir):
                 result = wait_for(guest, guest_log, "PASS client windows-handoff")
                 assert checkpoint in result, result
                 assert f"COMPLETE committed_bytes={len(SOURCE)}" in result, result
-        output = sp.check_output(command("handoff-server", "export", JOB, journal), timeout=10)
+        output = sp.check_output(
+            command("handoff-server", "export", JOB, journal, "--expect-checkpoint", "2", str(len(SOURCE))),
+            timeout=10,
+        )
         assert output == SOURCE
         print(f"HANDOFF linux-client windows-server restart=verified bytes={len(output)} sha256={DIGEST}")
 

@@ -50,6 +50,7 @@ ARTIFACT_NAMES = {
     "pqc-lab.yml": tuple(f"pqc-lab-{runner}" for runner in NATIVE_RUNNERS),
     "market-baseline.yml": tuple(f"market-baseline-{runner}" for runner in LINUX_RUNNERS),
     "endurance.yml": ("hybrid-endurance-{id}-{run_attempt}",),
+    "handoff-cross-os.yml": ("handoff-cross-os-{run_attempt}",),
 }
 
 
