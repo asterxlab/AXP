@@ -2,16 +2,18 @@ use axp_lab::{
     Result, cli,
     handoff::{Checkpoint, JobId, Store},
     tls,
-    transport::handoff::{Server, journal::Journal},
+    transport::handoff::{DEFAULT_EXCHANGE_TIMEOUT, Server, journal::Journal},
 };
 use std::{
     io::{self, Write},
     net::{SocketAddr, TcpListener},
+    num::NonZeroU64,
     path::Path,
+    time::Duration,
 };
 
 const USAGE: &str = "axp-handoff-server init JOB_ID_HEX NEW_JOURNAL\n\
-axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL [--max-bytes LIMIT]\n\
+axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL [--max-bytes LIMIT] [--exchange-timeout-ms MS]\n\
 axp-handoff-server status JOB_ID_HEX JOURNAL\n\
 axp-handoff-server export JOB_ID_HEX JOURNAL [--expect-checkpoint GENERATION BYTES]\n\
 Serve one job to one pinned client certificate, one session at a time. Stop serving before exporting the committed bytes to stdout.";
@@ -48,6 +50,7 @@ fn serve(
     job: JobId,
     path: &Path,
     max_bytes: u64,
+    exchange_timeout: Duration,
 ) -> Result<()> {
     let client_leaf = tls::read_der(directory, "client.cert")?;
     let config = tls::server(directory)?;
@@ -63,9 +66,12 @@ fn serve(
     io::stdout().flush()?;
 
     for connection in listener.incoming() {
-        let result = Server::accept(config.clone(), connection?, |leaf| {
-            (leaf == client_leaf).then_some(job)
-        });
+        let result = Server::accept_with_exchange_timeout(
+            config.clone(),
+            connection?,
+            |leaf| (leaf == client_leaf).then_some(job),
+            exchange_timeout,
+        );
         let error = match result {
             Ok(mut session) => loop {
                 match session.exchange(&mut journal) {
@@ -104,17 +110,28 @@ fn run() -> Result<()> {
             Journal::create(path.as_ref(), cli::handoff_job_id(job)?)?;
         }
         [command, directory, address, job, path, options @ ..] if command == "serve" => {
-            let max_bytes = match options {
-                [] => u64::MAX,
-                [flag, limit] if flag == "--max-bytes" => limit.parse()?,
-                _ => return Err(USAGE.into()),
-            };
+            let (mut max_bytes, mut exchange_timeout) = (None, None);
+            for pair in options.chunks(2) {
+                match pair {
+                    [flag, limit] if flag == "--max-bytes" && max_bytes.is_none() => {
+                        max_bytes = Some(limit.parse()?);
+                    }
+                    [flag, millis]
+                        if flag == "--exchange-timeout-ms" && exchange_timeout.is_none() =>
+                    {
+                        let millis = millis.parse::<NonZeroU64>()?;
+                        exchange_timeout = Some(Duration::from_millis(millis.get()));
+                    }
+                    _ => return Err(USAGE.into()),
+                }
+            }
             serve(
                 directory.as_ref(),
                 address.parse()?,
                 cli::handoff_job_id(job)?,
                 path.as_ref(),
-                max_bytes,
+                max_bytes.unwrap_or(u64::MAX),
+                exchange_timeout.unwrap_or(DEFAULT_EXCHANGE_TIMEOUT),
             )?;
         }
         [command, job, path] if command == "status" => {

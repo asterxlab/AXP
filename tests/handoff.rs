@@ -623,8 +623,9 @@ fn check_upload_after_lost_reply(
 
 #[test]
 fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
+    use axp_lab::{handoff::wire::Request, transport::handoff::dial};
     use std::{
-        io::{BufRead, BufReader},
+        io::{BufRead, BufReader, Read, Write},
         net::SocketAddr,
         process::{Child, Command, Stdio},
     };
@@ -661,7 +662,7 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
                 .arg(peer.identity.path())
                 .args(["127.0.0.1:0", JOB_HEX])
                 .arg(&journal)
-                .args(["--max-bytes", &limit])
+                .args(["--max-bytes", &limit, "--exchange-timeout-ms", "750"])
                 .stdout(Stdio::piped())
                 .spawn()?,
         );
@@ -677,6 +678,25 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
     let config = tls::client(peer.identity.path())?;
     let name = rustls::pki_types::ServerName::try_from("axp.test")?;
     let (first, address) = launch()?;
+    let mut stalled = dial(config.clone(), address, name.clone())?;
+    stalled
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut request = Vec::new();
+    Request::Status(JOB).write(&mut request)?;
+    stalled.write_all(&request[..1])?;
+    stalled.flush()?;
+    match stalled.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ) => {}
+        result => panic!("expected server to close the incomplete request: {result:?}"),
+    }
+    drop(stalled);
+
     let mut unauthorized = Client::connect(config, address, name, [2; 16])?;
     assert!(
         unauthorized.status().is_err(),

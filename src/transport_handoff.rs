@@ -20,7 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default limit for the network I/O of a handoff request and reply.
+pub const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn verify(conn: &Connection) -> Result<()> {
@@ -265,16 +266,29 @@ fn normalize_timeout(error: io::Error) -> io::Error {
 pub struct Server {
     stream: StreamOwned<ServerConnection, ExchangeSocket>,
     session: ServerSession,
+    exchange_timeout: Duration,
 }
 
 impl Server {
     /// Use a configuration that verifies client certificates. The callback maps
     /// the authenticated leaf certificate to the job that this connection may claim.
     pub fn accept(
-        mut config: Arc<ServerConfig>,
+        config: Arc<ServerConfig>,
         socket: TcpStream,
         authorize: impl FnOnce(&[u8]) -> Option<JobId>,
     ) -> Result<Self> {
+        Self::accept_with_exchange_timeout(config, socket, authorize, DEFAULT_EXCHANGE_TIMEOUT)
+    }
+
+    /// Apply the supplied timeout to each request and reply after authentication.
+    /// TLS authentication uses its own deadline.
+    pub fn accept_with_exchange_timeout(
+        mut config: Arc<ServerConfig>,
+        socket: TcpStream,
+        authorize: impl FnOnce(&[u8]) -> Option<JobId>,
+        exchange_timeout: Duration,
+    ) -> Result<Self> {
+        exchange_deadline(exchange_timeout)?;
         let settings = Arc::make_mut(&mut config);
         settings.alpn_protocols = vec![ALPN.to_vec()];
         settings.send_tls13_tickets = 0;
@@ -295,6 +309,7 @@ impl Server {
         Ok(Self {
             stream: StreamOwned::new(conn, ExchangeSocket::new(socket)),
             session: ServerSession::new(job),
+            exchange_timeout,
         })
     }
 
@@ -302,7 +317,7 @@ impl Server {
     /// error drops the connection and its claim. The store may already have
     /// committed a write when sending the reply fails.
     pub fn exchange(mut self, store: &mut impl Store) -> Result<Self> {
-        self.stream.sock.deadline = exchange_deadline(DEFAULT_EXCHANGE_TIMEOUT)?;
+        self.stream.sock.deadline = exchange_deadline(self.exchange_timeout)?;
         self.session.exchange(&mut self.stream, store)?;
         Ok(self)
     }

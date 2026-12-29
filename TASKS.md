@@ -79,6 +79,8 @@ Trên ứng viên `7e29455`, hybrid đạt 480/480 lần bắt tay TCP/QUIC trê
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)
 
+Máy chủ đặt thời hạn riêng qua `Server::accept_with_exchange_timeout` hoặc `serve --exchange-timeout-ms MS`. Trên Windows x64, cấu hình 750 ms đóng yêu cầu chưa hoàn chỉnh và máy chủ vẫn phục vụ các lượt tiếp theo. Phần xác thực TLS có thời hạn riêng. [Tích hợp](tests/handoff.rs)
+
 Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `pause`, `resume` và `verify` theo job, bản build, SHA-256, checkpoint và vai trò Windows/Linux. Người chạy cung cấp commit của gói và ghi lại hai thiết bị để phục vụ nghiệm thu. [Hướng dẫn](README.md#try-an-application-handoff)
 
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)
