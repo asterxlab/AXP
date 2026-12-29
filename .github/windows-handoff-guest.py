@@ -30,7 +30,9 @@ def overlay(role, identity, port):
         "identity": (0o040700, b""), "host-port": (0o100600, str(port).encode()),
         **{f"identity/{path.name}": (0o100600, path.read_bytes()) for path in identity.iterdir()},
     }
-    if role == "client":
+    if role == "server":
+        files["expected-bytes"] = (0o100600, str(len(SOURCE)).encode("ascii"))
+    else:
         files["source.bin"] = (0o100600, SOURCE)
     files["TRAILER!!!"] = (0, b"")
     archive = bytearray()
@@ -120,10 +122,10 @@ def main(qemu, base, bin_dir):
             wait_for(guest, log, "READY 10.0.2.15:9395", occurrences=2)
             resumed = json.loads(run_pilot("resume", pause_receipt))
             assert (resumed["bytes"], resumed["sha256"]) == (len(SOURCE), DIGEST), resumed
-            final_checkpoint = resumed["checkpoint"]
-            guest.stdin.write(
-                f"export {final_checkpoint['generation']} {final_checkpoint['committed_bytes']}\n".encode("ascii")
-            )
+            assert resumed["checkpoint"] == {
+                "event": "complete", "generation": 2, "committed_bytes": len(SOURCE),
+            }, resumed
+            guest.stdin.write(b"export\n")
             guest.stdin.flush()
             result = wait_for(guest, log, "PASS server windows-handoff")
             assert f"HANDOFF_DIGEST {DIGEST}" in result, result

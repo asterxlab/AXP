@@ -28,12 +28,12 @@ if [ -f /windows-handoff ]; then
         echo "HANDOFF_RESTART linux-server"
         axp-handoff-server serve /identity 10.0.2.15:9395 "$job" /tmp/handoff.journal &
         pid=$!
-        read -r command generation bytes < /dev/ttyS0
+        read -r command < /dev/ttyS0
         test "$command" = export
         kill "$pid"
         wait "$pid" || true
         axp-handoff-server export "$job" /tmp/handoff.journal \
-            --expect-checkpoint "$generation" "$bytes" > /tmp/handoff.out
+            --expect-checkpoint 2 "$(cat /expected-bytes)" > /tmp/handoff.out
         echo "HANDOFF_DIGEST $(sha256sum /tmp/handoff.out | cut -d ' ' -f1)"
     else
         endpoint="10.0.2.2:$(cat /host-port)"
