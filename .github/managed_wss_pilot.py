@@ -17,10 +17,8 @@ import tempfile
 import time
 
 
-RELAY = "free.pinggy.io"
-RELAY_HOST_KEY = "SHA256:nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM"
 READY = r"^READY (127\.0\.0\.1:[1-9][0-9]*)$"
-RELAY_ENDPOINT = r"tcp://([\w.-]+\.pinggy\.(?:link|online|io):[1-9][0-9]*)"
+TUNNEL_HOST = r"https://([a-z0-9-]+\.trycloudflare\.com)"
 PAIRS = 6
 
 
@@ -54,19 +52,28 @@ def wait_endpoint(child, log, pattern, timeout):
     raise TimeoutError(f"{log.stem} did not publish an endpoint")
 
 
-def relay_command(root, local_port):
-    keys = sp.check_output(["ssh-keyscan", "-T", "12", "-p", "443", "-t", "rsa", RELAY], timeout=20)
-    entries = keys.splitlines()
-    if not entries or any(RELAY_HOST_KEY.encode() not in sp.check_output(
-        ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"], input=entry + b"\n", timeout=5,
-    ).split() for entry in entries):
-        raise RuntimeError("managed relay host key does not match its published fingerprint")
-    known = root / "known_hosts"
-    known.write_bytes(keys)
-    return ["ssh", "-T", "-F", "/dev/null", "-p", "443", "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
-            "-o", "IdentityAgent=none", "-o", "PubkeyAuthentication=no", "-o", "ExitOnForwardFailure=yes",
-            "-o", "ServerAliveInterval=15", "-R", f"0:127.0.0.1:{local_port}", f"tcp@{RELAY}"]
+@contextmanager
+def managed_route(cloudflared, root, direct):
+    origin_log, client_log = (root / name for name in ("origin.log", "connector.log"))
+    with process([cloudflared, "tunnel", "--no-autoupdate", "--protocol", "http2",
+                  "--url", f"tcp://{direct}"], origin_log) as origin:
+        hostname = wait_endpoint(origin, origin_log, TUNNEL_HOST, 30)
+        wait_endpoint(origin, origin_log, r"(Registered tunnel connection)", 30)
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+                break
+            except socket.gaierror:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Quick Tunnel hostname did not resolve") from None
+                time.sleep(1)
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{reservation.getsockname()[1]}"
+        with process([cloudflared, "access", "tcp", "--hostname", hostname, "--url", address], client_log) as connector:
+            wait_endpoint(connector, client_log, r"(Start Websocket listener)", 15)
+            yield address
 
 
 def websocket_headers(reader):
@@ -146,20 +153,20 @@ def verify_managed_frames(root, endpoint, client):
                     assert reply is None or (reply[0] == 8 and reply[1][:2] == struct.pack("!H", 1009)), reply
 
 
-def pilot(binaries, root):
+def pilot(binaries, root, cloudflared):
+    extension = ".exe" if sys.platform == "win32" else ""
     client, server, outsider = (root / name for name in ("client", "server", "outsider"))
     for role, identity in (("client", client), ("server", server), ("client", outsider)):
-        sp.run([binaries / f"axp-{role}", "init-peer", identity], check=True, timeout=10)
+        sp.run([binaries / f"axp-{role}{extension}", "init-peer", identity], check=True, timeout=10)
     (server / "client.cert").write_bytes((client / "client.cert").read_bytes())
     for identity in (client, outsider):
         (identity / "server.cert").write_bytes((server / "server.cert").read_bytes())
-    axp = binaries / "axp"
+    axp = binaries / f"axp{extension}"
     echo = [axp, "websocket", "echo-server", server, "127.0.0.1:0"]
-    wss_log, tcp_log, relay_log = (root / name for name in ("wss.log", "tcp.log", "relay.log"))
+    wss_log, tcp_log = (root / name for name in ("wss.log", "tcp.log"))
     with process([*echo, "--path=/pilot", f"--sessions={2 * PAIRS + 1}", "--max-failed-sessions=5"], wss_log) as wss:
         direct = wait_endpoint(wss, wss_log, READY, 10)
-        with process(relay_command(root, direct.rsplit(":", 1)[1]), relay_log) as relay:
-            managed = wait_endpoint(relay, relay_log, RELAY_ENDPOINT, 30)
+        with managed_route(cloudflared, root, direct) as managed:
             with process([*echo, "--transport=tcp", f"--sessions={PAIRS}"], tcp_log) as tcp:
                 baseline = wait_endpoint(tcp, tcp_log, READY, 10)
                 output = sp.check_output(
@@ -172,7 +179,7 @@ def pilot(binaries, root):
             verify_managed_frames(root, managed, client)
             assert wss.wait(timeout=10) == 0
     return {
-        "managed_provider": "Pinggy TCP passthrough", "commit": os.environ.get("GITHUB_SHA"),
+        "managed_provider": "Cloudflare Quick Tunnel TCP over WebSocket", "commit": os.environ.get("GITHUB_SHA"),
         "managed_fragmented_echo_bytes": 1400, "managed_oversized_rejected_bytes": 1401,
         **json.loads(output),
     }
@@ -182,9 +189,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--cloudflared", type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="axp-managed-wss-") as directory:
         Path(directory).chmod(0o700)
-        report = pilot(args.binaries.resolve(), Path(directory))
+        report = pilot(args.binaries.resolve(), Path(directory), args.cloudflared.resolve())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
