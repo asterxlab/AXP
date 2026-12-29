@@ -12,6 +12,14 @@ const HEADER_LEN: usize = MAGIC.len() + size_of::<JobId>();
 const RECORD: usize = 20;
 const COMMIT: &[u8; 8] = b"AXPCMIT1";
 
+/// Journal usage and checkpoint observed under a shared file lock.
+pub struct JournalInspection {
+    pub checkpoint: Checkpoint,
+    /// Total file length, including any incomplete transaction.
+    pub journal_bytes: u64,
+    pub incomplete_tail_bytes: u64,
+}
+
 /// Use a local filesystem and keep the journal in an operator-owned directory.
 /// Retain the OS lock for the lifetime of this handle.
 pub struct Journal {
@@ -85,9 +93,20 @@ impl Journal {
 
     /// Inspect complete journal records without truncating or syncing the file.
     pub fn inspect(path: &Path, job: JobId) -> io::Result<Checkpoint> {
+        Ok(Self::inspect_usage(path, job)?.checkpoint)
+    }
+
+    /// Inspect the committed checkpoint and file usage without recovering the tail.
+    pub fn inspect_usage(path: &Path, job: JobId) -> io::Result<JournalInspection> {
         with_read_only(path, job, |file| {
-            let (checkpoint, _) = scan(file, &mut io::sink())?;
-            Ok(checkpoint)
+            let (checkpoint, end) = scan(file, &mut io::sink())?;
+            let journal_bytes = file.metadata()?.len();
+            let incomplete_tail_bytes = journal_bytes.checked_sub(end).ok_or_else(invalid)?;
+            Ok(JournalInspection {
+                checkpoint,
+                journal_bytes,
+                incomplete_tail_bytes,
+            })
         })
     }
 

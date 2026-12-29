@@ -261,6 +261,8 @@ Add `--resume-retries COUNT` to retry transient network errors while connecting 
 
 For a pilot, set `--max-bytes LIMIT` on the server to cap committed payload bytes per job. Use `--max-journal-bytes LIMIT` to cap the journal file, including its header, claim records and append metadata. The server rejects an update that would exceed the file limit before writing any bytes. Existing committed records must fit the limit when the server opens the journal. With the server stopped, `axp-handoff-server status JOB_ID JOURNAL` prints the generation and byte offset from complete journal records. It opens the journal read-only and leaves any incomplete tail for recovery when the server restarts.
 
+Use `axp-handoff-server status JOB_ID JOURNAL --output jsonl` to include `journal_bytes` (the current file length) and `incomplete_tail_bytes` (the bytes that restart recovery can discard). Subtract the incomplete tail from the file length to find how much of the journal limit the complete records use.
+
 With the server running, use `axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID --status` to read the checkpoint over mTLS without claiming write access. The pilot server processes one session at a time, so query between upload sessions.
 
 Upload and status accept a DNS name or IP address in `HOST:PORT`. Each connection attempt resolves the endpoint again. The returned addresses share a five-second TCP connection budget after DNS resolution. The connected peer still authenticates against the explicit `SERVER_NAME`. Use the same job and durable journal when moving the server.

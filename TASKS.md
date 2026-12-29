@@ -83,6 +83,8 @@ Máy chủ đặt thời hạn riêng qua `Server::accept_with_exchange_timeout`
 
 `serve --max-journal-bytes LIMIT` giới hạn toàn bộ tệp journal. Ca Windows x64 ghi được bản ghi vừa khít hạn mức, từ chối append hoặc lần nhận quyền ghi vượt hạn mức, rồi vẫn đọc được checkpoint cũ. Khi mở lại, journal bỏ phần đuôi dở dang nếu các bản ghi đã commit vẫn nằm trong hạn mức. [Hướng dẫn](README.md#try-an-application-handoff)
 
+`axp-handoff-server status JOB_ID JOURNAL --output jsonl` ghi checkpoint, kích thước hiện tại của journal và số byte ở phần đuôi dở dang. Cả ba được đọc dưới cùng khóa journal. Ca Windows x64 đối chiếu từng vị trí cắt của một bản ghi dở dang. Lệnh trạng thái giữ nguyên nội dung tệp. [Tích hợp](tests/handoff.rs)
+
 Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `pause`, `resume` và `verify` theo job, bản build, SHA-256, checkpoint và vai trò Windows/Linux. Người chạy cung cấp commit của gói và ghi lại hai thiết bị để phục vụ nghiệm thu. [Hướng dẫn](README.md#try-an-application-handoff)
 
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)

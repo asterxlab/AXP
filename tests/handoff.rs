@@ -240,9 +240,31 @@ fn journal_recovers_partial_records_and_keeps_committed_bytes() -> Result<()> {
     drop(journal);
     let committed = fs::read(&path)?;
 
+    let partial = &committed[..boundary as usize + 3];
+    fs::write(&path, partial)?;
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_axp-handoff-server"))
+        .args(["status", JOB_HEX])
+        .arg(&path)
+        .args(["--output", "jsonl"])
+        .output()?;
+    assert!(status.status.success(), "{:?}", status.stderr);
+    assert_eq!(
+        String::from_utf8(status.stdout)?.trim(),
+        format!(
+            r#"{{"event":"status","generation":{},"committed_bytes":{},"journal_bytes":{},"incomplete_tail_bytes":3}}"#,
+            first.generation,
+            first.committed_bytes,
+            partial.len()
+        )
+    );
+    assert_eq!(fs::read(&path)?, partial);
+
     for end in boundary as usize..committed.len() {
         fs::write(&path, &committed[..end])?;
-        assert_eq!(Journal::inspect(&path, JOB)?, first, "inspect cut at {end}");
+        let inspected = Journal::inspect_usage(&path, JOB)?;
+        assert_eq!(inspected.checkpoint, first, "inspect cut at {end}");
+        assert_eq!(inspected.journal_bytes, end as u64);
+        assert_eq!(inspected.incomplete_tail_bytes, end as u64 - boundary);
         let mut exported = Vec::new();
         Journal::export(&path, JOB, &mut exported)?;
         assert_eq!(exported, b"saved", "export cut at {end}");

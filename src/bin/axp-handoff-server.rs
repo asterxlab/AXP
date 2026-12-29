@@ -14,7 +14,7 @@ use std::{
 
 const USAGE: &str = "axp-handoff-server init JOB_ID_HEX NEW_JOURNAL\n\
 axp-handoff-server serve IDENTITY_DIR IP:PORT JOB_ID_HEX JOURNAL [--max-bytes LIMIT] [--max-journal-bytes LIMIT] [--exchange-timeout-ms MS]\n\
-axp-handoff-server status JOB_ID_HEX JOURNAL\n\
+axp-handoff-server status JOB_ID_HEX JOURNAL [--output text|jsonl]\n\
 axp-handoff-server export JOB_ID_HEX JOURNAL [--expect-checkpoint GENERATION BYTES]\n\
 Serve one job to one pinned client certificate, one session at a time. Stop serving before exporting the committed bytes to stdout.";
 
@@ -141,13 +141,30 @@ fn run() -> Result<()> {
                 exchange_timeout.unwrap_or(DEFAULT_EXCHANGE_TIMEOUT),
             )?;
         }
-        [command, job, path] if command == "status" => {
+        [command, job, path, options @ ..] if command == "status" => {
+            let jsonl = match options {
+                [] => false,
+                [flag, format] if flag == "--output" && format == "text" => false,
+                [flag, format] if flag == "--output" && format == "jsonl" => true,
+                _ => return Err(USAGE.into()),
+            };
             let job = cli::handoff_job_id(job)?;
-            let at = Journal::inspect(path.as_ref(), job)?;
-            println!(
-                "STATUS generation={} committed_bytes={}",
-                at.generation, at.committed_bytes
-            );
+            let usage = Journal::inspect_usage(path.as_ref(), job)?;
+            let at = usage.checkpoint;
+            if jsonl {
+                println!(
+                    r#"{{"event":"status","generation":{},"committed_bytes":{},"journal_bytes":{},"incomplete_tail_bytes":{}}}"#,
+                    at.generation,
+                    at.committed_bytes,
+                    usage.journal_bytes,
+                    usage.incomplete_tail_bytes
+                );
+            } else {
+                println!(
+                    "STATUS generation={} committed_bytes={}",
+                    at.generation, at.committed_bytes
+                );
+            }
         }
         [command, job, path, options @ ..] if command == "export" => {
             let job = cli::handoff_job_id(job)?;
