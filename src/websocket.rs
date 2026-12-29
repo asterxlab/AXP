@@ -25,13 +25,13 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ECHO_SESSIONS: usize = 1000;
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
 axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
-axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH] [--sessions=COUNT]\n\
+axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH] [--sessions=COUNT] [--max-failed-sessions=COUNT]\n\
 axp websocket probe IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
 Use --host to set the HTTP Host header for virtual-host routing. SERVER_NAME controls TLS verification.\n\
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.\n\
-The probe exchanges synthetic IPv4 packets with the mTLS echo-server. The echo-server defaults to one session.";
+The probe exchanges synthetic IPv4 packets with the mTLS echo-server. The echo-server defaults to one completed session and no tolerated failures.";
 
 fn checked_path(path: &str) -> Result<&str> {
     let valid_segment = |segment: &str| {
@@ -57,6 +57,7 @@ struct Options<'a> {
     server_name: Option<&'a str>,
     host: Option<Authority>,
     sessions: Option<usize>,
+    max_failed_sessions: Option<usize>,
 }
 
 fn checked_authority(value: &str) -> Result<Authority> {
@@ -98,6 +99,19 @@ fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
             }
             if result.sessions.replace(count).is_some() {
                 return Err("duplicate --sessions".into());
+            }
+        } else if let Some(count) = option
+            .strip_prefix("--max-failed-sessions=")
+            .filter(|_| !client)
+        {
+            let count = count.parse::<usize>()?;
+            if count > MAX_ECHO_SESSIONS {
+                return Err(
+                    format!("expected --max-failed-sessions in 0..={MAX_ECHO_SESSIONS}").into(),
+                );
+            }
+            if result.max_failed_sessions.replace(count).is_some() {
+                return Err("duplicate --max-failed-sessions".into());
             }
         } else if client && !option.starts_with('-') && result.server_name.is_none() {
             result.server_name = Some(tls::profile_server_name(Some(option))?);
@@ -330,6 +344,29 @@ fn echo(mut wire: WebSocket<StreamOwned<ServerConnection, TimedSocket>>) -> Resu
     }
 }
 
+fn serve_echo(
+    listener: TcpListener,
+    path: &str,
+    tls: Arc<ServerConfig>,
+    mut sessions: usize,
+    mut remaining_failures: usize,
+) -> Result<()> {
+    while sessions > 0 {
+        let (socket, _) = listener.accept()?;
+        match accept(socket, path, tls.clone()).and_then(echo) {
+            Ok(()) => sessions -= 1,
+            Err(error) if remaining_failures > 0 => {
+                remaining_failures -= 1;
+                eprintln!(
+                    "AXP WebSocket session failed ({remaining_failures} further failures allowed): {error}"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn probe(
     mut wire: WebSocket<StreamOwned<ClientConnection, TimedSocket>>,
     setup: Duration,
@@ -388,6 +425,9 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     if options.sessions.is_some() && role != "echo-server" {
         return Err("--sessions applies to echo-server".into());
     }
+    if options.max_failed_sessions.is_some() && role != "echo-server" {
+        return Err("--max-failed-sessions applies to echo-server".into());
+    }
     let path = options.path.unwrap_or(DEFAULT_PATH);
     match role.to_str() {
         Some("server" | "echo-server") => {
@@ -396,11 +436,13 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
             let listener = TcpListener::bind(endpoint)?;
             eprintln!("READY {}", listener.local_addr()?);
             if role == "echo-server" {
-                for _ in 0..options.sessions.unwrap_or(1) {
-                    let wire = accept(listener.accept()?.0, path, tls.clone())?;
-                    echo(wire)?;
-                }
-                Ok(())
+                serve_echo(
+                    listener,
+                    path,
+                    tls,
+                    options.sessions.unwrap_or(1),
+                    options.max_failed_sessions.unwrap_or(0),
+                )
             } else {
                 let wire = accept(listener.accept()?.0, path, tls)?;
                 bridge(
@@ -444,6 +486,34 @@ mod tests {
         Frame,
         coding::{Data, OpCode},
     };
+
+    #[test]
+    fn rejected_upgrades_do_not_consume_the_completed_session_limit() -> Result<()> {
+        let (client_tls, server_tls) = tls::configs(false, false)?;
+        for (max_failed, rejected, success) in [(0, 1, false), (1, 2, false), (1, 1, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            let server_tls = server_tls.clone();
+            let server = std::thread::spawn(move || {
+                serve_echo(listener, DEFAULT_PATH, server_tls, 1, max_failed)
+            });
+            for _ in 0..rejected {
+                assert!(dial(&[address], "axp.test", "/wrong", client_tls.clone(), None).is_err());
+            }
+            if success {
+                let mut wire = dial(
+                    &[address],
+                    "axp.test",
+                    DEFAULT_PATH,
+                    client_tls.clone(),
+                    None,
+                )?;
+                close(&mut wire)?;
+            }
+            assert_eq!(server.join().unwrap().is_ok(), success);
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolves_dns_endpoint_and_preserves_explicit_tls_name() -> Result<()> {
