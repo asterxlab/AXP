@@ -3,7 +3,7 @@
 #[path = "handoff_journal.rs"]
 pub mod journal;
 
-use super::tcp::authenticate_tls;
+use super::{connect_tcp_addresses, tcp::authenticate_tls};
 use crate::Result;
 use axp_core::handoff::{
     Checkpoint, JobId, Outcome, Store,
@@ -15,12 +15,13 @@ use rustls::{
 };
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn verify(conn: &Connection) -> Result<()> {
     if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
@@ -37,8 +38,16 @@ fn verify(conn: &Connection) -> Result<()> {
 
 /// Use a client configuration that validates the server and supplies a client identity.
 pub fn dial(
-    mut config: Arc<ClientConfig>,
+    config: Arc<ClientConfig>,
     address: SocketAddr,
+    name: ServerName<'static>,
+) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    dial_addresses(config, &[address], name)
+}
+
+fn dial_addresses(
+    mut config: Arc<ClientConfig>,
+    addresses: &[SocketAddr],
     name: ServerName<'static>,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
     let settings = Arc::make_mut(&mut config);
@@ -46,7 +55,7 @@ pub fn dial(
     settings.resumption = rustls::client::Resumption::disabled();
     settings.enable_early_data = false;
     let conn = Connection::Client(ClientConnection::new(config, name)?);
-    let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+    let socket = connect_tcp_addresses(addresses, Instant::now() + CONNECT_TIMEOUT)?;
     let (conn, socket) = authenticate_tls(conn, socket, || Ok(false))?;
     verify(&conn)?;
     let Connection::Client(conn) = conn else {
@@ -117,8 +126,23 @@ impl Client {
         job: JobId,
         exchange_timeout: Duration,
     ) -> Result<Self> {
+        Self::connect_endpoint(config, address, name, job, Some(exchange_timeout))
+    }
+
+    /// Resolve the endpoint on each call and share the TCP connection budget
+    /// across its addresses. The first connected socket must pass TLS
+    /// authentication with the supplied server name.
+    pub fn connect_endpoint(
+        config: Arc<ClientConfig>,
+        endpoint: impl ToSocketAddrs,
+        name: ServerName<'static>,
+        job: JobId,
+        exchange_timeout: Option<Duration>,
+    ) -> Result<Self> {
+        let exchange_timeout = exchange_timeout.unwrap_or(DEFAULT_EXCHANGE_TIMEOUT);
         exchange_deadline(exchange_timeout)?;
-        let StreamOwned { conn, sock } = dial(config, address, name)?;
+        let addresses: Vec<_> = endpoint.to_socket_addrs()?.collect();
+        let StreamOwned { conn, sock } = dial_addresses(config, &addresses, name)?;
         Ok(Self {
             job,
             stream: Some(StreamOwned::new(

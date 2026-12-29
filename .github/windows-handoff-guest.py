@@ -100,7 +100,7 @@ def main(qemu, base, bin_dir):
         pilot = Path(__file__).with_name("handoff_pilot.py")
         pause_receipt = root / "pause.json"
         uploader = command("handoff-upload")[0]
-        endpoint = f"127.0.0.1:{port}"
+        endpoint = f"localhost:{port}"
         checkpoint = "STATUS generation=1 committed_bytes=16384"
 
         def run_pilot(phase, *options):

@@ -510,7 +510,11 @@ fn check_upload_after_lost_reply(
 
     let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = listener.local_addr()?.to_string();
+    let address = if retries.is_some() {
+        format!("localhost:{}", listener.local_addr()?.port())
+    } else {
+        listener.local_addr()?.to_string()
+    };
     let source = Scratch::new()?;
     let path = source.0.join("data.bin");
     let payload: Vec<_> = (0..MAX_APPEND_BYTES * 2 + 57)
@@ -667,9 +671,14 @@ fn handoff_commands_resume_after_server_process_restart() -> Result<()> {
         ),
         ("jsonl", event("status", 1, MAX_APPEND_BYTES)),
     ] {
+        let endpoint = if format == "jsonl" {
+            format!("localhost:{}", address.port())
+        } else {
+            address.to_string()
+        };
         let status = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
             .arg(peer.identity.path())
-            .arg(address.to_string())
+            .arg(endpoint)
             .args(["axp.test", JOB_HEX, "--status", "--output", format])
             .output()?;
         assert!(

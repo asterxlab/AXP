@@ -1,4 +1,5 @@
 //! Experimental AXP IPv4 packet pipe over mutually authenticated WebSocket.
+use crate::transport::connect_tcp_addresses as connect;
 use crate::{Result, ip, tls};
 use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 use std::{
@@ -166,22 +167,6 @@ fn client_target(address: &str) -> Result<(Vec<SocketAddr>, &str)> {
     let port: u16 = port.parse()?;
     let addresses: Vec<_> = (name, port).to_socket_addrs()?.collect();
     Ok((addresses, name))
-}
-
-fn connect(addresses: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
-    let mut last_error = io::Error::new(io::ErrorKind::NotFound, "WebSocket host has no addresses");
-    for (index, address) in addresses.iter().enumerate() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let timeout = remaining / (addresses.len() - index) as u32;
-        if timeout.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        match TcpStream::connect_timeout(address, timeout) {
-            Ok(socket) => return Ok(socket),
-            Err(error) => last_error = error,
-        }
-    }
-    Err(last_error)
 }
 
 fn dial(

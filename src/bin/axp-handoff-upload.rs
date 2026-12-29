@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl]\n\
-axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl]\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl]\n\
+axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
 #[derive(Clone, Copy, Default)]
@@ -105,7 +105,6 @@ fn run() -> Result<()> {
         return Err(USAGE.into());
     };
     let job = cli::handoff_job_id(job)?;
-    let address = address.parse()?;
     let status_only = path == "--status";
     let mut max_chunks = None;
     let mut resume_retries = None;
@@ -139,15 +138,14 @@ fn run() -> Result<()> {
     }
     let output = output.unwrap_or_default();
     let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
-    let connect = || match exchange_timeout {
-        Some(timeout) => Client::connect_with_exchange_timeout(
+    let connect = || {
+        Client::connect_endpoint(
             config.clone(),
-            address,
+            address.as_str(),
             name.clone(),
             job,
-            timeout,
-        ),
-        None => Client::connect(config.clone(), address, name.clone(), job),
+            exchange_timeout,
+        )
     };
     if status_only {
         let (client, at) = read_checkpoint(connect)?;

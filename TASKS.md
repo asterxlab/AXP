@@ -81,6 +81,8 @@ Trên máy Windows ngoài CI, bộ chạy nhận `--bin-dir` để dùng gói Wi
 
 CLI `axp-handoff-upload` nhận `--exchange-timeout-ms MS` khi tải lên và khi đọc `--status`. Các phiên kết nối lại dùng cùng cấu hình thời hạn, với ngân sách riêng cho thiết lập TCP và TLS. [CLI](src/bin/axp-handoff-upload.rs)
 
+CLI và SDK bàn giao nhận endpoint DNS hoặc IP. Mỗi lần mở lại phiên phân giải endpoint, thử các địa chỉ trong cùng ngân sách TCP và giữ tên xác thực TLS do ứng dụng cung cấp. Ca Windows dùng `localhost` cho đọc checkpoint và phục hồi sau khi mất phản hồi, với chứng chỉ xác thực theo `axp.test`. [SDK](src/transport_handoff.rs) · [Kiểm thử](tests/handoff.rs)
+
 Tại `eb37be8`, CLI thêm `--output jsonl` để đọc checkpoint và tiến độ tự động. Windows client trong CI phân tích từng sự kiện JSON trước và sau khi khởi động lại Linux server, rồi đối chiếu SHA-256 của tệp hoàn chỉnh. Ca Windows x64 cục bộ đối chiếu cả đầu ra văn bản lẫn JSONL. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/52234647824)
 
 Tại `e41f217`, Windows x64 và máy ảo Linux x64 đổi vai client/server qua mTLS. Mỗi chiều dừng tải sau 16.384 byte, khởi động lại tiến trình máy chủ trên cùng journal, đọc đúng checkpoint rồi tiếp tục đến 34.387 byte. Các lệnh tải lên và đọc checkpoint đặt thời hạn trao đổi 3.000 ms. SHA-256 của dữ liệu xuất từ journal khớp tệp nguồn ở cả hai vai trò. Phạm vi là Windows host và một Linux guest trên cùng runner. Còn triển khai thử trên nhóm thiết bị. [Kết quả CI](https://github.com/asterxlab/AXP/actions/runs/52207727027/job/161444500454)

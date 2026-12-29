@@ -259,6 +259,8 @@ For a pilot, set `--max-bytes LIMIT` on the server to cap committed payload byte
 
 With the server running, use `axp-handoff-upload IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID --status` to read the checkpoint over mTLS without claiming write access. The pilot server processes one session at a time, so query between upload sessions.
 
+Upload and status accept a DNS name or IP address in `HOST:PORT`. Each connection attempt resolves the endpoint again. The returned addresses share a five-second TCP connection budget after DNS resolution. The connected peer still authenticates against the explicit `SERVER_NAME`. Use the same job and durable journal when moving the server.
+
 Append `--exchange-timeout-ms MS` to an upload or status command to set the deadline for each request and its reply. The default is 5,000 ms. Each reconnect uses the same deadline setting. TCP connection and TLS handshake have separate time limits.
 
 Use `--output jsonl` for automation. Each stdout line has an `event` (`status`, `committed`, `paused` or `complete`) and integer `generation` and `committed_bytes` fields. A status-only command emits one `status` event. An upload can emit another `status` after reconnecting and ends with `paused` or `complete` on success. Diagnostics go to stderr. Check the exit status for failures. The default output format is `text`.

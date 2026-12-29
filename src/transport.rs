@@ -4,12 +4,33 @@ use std::{
     cell::Cell,
     error::Error,
     io,
+    net::{SocketAddr, TcpStream},
     time::{Duration, Instant, SystemTime},
 };
 #[path = "transport_handoff.rs"]
 pub mod handoff;
 #[path = "transport_tcp.rs"]
 pub mod tcp;
+
+/// Try resolved addresses within one TCP connection budget.
+pub(crate) fn connect_tcp_addresses(
+    addresses: &[SocketAddr],
+    deadline: Instant,
+) -> io::Result<TcpStream> {
+    let mut last_error = io::Error::new(io::ErrorKind::NotFound, "host has no addresses");
+    for (index, address) in addresses.iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timeout = remaining / (addresses.len() - index) as u32;
+        if timeout.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match TcpStream::connect_timeout(address, timeout) {
+            Ok(socket) => return Ok(socket),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
 
 /// Shared by TCP and QUIC on the same worker. Keep the device across reconnects
 /// and never replay partial setup when a system operation fails.
