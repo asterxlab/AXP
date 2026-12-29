@@ -51,6 +51,21 @@ class ReleaseGateTest(unittest.TestCase):
                 jobs = [dict(job, steps=[]) if job["name"] == name else job for job in self.jobs]
                 verify(self.run_data, "abc", jobs, [])
 
+    def test_requires_cross_implementation_checks_on_every_native_runner(self):
+        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"):
+            job = next(job for job in self.jobs if job["name"] == f"AXP / {runner}")
+            for name in (
+                "Verify handoff between Rust and Python",
+                "Verify AXP-IP settings between Rust and Python",
+                "Verify AXP-IP DATAGRAMs between Rust and quic-go",
+            ):
+                with self.subTest(runner=runner, step=name):
+                    step = next(step for step in job["steps"] if step["name"] == name)
+                    step["conclusion"] = "skipped"
+                    with self.assertRaises(ValueError):
+                        verify(self.run_data, "abc", self.jobs, [])
+                    step["conclusion"] = "success"
+
     def test_blocker(self):
         issues = [dict(number=1, labels=[dict(name="bug")])]
         self.assertEqual(verify(self.run_data, "abc", self.jobs, issues), 42)

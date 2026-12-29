@@ -10,6 +10,9 @@ def required_steps():
         steps = {
             "Test workspace", "Report decoder heap budgets",
             "Verify AXP-IP version negotiation", "Retain verified archive and digest",
+            "Verify handoff between Rust and Python",
+            "Verify AXP-IP settings between Rust and Python",
+            "Verify AXP-IP DATAGRAMs between Rust and quic-go",
         }
         if runner.startswith("ubuntu"):
             steps.update({
