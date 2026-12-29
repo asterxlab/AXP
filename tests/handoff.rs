@@ -52,6 +52,53 @@ fn sdk_exchange_timeout_closes_the_session() -> Result<()> {
 }
 
 #[test]
+fn server_releases_session_when_a_request_exceeds_its_deadline() -> Result<()> {
+    use axp_lab::{handoff::wire::Request, transport::handoff::dial};
+    use std::io::Write;
+
+    let scratch = Scratch::new()?;
+    let mut journal = Journal::create(&scratch.0.join("timeout"), JOB)?;
+    let (client_tls, server_tls) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let name = rustls::pki_types::ServerName::try_from("axp.test")?;
+    let (finished, wait) = mpsc::channel();
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let (socket, _) = listener.accept()?;
+        let server = Server::accept(server_tls.clone(), socket, |_| Some(JOB))?;
+        let error = match server.exchange(&mut journal) {
+            Ok(_) => panic!("incomplete request succeeded"),
+            Err(error) => error,
+        };
+        finished.send(error.downcast::<io::Error>()?.kind())?;
+
+        let (socket, _) = listener.accept()?;
+        let server = Server::accept(server_tls, socket, |_| Some(JOB))?;
+        server.exchange(&mut journal)?;
+        Ok(())
+    });
+
+    let mut stream = dial(client_tls.clone(), address, name.clone())?;
+    let mut request = Vec::new();
+    Request::Status(JOB).write(&mut request)?;
+    stream.write_all(&request[..1])?;
+    stream.flush()?;
+    std::thread::sleep(Duration::from_secs(3));
+    stream.write_all(&request[1..2])?;
+    stream.flush()?;
+    assert_eq!(
+        wait.recv_timeout(Duration::from_secs(4))?,
+        io::ErrorKind::TimedOut
+    );
+    drop(stream);
+
+    let mut client = Client::connect(client_tls, address, name, JOB)?;
+    assert_eq!(client.status()?, Checkpoint::default());
+    peer.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
 fn status_command_uses_the_configured_exchange_timeout() -> Result<()> {
     use std::process::Command;
 

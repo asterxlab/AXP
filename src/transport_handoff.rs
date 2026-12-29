@@ -79,6 +79,13 @@ struct ExchangeSocket {
 }
 
 impl ExchangeSocket {
+    fn new(socket: TcpStream) -> Self {
+        Self {
+            socket,
+            deadline: Instant::now(),
+        }
+    }
+
     fn remaining(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -91,14 +98,14 @@ impl ExchangeSocket {
 impl Read for ExchangeSocket {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.socket.set_read_timeout(Some(self.remaining()?))?;
-        self.socket.read(bytes)
+        self.socket.read(bytes).map_err(normalize_timeout)
     }
 }
 
 impl Write for ExchangeSocket {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(bytes)
+        self.socket.write(bytes).map_err(normalize_timeout)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -145,13 +152,7 @@ impl Client {
         let StreamOwned { conn, sock } = dial_addresses(config, &addresses, name)?;
         Ok(Self {
             job,
-            stream: Some(StreamOwned::new(
-                conn,
-                ExchangeSocket {
-                    socket: sock,
-                    deadline: Instant::now(),
-                },
-            )),
+            stream: Some(StreamOwned::new(conn, ExchangeSocket::new(sock))),
             exchange_timeout,
         })
     }
@@ -232,14 +233,8 @@ impl Client {
             .take()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
         stream.sock.deadline = exchange_deadline(self.exchange_timeout)?;
-        let reply = (|| {
-            request.write(&mut stream)?;
-            Reply::read(&mut stream)
-        })()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => exchange_timeout_error(),
-            _ => error,
-        })?;
+        request.write(&mut stream)?;
+        let reply = Reply::read(&mut stream)?;
         stream.sock.remaining()?;
         let reply = check(reply).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "unexpected handoff reply")
@@ -260,8 +255,15 @@ fn exchange_timeout_error() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "handoff exchange timed out")
 }
 
+fn normalize_timeout(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => exchange_timeout_error(),
+        _ => error,
+    }
+}
+
 pub struct Server {
-    stream: StreamOwned<ServerConnection, TcpStream>,
+    stream: StreamOwned<ServerConnection, ExchangeSocket>,
     session: ServerSession,
 }
 
@@ -291,13 +293,16 @@ impl Server {
             unreachable!()
         };
         Ok(Self {
-            stream: StreamOwned::new(conn, socket),
+            stream: StreamOwned::new(conn, ExchangeSocket::new(socket)),
             session: ServerSession::new(job),
         })
     }
 
-    /// Process one request. A terminal error drops the connection and its claim.
+    /// Process one request with a fresh deadline for network I/O. A terminal
+    /// error drops the connection and its claim. The store may already have
+    /// committed a write when sending the reply fails.
     pub fn exchange(mut self, store: &mut impl Store) -> Result<Self> {
+        self.stream.sock.deadline = exchange_deadline(DEFAULT_EXCHANGE_TIMEOUT)?;
         self.session.exchange(&mut self.stream, store)?;
         Ok(self)
     }
