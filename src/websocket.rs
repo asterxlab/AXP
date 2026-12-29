@@ -21,15 +21,16 @@ const DEFAULT_PATH: &str = "/axp";
 const HTTP_ALPN: &[u8] = b"http/1.1";
 const SUBPROTOCOL: &str = "axp-ip.0.1";
 const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ECHO_SESSIONS: usize = 1000;
 const HELP: &str = "axp websocket server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
 axp websocket client IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
-axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH]\n\
+axp websocket echo-server IDENTITY_DIR IP:PORT [--path=/PATH] [--sessions=COUNT]\n\
 axp websocket probe IDENTITY_DIR HOST:PORT [SERVER_NAME] [--path=/PATH] [--server-ca=FILE] [--host=AUTHORITY]\n\
 A DNS host supplies the default TLS and WebSocket name. An IP keeps the axp.test default.\n\
 Use --host to set the HTTP Host header for virtual-host routing. SERVER_NAME controls TLS verification.\n\
 Use a DER CA file to verify the server instead of IDENTITY_DIR/server.cert.\n\
 Binary stdin/stdout use AXP-IP/0.1 IPv4 frames, including empty polls. One WSS session.\n\
-The probe exchanges synthetic IPv4 packets with the one-session mTLS echo-server.";
+The probe exchanges synthetic IPv4 packets with the mTLS echo-server. The echo-server defaults to one session.";
 
 fn checked_path(path: &str) -> Result<&str> {
     let valid_segment = |segment: &str| {
@@ -54,6 +55,7 @@ struct Options<'a> {
     server_ca: Option<&'a str>,
     server_name: Option<&'a str>,
     host: Option<Authority>,
+    sessions: Option<usize>,
 }
 
 fn checked_authority(value: &str) -> Result<Authority> {
@@ -87,6 +89,14 @@ fn parse_options(options: &[OsString], client: bool) -> Result<Options<'_>> {
         } else if let Some(host) = option.strip_prefix("--host=").filter(|_| client) {
             if result.host.replace(checked_authority(host)?).is_some() {
                 return Err("duplicate --host".into());
+            }
+        } else if let Some(count) = option.strip_prefix("--sessions=").filter(|_| !client) {
+            let count = count.parse::<usize>()?;
+            if !(1..=MAX_ECHO_SESSIONS).contains(&count) {
+                return Err(format!("expected --sessions in 1..={MAX_ECHO_SESSIONS}").into());
+            }
+            if result.sessions.replace(count).is_some() {
+                return Err("duplicate --sessions".into());
             }
         } else if client && !option.starts_with('-') && result.server_name.is_none() {
             result.server_name = Some(tls::profile_server_name(Some(option))?);
@@ -390,6 +400,9 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
     let address = address.to_str().ok_or("invalid endpoint")?;
     let client = role == "client" || role == "probe";
     let options = parse_options(options, client)?;
+    if options.sessions.is_some() && role != "echo-server" {
+        return Err("--sessions applies to echo-server".into());
+    }
     let path = options.path.unwrap_or(DEFAULT_PATH);
     match role.to_str() {
         Some("server" | "echo-server") => {
@@ -397,10 +410,14 @@ pub fn command(args: Vec<OsString>) -> Result<()> {
             let tls = tls::server(identity)?;
             let listener = TcpListener::bind(endpoint)?;
             eprintln!("READY {}", listener.local_addr()?);
-            let wire = accept(listener.accept()?.0, path, tls)?;
             if role == "echo-server" {
-                echo(wire)
+                for _ in 0..options.sessions.unwrap_or(1) {
+                    let wire = accept(listener.accept()?.0, path, tls.clone())?;
+                    echo(wire)?;
+                }
+                Ok(())
             } else {
+                let wire = accept(listener.accept()?.0, path, tls)?;
                 bridge(
                     wire,
                     false,
