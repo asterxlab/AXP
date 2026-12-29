@@ -25,9 +25,11 @@ def event(name, generation, committed_bytes):
 
 
 def upload(args, *options):
+    trust_options = ["--server-ca", args.server_ca] if args.server_ca else []
     output = subprocess.check_output(
         [args.uploader, args.identity, args.endpoint, args.server_name, args.job,
-         *options, "--output", "jsonl", "--exchange-timeout-ms", str(args.exchange_timeout_ms)],
+         *options, *trust_options, "--output", "jsonl",
+         "--exchange-timeout-ms", str(args.exchange_timeout_ms)],
         timeout=args.command_timeout, encoding="utf-8",
     )
     return [json.loads(line) for line in output.splitlines()]
@@ -112,6 +114,7 @@ def main():
         client.add_argument("source", type=Path)
         if phase == "resume":
             client.add_argument("receipt", type=Path)
+        client.add_argument("--server-ca", type=Path, help="DER CA for the server certificate")
         client.add_argument("--exchange-timeout-ms", type=positive, default=3000)
         client.add_argument("--command-timeout", type=positive, default=60)
     server = phases.add_parser("verify")

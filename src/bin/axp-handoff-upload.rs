@@ -8,12 +8,13 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     num::{NonZeroU64, NonZeroUsize},
+    path::Path,
     thread,
     time::Duration,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl]\n\
-axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl]\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl] [--server-ca FILE]\n\
+axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl] [--server-ca FILE]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
 #[derive(Clone, Copy, Default)]
@@ -110,6 +111,7 @@ fn run() -> Result<()> {
     let mut resume_retries = None;
     let mut exchange_timeout = None;
     let mut output = None;
+    let mut server_ca = None;
     let mut options = options.chunks_exact(2);
     if !options.remainder().is_empty() {
         return Err(USAGE.into());
@@ -133,11 +135,18 @@ fn run() -> Result<()> {
                     _ => return Err(USAGE.into()),
                 });
             }
+            "--server-ca" if server_ca.is_none() && !option[1].is_empty() => {
+                server_ca = Some(option[1].as_str());
+            }
             _ => return Err(USAGE.into()),
         }
     }
     let output = output.unwrap_or_default();
-    let (config, name) = tls::tunnel_client(directory.as_ref(), None, name)?;
+    let identity = Path::new(directory);
+    let (config, name) = match server_ca {
+        Some(file) => tls::tunnel_client_ca(identity, name, tls::read_der(Path::new(""), file)?)?,
+        None => tls::tunnel_client(identity, None, name)?,
+    };
     let connect = || {
         Client::connect_endpoint(
             config.clone(),
