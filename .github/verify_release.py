@@ -15,7 +15,8 @@ ARCHIVES = {
 }
 
 
-def verify(directory, repo, version, commit, rehearsal, platform=None):
+def verify(directory, repo, version, commit, rehearsal, platform=None, *,
+           package_commit=None, compatibility_run=None):
     source_ref = "refs/heads/main" if rehearsal else f"refs/tags/v{version}"
     subprocess.run(
         [
@@ -44,9 +45,25 @@ def verify(directory, repo, version, commit, rehearsal, platform=None):
             raise ValueError(f"expected a SHA-256 entry for {name}")
         digests[name] = digest
 
-    selected = names if platform is None else [archives[platform]]
-    if rehearsal and platform is not None:
-        selected.append("REHEARSAL.txt")
+    if rehearsal:
+        record = (directory / "REHEARSAL.txt").read_bytes()
+        if hashlib.sha256(record).hexdigest() != digests["REHEARSAL.txt"]:
+            raise ValueError("SHA-256 mismatch for REHEARSAL.txt")
+        match = re.fullmatch(
+            rb"AXP signing rehearsal\nPackage commit: ([0-9a-f]{40})\nCompatibility run: ([1-9][0-9]*)\n",
+            record,
+        )
+        if match is None:
+            raise ValueError("invalid signed rehearsal record")
+        actual_commit, actual_run = (field.decode("ascii") for field in match.groups())
+        if package_commit is not None and package_commit != actual_commit:
+            raise ValueError(f"signed rehearsal package commit is {actual_commit}; expected {package_commit}")
+        if compatibility_run is not None and compatibility_run != actual_run:
+            raise ValueError(f"signed rehearsal Compatibility run is {actual_run}; expected {compatibility_run}")
+        print("REHEARSAL.txt: OK")
+        print(f"Package commit: {actual_commit}\nCompatibility run: {actual_run}")
+
+    selected = archives.values() if platform is None else [archives[platform]]
     for name in selected:
         with (directory / name).open("rb") as archive:
             actual = hashlib.file_digest(archive, "sha256").hexdigest()
@@ -62,6 +79,8 @@ def main():
     parser.add_argument("commit", help="Full trusted SHA of the signing workflow run")
     parser.add_argument("--repo", default="asterxlab/AXP")
     parser.add_argument("--rehearsal", action="store_true")
+    parser.add_argument("--package-commit", help="expected commit of the rehearsed packages")
+    parser.add_argument("--compatibility-run", help="expected Compatibility run ID of the rehearsed packages")
     parser.add_argument("--platform", choices=ARCHIVES,
                         help="Verify just the selected platform archive")
     args = parser.parse_args()
@@ -69,8 +88,15 @@ def main():
         parser.error("expected a version such as 0.21.0")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("expected the full signing commit SHA")
+    if not args.rehearsal and (args.package_commit is not None or args.compatibility_run is not None):
+        parser.error("--package-commit and --compatibility-run apply only to rehearsals")
+    if args.package_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.package_commit):
+        parser.error("expected the full package commit SHA")
+    if args.compatibility_run is not None and not re.fullmatch(r"[1-9][0-9]*", args.compatibility_run):
+        parser.error("expected a positive Compatibility run ID")
     try:
-        verify(args.directory, args.repo, args.version, args.commit, args.rehearsal, args.platform)
+        verify(args.directory, args.repo, args.version, args.commit, args.rehearsal, args.platform,
+               package_commit=args.package_commit, compatibility_run=args.compatibility_run)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Release verification failed: {error}")
 

@@ -241,6 +241,8 @@ python .github/verify_release.py RELEASE_DIRECTORY VERSION FULL_COMMIT_SHA --pla
 
 Use `linux-x86_64` or `linux-aarch64` for the Linux packages. To check all three archives, put all of them in the directory and omit `--platform`.
 
+For a signing rehearsal, include `REHEARSAL.txt` and add `--rehearsal --package-commit PACKAGE_SHA --compatibility-run RUN_ID`. The positional commit is the signing workflow commit. `PACKAGE_SHA` and `RUN_ID` identify the source of the tested packages, and the verifier checks both against the signed rehearsal record.
+
 ## Roadmap
 
 AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames) over mutual TLS. A client can recover the committed offset and claim write access on a new connection after an acknowledgement is lost. Rust and an independent Python peer exercise this exchange in both roles. Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, a continuous one-hour hybrid endurance run, independent conformance and security review, and a stable SDK. [Task list and acceptance criteria](TASKS.md)

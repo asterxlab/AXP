@@ -149,10 +149,14 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
           REHEARSAL: ${{ needs.gate.outputs.rehearsal }}
+          REHEARSAL_COMMIT: ${{ inputs.rehearsal_commit }}
+          PACKAGE_RUN: ${{ needs.gate.outputs.run_id }}
         run: |
           set -euo pipefail
           args=(packages "$PACKAGE_VERSION" "$GITHUB_SHA" --repo "$GH_REPO")
-          if [[ "$REHEARSAL" == true ]]; then args+=(--rehearsal); fi
+          if [[ "$REHEARSAL" == true ]]; then
+            args+=(--rehearsal --package-commit "$REHEARSAL_COMMIT" --compatibility-run "$PACKAGE_RUN")
+          fi
           python3 -B .github/verify_release.py "${args[@]}"
 
   publish:
