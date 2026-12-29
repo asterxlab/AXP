@@ -273,7 +273,7 @@ For a two-device pilot, use Python 3.11 or later and the [pilot runner](.github/
 2. Restart the server process with the same journal. On the client, run `python .github/handoff_pilot.py resume UPLOADER IDENTITY_DIR IP:PORT SERVER_NAME JOB_ID SOURCE pause.json > resume.json`. The runner checks the source digest and checkpoint before continuing.
 3. Stop the server and copy `resume.json` to the server device. Run `python .github/handoff_pilot.py verify SERVER JOB_ID JOURNAL resume.json` with the matching server build. The server checks the generation and committed byte count under the journal lock before exporting, and the runner compares the exported bytes with the source digest and size.
 
-Record the package commit and OS version for both devices alongside the receipts. A receipt records progress and the file digest. Share it only with the pilot participants.
+For the cross-platform report, pass `--package-commit FULL_SHA` to all three commands. Use the commit of the packaged binaries on each device. Save the verification output as `verify.json`, then run `python .github/handoff_pilot.py report JOB_ID pause.json resume.json verify.json`. Transfer the receipt files byte for byte so their digests stay valid. The report checks that all receipts belong to one sequence and records the OS version and architecture for Windows and Linux. The package commit is operator-supplied. Record the two devices used alongside the report and share the receipts only with the pilot participants.
 
 ## Tiếng Việt
 

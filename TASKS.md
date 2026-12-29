@@ -73,6 +73,8 @@ Trên ứng viên `7e29455`, hybrid đạt 480/480 lần bắt tay TCP/QUIC trê
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)
 
+Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `pause`, `resume` và `verify` theo job, bản build, SHA-256, checkpoint và vai trò Windows/Linux. Người chạy cung cấp commit của gói và ghi lại hai thiết bị để phục vụ nghiệm thu. [Hướng dẫn](README.md#try-an-application-handoff)
+
 Bộ chạy pilot tách dừng, tiếp tục và đối chiếu journal thành ba lệnh có kết quả JSON. Trên Windows x64 cục bộ, bộ chạy dừng ở 16.384 byte, từ chối tệp bị thay đổi trước khi gửi tiếp và kiểm tra SHA-256 của đủ 34.387 byte sau khi khởi động lại tiến trình máy chủ. CI tại `e6c5756` dùng bộ chạy trên Windows client với Linux VM server và đối chiếu đủ tệp trong cả hai chiều. Còn chạy trên nhóm thiết bị riêng. [Bộ chạy](.github/handoff_pilot.py) · [CI](https://github.com/asterxlab/AXP/actions/runs/52236775585)
 
 Gói Windows x64 của ứng viên `7e29455` đã chạy trên máy Windows ngoài CI sau khi đối chiếu SHA-256 của archive. Pilot loopback khôi phục và xuất đủ 34.387 byte đúng SHA-256. Cùng gói này, WSS chuyển đúng một gói IPv4 96 byte mỗi chiều và đóng phiên sạch trên loopback. [Gói Compatibility](https://github.com/asterxlab/AXP/actions/runs/52256660229/artifacts/18034586532)

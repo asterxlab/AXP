@@ -49,7 +49,7 @@ def client_phase(args):
             raise ValueError("upload did not pause at the first committed chunk")
         return {**source, "checkpoint": result[-1]}
 
-    receipt = load_receipt(args, "pause")
+    receipt, receipt_digest = load_receipt(args.receipt, "pause", args.job)
     if any(receipt[field] != value for field, value in source.items()):
         raise ValueError("source differs from the paused upload")
     checkpoint = event("status", 1, CHUNK_BYTES)
@@ -61,12 +61,13 @@ def client_phase(args):
                 event("committed", 2, source["bytes"]), event("complete", 2, source["bytes"])]
     if result != expected:
         raise ValueError("upload did not resume from the expected checkpoint")
-    return {**source, "checkpoint": result[-1]}
+    return {**source, "checkpoint": result[-1], "previous_receipt_sha256": receipt_digest}
 
 
-def load_receipt(args, phase):
-    receipt = json.loads(args.receipt.read_text(encoding="utf-8-sig"))
-    if not isinstance(receipt, dict) or (receipt.get("phase"), receipt.get("job")) != (phase, args.job):
+def load_receipt(path, phase, job):
+    data = path.read_bytes()
+    receipt = json.loads(data)
+    if not isinstance(receipt, dict) or (receipt.get("phase"), receipt.get("job")) != (phase, job):
         raise ValueError(f"expected a {phase} receipt for this job")
     size = receipt.get("bytes")
     digest = receipt.get("sha256")
@@ -75,14 +76,18 @@ def load_receipt(args, phase):
         or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
     ):
         raise ValueError("receipt has invalid source byte count or SHA-256")
-    expected = event("paused", 1, CHUNK_BYTES) if phase == "pause" else event("complete", 2, size)
+    expected = {
+        "pause": event("paused", 1, CHUNK_BYTES),
+        "resume": event("complete", 2, size),
+        "verify": event("verified", 2, size),
+    }[phase]
     if receipt.get("checkpoint") != expected:
         raise ValueError(f"receipt checkpoint does not match the {phase} phase")
-    return receipt
+    return receipt, hashlib.sha256(data).hexdigest()
 
 
 def verify_journal(args):
-    receipt = load_receipt(args, "resume")
+    receipt, receipt_digest = load_receipt(args.receipt, "resume", args.job)
     checkpoint = receipt["checkpoint"]
     with tempfile.TemporaryFile() as output:
         subprocess.run(
@@ -96,7 +101,51 @@ def verify_journal(args):
     if (size, digest) != (receipt["bytes"], receipt["sha256"]):
         raise ValueError("exported journal differs from the source receipt")
     return {"bytes": size, "sha256": digest,
-            "checkpoint": event("verified", checkpoint["generation"], size)}
+            "checkpoint": event("verified", checkpoint["generation"], size),
+            "previous_receipt_sha256": receipt_digest}
+
+
+def summarize_pilot(args):
+    pause, pause_digest = load_receipt(args.pause, "pause", args.job)
+    resume, resume_digest = load_receipt(args.resume, "resume", args.job)
+    verified, verify_digest = load_receipt(args.verify, "verify", args.job)
+    if (resume.get("previous_receipt_sha256"), verified.get("previous_receipt_sha256")) != (
+        pause_digest, resume_digest
+    ):
+        raise ValueError("receipts do not form one pause, resume and verify sequence")
+    source = {field: pause[field] for field in ("bytes", "sha256")}
+    if any(receipt[field] != value for receipt in (resume, verified)
+           for field, value in source.items()):
+        raise ValueError("receipts disagree on the source file")
+    commit = pause.get("package_commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("receipts require the full package commit")
+    if any(receipt.get("package_commit") != commit for receipt in (resume, verified)):
+        raise ValueError("receipts use different package commits")
+    client = platform_fields(pause)
+    server = platform_fields(verified)
+    if client != platform_fields(resume):
+        raise ValueError("client platform differs between pause and resume")
+    if sorted([client["system"], server["system"]]) != ["Linux", "Windows"]:
+        raise ValueError("the cross-platform report requires Windows and Linux receipts")
+    return {
+        **source, "package_commit": commit, "client": client, "server": server,
+        "checkpoint": verified["checkpoint"],
+        "receipt_sha256": {"pause": pause_digest, "resume": resume_digest, "verify": verify_digest},
+    }
+
+
+def platform_fields(receipt):
+    fields = {field: receipt.get(field) for field in ("system", "system_version", "machine")}
+    if any(not isinstance(value, str) or not value.strip() for value in fields.values()):
+        raise ValueError("receipt is missing OS version or architecture")
+    return fields
+
+
+def package_commit(value):
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", value):
+        raise argparse.ArgumentTypeError("expected the full 40-digit package commit")
+    return value.lower()
 
 
 def positive(value):
@@ -122,22 +171,33 @@ def main():
         client.add_argument("--server-ca", type=Path, help="DER CA for the server certificate")
         client.add_argument("--exchange-timeout-ms", type=positive, default=3000)
         client.add_argument("--command-timeout", type=positive, default=60)
+        client.add_argument("--package-commit", type=package_commit)
     server = phases.add_parser("verify")
     server.add_argument("server", type=Path)
     server.add_argument("job")
     server.add_argument("journal", type=Path)
     server.add_argument("receipt", type=Path)
     server.add_argument("--command-timeout", type=positive, default=60)
+    server.add_argument("--package-commit", type=package_commit)
+    report = phases.add_parser("report", help="check and combine receipts from Windows and Linux")
+    report.add_argument("job")
+    report.add_argument("pause", type=Path)
+    report.add_argument("resume", type=Path)
+    report.add_argument("verify", type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-fA-F]{32}", args.job):
         parser.error("expected a 32-digit hexadecimal job ID")
     args.job = args.job.lower()
     try:
-        result = verify_journal(args) if args.phase == "verify" else client_phase(args)
+        if args.phase == "report":
+            result = summarize_pilot(args)
+        else:
+            result = verify_journal(args) if args.phase == "verify" else client_phase(args)
+            result.update(system=platform.system(), system_version=platform.version(),
+                          machine=platform.machine(), package_commit=args.package_commit)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Pilot {args.phase} failed: {error}")
-    print(json.dumps({**result, "phase": args.phase, "job": args.job,
-                      "system": platform.system(), "machine": platform.machine()}))
+    print(json.dumps({**result, "phase": args.phase, "job": args.job}))
 
 
 if __name__ == "__main__":
