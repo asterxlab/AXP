@@ -1,4 +1,5 @@
-name: Repeat QUIC hybrid handshakes under packet loss
+name: Repeat hybrid handshakes under packet loss
+run-name: Repeat ${{ inputs.transport }} handshakes · ${{ inputs.runner }} · ${{ inputs.candidate }}
 
 on:
   workflow_dispatch:
@@ -7,6 +8,16 @@ on:
         description: Full SHA of the main commit to measure
         type: string
         required: true
+      transport:
+        description: Transport to measure
+        type: choice
+        options: [quic, tcp]
+        default: quic
+      runner:
+        description: Linux runner architecture
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        default: ubuntu-24.04
 
 permissions:
   contents: read
@@ -14,10 +25,11 @@ permissions:
 jobs:
   compare:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       CANDIDATE: ${{ inputs.candidate }}
+      TRANSPORT: ${{ inputs.transport }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,18 +49,20 @@ jobs:
       - name: Run six paired rounds with 60 connections per variant
         run: |
           set -euo pipefail
-          output=target/quic-loss-repeat
+          [[ "$TRANSPORT" == tcp || "$TRANSPORT" == quic ]]
+          output="target/$TRANSPORT-loss-repeat"
           mkdir -p "$output"
           {
-            printf 'commit=%s\nrunner=%s\nloss_pct=3\ndelay_ms=20\njitter_ms=5\n' "$CANDIDATE" "$RUNNER_ARCH"
+            printf 'commit=%s\nrunner=%s\ntransport=%s\nloss_pct=3\ndelay_ms=20\njitter_ms=5\n' \
+              "$CANDIDATE" "$RUNNER_ARCH" "$TRANSPORT"
             uname -r
             tc -V
             sha256sum "$AXP_TEST_BINARY"
           } > "$output/config.txt"
           printf 'round\tgroup\tattempts\tcompleted\tfailed\tp95_ms\tp99_ms\n' > "$output/summary.tsv"
           for round in {1..6}; do
-            cases=(classical-quic hybrid-quic)
-            if ((round % 2 == 0)); then cases=(hybrid-quic classical-quic); fi
+            cases=("classical-$TRANSPORT" "hybrid-$TRANSPORT")
+            if ((round % 2 == 0)); then cases=("hybrid-$TRANSPORT" "classical-$TRANSPORT"); fi
             for scenario in "${cases[@]}"; do
               log="$output/round-$round-$scenario.log"
               sudo unshare --net bash -euc '
@@ -65,9 +79,10 @@ jobs:
           rows = [row.split()[1:] for row in log if row.startswith("PQC_SETUP ")]
           assert len(rows) == 1
           metrics = dict(field.split("=", 1) for field in rows[0])
-          expected = {"classical-quic": "X25519", "hybrid-quic": "X25519MLKEM768"}
-          assert metrics["transport"] == "quic" and metrics["attempts"] == "60"
-          assert metrics["group"] == expected[sys.argv[3]]
+          mode, transport = sys.argv[3].split("-", 1)
+          expected = {"classical": "X25519", "hybrid": "X25519MLKEM768"}
+          assert metrics["transport"] == transport and metrics["attempts"] == "60"
+          assert metrics["group"] == expected[mode]
           assert int(metrics["completed"]) + int(metrics["failed"]) == 60
           print(sys.argv[2], *(metrics[key] for key in
                 ("group", "attempts", "completed", "failed", "p95_ms", "p99_ms")), sep="\t")
@@ -76,14 +91,14 @@ jobs:
           done
           test "$(wc -l < "$output/summary.tsv")" -eq 13
           {
-            printf '### QUIC handshakes, 3%% configured loss\n\n```text\n'
+            printf '### %s handshakes, 3%% configured loss\n\n```text\n' "$TRANSPORT"
             cat "$output/summary.tsv"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Retain benchmark logs
-        if: ${{ !cancelled() && hashFiles('target/quic-loss-repeat/config.txt') != '' }}
+        if: ${{ !cancelled() && hashFiles('target/*-loss-repeat/config.txt') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: quic-loss-repeat
-          path: target/quic-loss-repeat/
+          name: ${{ inputs.transport }}-loss-repeat
+          path: target/${{ inputs.transport }}-loss-repeat/
           retention-days: 14

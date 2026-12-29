@@ -59,6 +59,37 @@ def summarize(directory):
                 }
 
 
+def with_budget_metrics(row):
+    return {
+        **row,
+        "completion_pct": 100 * row["completed"] / row["attempts"],
+        "cpu_ms_per_attempt": (
+            1000 * (row["process_user_s"] + row["process_system_s"]) / row["attempts"]
+        ),
+    }
+
+
+def compare_runs(measurements, baseline):
+    keyed_baseline = {
+        (row["transport"], row["group"], row["underlay_loss_pct"]): with_budget_metrics(row)
+        for row in baseline
+    }
+    for row in measurements:
+        key = (row["transport"], row["group"], row["underlay_loss_pct"])
+        previous = keyed_baseline[key]
+        current = with_budget_metrics(row)
+        yield {
+            "baseline": previous,
+            "candidate": current,
+            "delta": {
+                "completion_pp": current["completion_pct"] - previous["completion_pct"],
+                "p99_ms": current["p99_ms"] - previous["p99_ms"],
+                "cpu_ms_per_attempt": current["cpu_ms_per_attempt"] - previous["cpu_ms_per_attempt"],
+                "peak_rss_kib": current["process_peak_rss_kib"] - previous["process_peak_rss_kib"],
+            },
+        }
+
+
 def compare_budget(measurements, budget):
     hybrid = {
         f"{row['transport']}/{row['underlay_loss_pct']}": row
@@ -75,13 +106,7 @@ def compare_budget(measurements, budget):
                 raise ValueError(f"Expected a finite nonnegative {name} for {scenario}")
         if limits["min_completion_pct"] > 100:
             raise ValueError(f"Completion threshold exceeds 100% for {scenario}")
-        measured = {
-            **row,
-            "completion_pct": 100 * row["completed"] / row["attempts"],
-            "cpu_ms_per_attempt": (
-                1000 * (row["process_user_s"] + row["process_system_s"]) / row["attempts"]
-            ),
-        }
+        measured = with_budget_metrics(row)
         failures = []
         for limit_name, metric in BUDGET_LIMITS.items():
             limit = limits[limit_name]
@@ -95,11 +120,16 @@ def compare_budget(measurements, budget):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--budget", type=Path,
-                        help="JSON limits for the four hybrid TCP/QUIC loss scenarios")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--budget", type=Path,
+                      help="JSON limits for the four hybrid TCP/QUIC loss scenarios")
+    mode.add_argument("--baseline", type=Path,
+                      help="prior measurement directory from the same runner and link setup")
     args = parser.parse_args()
     try:
         measurements = list(summarize(args.directory))
+        if args.baseline is not None:
+            measurements = list(compare_runs(measurements, summarize(args.baseline)))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Invalid hybrid setup evidence: {error}\n")
     if args.budget is not None:
