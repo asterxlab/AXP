@@ -226,6 +226,15 @@ fn dial(
                 response.status().as_u16()
             )
         }
+        tungstenite::HandshakeError::Failure(Error::Io(error)) => match error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<rustls::Error>())
+        {
+            Some(rustls::Error::AlertReceived(alert)) => {
+                format!("AXP WebSocket peer sent TLS alert: {alert:?}")
+            }
+            _ => "AXP WebSocket client upgrade failed".into(),
+        },
         _ => "AXP WebSocket client upgrade failed".into(),
     })?;
     Ok(wire)
@@ -604,7 +613,14 @@ mod tests {
             assert!(accept(listener.accept()?.0, DEFAULT_PATH, server_tls).is_err());
             Ok(())
         });
-        assert!(dial(&[address], "axp.test", DEFAULT_PATH, client_tls, None).is_err());
+        let Err(error) = dial(&[address], "axp.test", DEFAULT_PATH, client_tls, None) else {
+            panic!("untrusted client completed the upgrade");
+        };
+        assert!(matches!(
+            error.to_string().as_str(),
+            "AXP WebSocket peer sent TLS alert: DecryptError"
+                | "AXP WebSocket peer sent TLS alert: UnknownCA"
+        ));
         server.join().unwrap()
     }
 

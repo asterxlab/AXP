@@ -193,6 +193,8 @@ The probe prints two JSON lines after a verified echo and clean close. It report
 
 For repeated measurements, start the echo server with `--sessions=10` if both routes use the same listener. Run `python .github/wss_route_compare.py AXPPATH CLIENT_IDENTITY DIRECT_HOST:PORT PASSTHROUGH_HOST:PORT SERVER_NAME > wss-routes.json`. The default five pairs alternate which route goes first. The report records each session and the median of paired differences in microseconds (passthrough minus direct), with separate setup and RTT results. Set `--host` if both routes need an explicit HTTP Host authority. Use `--pairs` to change the number of rounds and set the listener session count accordingly.
 
+Add `--rejected-path /wrong --untrusted-identity OTHER_CLIENT_IDENTITY` to check path and certificate rejection before measuring either route. The second identity must trust the same server and present a client certificate the server rejects. Set `--max-failed-sessions=4` when both routes share a listener and both checks are enabled, or allow one failure per selected check on each separate listener. The report requires HTTP 400 for the rejected path and records the TLS alert received during the untrusted certificate check. A timeout or connection refusal fails the comparison.
+
 ```sh
 cargo run --release --locked --bin axp-lab -- baseline
 cargo run --release --locked --bin axp-lab -- resilience

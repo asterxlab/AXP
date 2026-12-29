@@ -10,17 +10,25 @@ import sys
 
 SIZES = (96, 1400)
 RTT_FIELDS = ("p50_us", "p95_us", "p99_us")
+CLIENT_CERT_ALERTS = (
+    "AccessDenied", "BadCertificate", "CertificateExpired", "CertificateRequired",
+    "CertificateRevoked", "CertificateUnknown", "DecryptError", "UnknownCA", "UnsupportedCertificate",
+)
+
+
+def run_probe(args, endpoint, identity, path):
+    command = [args.axp, "websocket", "probe", identity, endpoint, args.server_name]
+    for option, value in (("path", path), ("server-ca", args.server_ca), ("host", args.host)):
+        if value is not None:
+            command.append(f"--{option}={value}")
+    return subprocess.run(command, capture_output=True, encoding="utf-8", timeout=args.timeout)
 
 
 def probe(args, endpoint):
-    command = [args.axp, "websocket", "probe", args.identity, endpoint, args.server_name]
-    for option, value in (("path", args.path), ("server-ca", args.server_ca), ("host", args.host)):
-        if value is not None:
-            command.append(f"--{option}={value}")
-    output = subprocess.run(command, capture_output=True, check=True, encoding="utf-8",
-                            timeout=args.timeout).stdout
+    result = run_probe(args, endpoint, args.identity, args.path)
+    result.check_returncode()
     rows = {}
-    for line in output.splitlines():
+    for line in result.stdout.splitlines():
         row = json.loads(line)
         if not isinstance(row, dict) or row.get("transport") != "wss" or row.get("samples") != 200:
             raise ValueError("expected a WSS result with 200 samples")
@@ -40,8 +48,36 @@ def probe(args, endpoint):
     }}
 
 
+def check_rejections(args, routes):
+    checks = []
+    if args.rejected_path is not None:
+        checks.append(("wrong_path", args.identity, args.rejected_path,
+                       ("AXP WebSocket client upgrade rejected (HTTP 400)",)))
+    if args.untrusted_identity is not None:
+        checks.append(("untrusted_client", args.untrusted_identity, args.path,
+                       tuple(f"AXP WebSocket peer sent TLS alert: {alert}" for alert in CLIENT_CERT_ALERTS)))
+    if not checks:
+        return {}
+
+    rejections = {}
+    for route, endpoint in routes:
+        rejections[route] = {}
+        for name, identity, path, expected in checks:
+            try:
+                result = run_probe(args, endpoint, identity, path)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError(f"{route}, {name}: {error}") from error
+            detail = result.stderr.strip()
+            if result.returncode == 0 or result.stdout or detail.removeprefix("axp: ") not in expected:
+                observed = detail or f"probe exited with status {result.returncode}"
+                raise ValueError(f"{route}, {name}: unexpected probe result ({observed})")
+            rejections[route][name] = detail.removeprefix("axp: ")
+    return rejections
+
+
 def compare(args):
     routes = [("direct", args.direct), ("passthrough", args.passthrough)]
+    rejections = check_rejections(args, routes)
     pairs = []
     for index in range(args.pairs):
         order = routes if index % 2 == 0 else list(reversed(routes))
@@ -54,7 +90,7 @@ def compare(args):
                 raise ValueError(f"pair {index + 1}, {route}: {detail or 'probe exited unsuccessfully'}") from error
         pairs.append(pair)
 
-    return {
+    result = {
         "transport": "wss", "samples_per_size_per_session": 200, "pairs": pairs,
         "median_paired_delta_us": {
             "setup": median(pair["passthrough"]["setup_us"] - pair["direct"]["setup_us"] for pair in pairs),
@@ -68,6 +104,9 @@ def compare(args):
             },
         },
     }
+    if rejections:
+        result["negative_checks"] = rejections
+    return result
 
 
 def main():
@@ -80,6 +119,9 @@ def main():
     parser.add_argument("--path", default="/pilot")
     parser.add_argument("--server-ca", type=Path)
     parser.add_argument("--host", help="HTTP Host override used on both routes")
+    parser.add_argument("--rejected-path", help="valid path syntax that the server rejects with HTTP 400")
+    parser.add_argument("--untrusted-identity", type=Path,
+                        help="identity with the same server trust and an untrusted client certificate")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--timeout", type=float, default=30, help="seconds per probe")
     args = parser.parse_args()
@@ -89,6 +131,10 @@ def main():
         parser.error("--timeout must be positive and finite")
     if args.direct == args.passthrough:
         parser.error("the two route endpoints must differ")
+    if args.rejected_path == args.path:
+        parser.error("--rejected-path must differ from --path")
+    if args.untrusted_identity is not None and args.untrusted_identity.resolve() == args.identity.resolve():
+        parser.error("--untrusted-identity must differ from the trusted identity")
     args.axp = args.axp.resolve()
     try:
         result = compare(args)
