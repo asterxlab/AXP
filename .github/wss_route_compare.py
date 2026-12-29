@@ -1,6 +1,7 @@
-"""Compare repeated AXP WebSocket probes over direct and TCP passthrough routes."""
+"""Compare repeated AXP WebSocket probes with an optional native TCP/TLS baseline."""
 
 import argparse
+from itertools import permutations
 import json
 from pathlib import Path
 from statistics import median
@@ -16,22 +17,27 @@ CLIENT_CERT_ALERTS = (
 )
 
 
-def run_probe(args, endpoint, identity, path):
+def run_probe(args, endpoint, identity, path, transport="wss"):
     command = [args.axp, "websocket", "probe", identity, endpoint, args.server_name]
-    for option, value in (("path", path), ("server-ca", args.server_ca), ("host", args.host)):
+    if transport == "tcp_tls":
+        command.append("--transport=tcp")
+    options = [("server-ca", args.server_ca)]
+    if transport == "wss":
+        options.extend((("path", path), ("host", args.host)))
+    for option, value in options:
         if value is not None:
             command.append(f"--{option}={value}")
     return subprocess.run(command, capture_output=True, encoding="utf-8", timeout=args.timeout)
 
 
-def probe(args, endpoint):
-    result = run_probe(args, endpoint, args.identity, args.path)
+def probe(args, endpoint, transport):
+    result = run_probe(args, endpoint, args.identity, args.path, transport)
     result.check_returncode()
     rows = {}
     for line in result.stdout.splitlines():
         row = json.loads(line)
-        if not isinstance(row, dict) or row.get("transport") != "wss" or row.get("samples") != 200:
-            raise ValueError("expected a WSS result with 200 samples")
+        if not isinstance(row, dict) or row.get("transport") != transport or row.get("samples") != 200:
+            raise ValueError(f"expected a {transport} result with 200 samples")
         size = row.get("packet_bytes")
         if type(size) is not int or size not in SIZES or size in rows:
             raise ValueError("unexpected or repeated probe packet size")
@@ -78,13 +84,17 @@ def check_rejections(args, routes):
 def compare(args):
     routes = [("direct", args.direct), ("passthrough", args.passthrough)]
     rejections = check_rejections(args, routes)
+    if args.tcp_baseline is not None:
+        routes.append(("tcp_baseline", args.tcp_baseline))
+    orders = list(permutations(routes))
     pairs = []
     for index in range(args.pairs):
-        order = routes if index % 2 == 0 else list(reversed(routes))
+        order = orders[index % len(orders)]
         pair = {"order": [route for route, _ in order]}
         for route, endpoint in order:
             try:
-                pair[route] = probe(args, endpoint)
+                transport = "tcp_tls" if route == "tcp_baseline" else "wss"
+                pair[route] = probe(args, endpoint, transport)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
                 raise ValueError(f"pair {index + 1}, {route}: {detail or 'probe exited unsuccessfully'}") from error
@@ -92,21 +102,29 @@ def compare(args):
 
     result = {
         "transport": "wss", "samples_per_size_per_session": 200, "pairs": pairs,
-        "median_paired_delta_us": {
-            "setup": median(pair["passthrough"]["setup_us"] - pair["direct"]["setup_us"] for pair in pairs),
-            "rtt": {
-                size: {
-                    field: median(pair["passthrough"]["rtt"][size][field] - pair["direct"]["rtt"][size][field]
-                                  for pair in pairs)
-                    for field in RTT_FIELDS
-                }
-                for size in SIZES
-            },
-        },
+        "median_paired_delta_us": paired_delta(pairs, "passthrough", "direct"),
     }
+    if args.tcp_baseline is not None:
+        result["median_paired_tcp_delta_us"] = {
+            route: paired_delta(pairs, route, "tcp_baseline") for route in ("direct", "passthrough")
+        }
     if rejections:
         result["negative_checks"] = rejections
     return result
+
+
+def paired_delta(pairs, route, reference):
+    return {
+        "setup": median(pair[route]["setup_us"] - pair[reference]["setup_us"] for pair in pairs),
+        "rtt": {
+            size: {
+                field: median(pair[route]["rtt"][size][field] - pair[reference]["rtt"][size][field]
+                              for pair in pairs)
+                for field in RTT_FIELDS
+            }
+            for size in SIZES
+        },
+    }
 
 
 def main():
@@ -115,7 +133,8 @@ def main():
     parser.add_argument("identity", type=Path)
     parser.add_argument("direct", help="direct HOST:PORT")
     parser.add_argument("passthrough", help="passthrough HOST:PORT")
-    parser.add_argument("server_name", help="TLS server name used on both routes")
+    parser.add_argument("server_name", help="TLS server name used on each route")
+    parser.add_argument("--tcp-baseline", metavar="HOST:PORT", help="native TCP/TLS echo endpoint")
     parser.add_argument("--path", default="/pilot")
     parser.add_argument("--server-ca", type=Path)
     parser.add_argument("--host", help="HTTP Host override used on both routes")
@@ -131,6 +150,8 @@ def main():
         parser.error("--timeout must be positive and finite")
     if args.direct == args.passthrough:
         parser.error("the two route endpoints must differ")
+    if args.tcp_baseline in (args.direct, args.passthrough):
+        parser.error("--tcp-baseline must use a separate endpoint")
     if args.rejected_path == args.path:
         parser.error("--rejected-path must differ from --path")
     if args.untrusted_identity is not None and args.untrusted_identity.resolve() == args.identity.resolve():
