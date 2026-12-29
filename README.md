@@ -191,6 +191,8 @@ On a private test endpoint, start `axp websocket echo-server SERVER_IDENTITY IP:
 
 The probe prints two JSON lines after a verified echo and clean close. It reports TCP/TLS/WebSocket setup time after DNS resolution and p50/p95/p99 round-trip time for 200 synthetic IPv4 packets each at 96 and 1,400 bytes, after 20 warmup packets per size. Run the same commands against the direct endpoint and a TCP passthrough endpoint to compare the two paths. Keep the identities, packet sizes and client device the same.
 
+For repeated measurements, start the echo server with `--sessions=10` if both routes use the same listener. Run `python .github/wss_route_compare.py AXPPATH CLIENT_IDENTITY DIRECT_HOST:PORT PASSTHROUGH_HOST:PORT SERVER_NAME > wss-routes.json`. The default five pairs alternate which route goes first. The report records each session and the median of paired differences in microseconds (passthrough minus direct), with separate setup and RTT results. Set `--host` if both routes need an explicit HTTP Host authority. Use `--pairs` to change the number of rounds and set the listener session count accordingly.
+
 ```sh
 cargo run --release --locked --bin axp-lab -- baseline
 cargo run --release --locked --bin axp-lab -- resilience
