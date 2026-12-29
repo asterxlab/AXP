@@ -49,6 +49,23 @@ pub fn claim(store: &mut impl Store, job: JobId, expected_generation: u64) -> io
     if current.generation != expected_generation {
         return Ok(Outcome::Conflict(current));
     }
+    advance_generation(store, job, current)
+}
+
+/// Claim only if both the generation and committed byte count still match.
+pub fn claim_at(store: &mut impl Store, job: JobId, expected: Checkpoint) -> io::Result<Outcome> {
+    let current = load(store, job)?;
+    if current != expected {
+        return Ok(Outcome::Conflict(current));
+    }
+    advance_generation(store, job, current)
+}
+
+fn advance_generation(
+    store: &mut impl Store,
+    job: JobId,
+    current: Checkpoint,
+) -> io::Result<Outcome> {
     let generation = current
         .generation
         .checked_add(1)

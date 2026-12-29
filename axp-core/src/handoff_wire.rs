@@ -1,6 +1,6 @@
 //! Ordered request/reply framing for an authenticated application job.
 
-use super::{Checkpoint, JobId, MAX_APPEND_BYTES, Outcome, Store, append, claim, load};
+use super::{Checkpoint, JobId, MAX_APPEND_BYTES, Outcome, Store, append, claim, claim_at, load};
 use std::io::{self, Read, Write};
 
 pub const ALPN: &[u8] = b"axp-handoff/0.1";
@@ -10,9 +10,10 @@ const APPEND: u8 = 3;
 const CHECKPOINT: u8 = 4;
 const APPLIED: u8 = 5;
 const CONFLICT: u8 = 6;
+const CLAIM_AT: u8 = 7;
 const JOB_BYTES: usize = size_of::<JobId>();
 const CHECKPOINT_BYTES: usize = 2 * size_of::<u64>();
-const APPEND_PREFIX: usize = JOB_BYTES + CHECKPOINT_BYTES;
+const JOB_AND_CHECKPOINT_BYTES: usize = JOB_BYTES + CHECKPOINT_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
@@ -20,6 +21,10 @@ pub enum Request {
     Claim {
         job: JobId,
         expected_generation: u64,
+    },
+    ClaimAt {
+        job: JobId,
+        at: Checkpoint,
     },
     Append {
         job: JobId,
@@ -36,6 +41,15 @@ impl Request {
                 job,
                 expected_generation,
             } => write_frame(out, CLAIM, &[job, &expected_generation.to_be_bytes()]),
+            Self::ClaimAt { job, at } => write_frame(
+                out,
+                CLAIM_AT,
+                &[
+                    job,
+                    &at.generation.to_be_bytes(),
+                    &at.committed_bytes.to_be_bytes(),
+                ],
+            ),
             Self::Append { job, at, bytes } => {
                 if at.generation == 0 || !(1..=MAX_APPEND_BYTES).contains(&bytes.len()) {
                     return Err(io::Error::new(
@@ -62,7 +76,9 @@ impl Request {
         let valid = match tag {
             STATUS => len == JOB_BYTES,
             CLAIM => len == JOB_BYTES + size_of::<u64>(),
-            APPEND => (APPEND_PREFIX + 1..=APPEND_PREFIX + MAX_APPEND_BYTES).contains(&len),
+            CLAIM_AT => len == JOB_AND_CHECKPOINT_BYTES,
+            APPEND => (JOB_AND_CHECKPOINT_BYTES + 1..=JOB_AND_CHECKPOINT_BYTES + MAX_APPEND_BYTES)
+                .contains(&len),
             _ => false,
         };
         if !valid {
@@ -76,12 +92,16 @@ impl Request {
                 job,
                 expected_generation: read_number(input)?,
             }),
+            CLAIM_AT => Ok(Self::ClaimAt {
+                job,
+                at: read_checkpoint(input)?,
+            }),
             _ => {
                 let at = read_checkpoint(input)?;
                 if at.generation == 0 {
                     return Err(invalid_frame());
                 }
-                let mut bytes = vec![0; len - APPEND_PREFIX];
+                let mut bytes = vec![0; len - JOB_AND_CHECKPOINT_BYTES];
                 input.read_exact(&mut bytes)?;
                 Ok(Self::Append { job, at, bytes })
             }
@@ -90,7 +110,10 @@ impl Request {
 
     fn job(&self) -> JobId {
         match *self {
-            Self::Status(job) | Self::Claim { job, .. } | Self::Append { job, .. } => job,
+            Self::Status(job)
+            | Self::Claim { job, .. }
+            | Self::ClaimAt { job, .. }
+            | Self::Append { job, .. } => job,
         }
     }
 }
@@ -164,15 +187,9 @@ impl ServerSession {
             Request::Claim {
                 expected_generation,
                 ..
-            } => {
-                if self.generation.is_some() {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                let outcome = claim(store, self.job, expected_generation)?;
-                if let Outcome::Applied(checkpoint) = outcome {
-                    self.generation = Some(checkpoint.generation);
-                }
-                outcome
+            } => self.claim_write_access(|job| claim(store, job, expected_generation))?,
+            Request::ClaimAt { at, .. } => {
+                self.claim_write_access(|job| claim_at(store, job, at))?
             }
             Request::Append { at, bytes, .. } => {
                 if self.generation != Some(at.generation) {
@@ -185,6 +202,20 @@ impl ServerSession {
             Outcome::Applied(at) => Reply::Applied(at).write(stream),
             Outcome::Conflict(at) => Reply::Conflict(at).write(stream),
         }
+    }
+
+    fn claim_write_access(
+        &mut self,
+        claim: impl FnOnce(JobId) -> io::Result<Outcome>,
+    ) -> io::Result<Outcome> {
+        if self.generation.is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let outcome = claim(self.job)?;
+        if let Outcome::Applied(checkpoint) = outcome {
+            self.generation = Some(checkpoint.generation);
+        }
+        Ok(outcome)
     }
 }
 
@@ -254,6 +285,35 @@ mod tests {
             );
             assert_eq!(input, b"unread");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_claim_encodes_offset_and_requires_its_full_length() -> io::Result<()> {
+        let request = Request::ClaimAt {
+            job: [0x11; 16],
+            at: Checkpoint {
+                generation: 1,
+                committed_bytes: 0x0102030405060708,
+            },
+        };
+        let fixed = [
+            b"\x07\x00\x20".as_slice(),
+            &[0x11; 16],
+            &1_u64.to_be_bytes(),
+            b"\x01\x02\x03\x04\x05\x06\x07\x08",
+        ]
+        .concat();
+        let mut encoded = Vec::new();
+        request.write(&mut encoded)?;
+        assert_eq!(encoded, fixed);
+        assert_eq!(Request::read(&mut fixed.as_slice())?, request);
+        assert_eq!(
+            Request::read(&mut b"\x07\x00\x18".as_slice())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
         Ok(())
     }
 }

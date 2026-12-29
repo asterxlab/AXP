@@ -435,14 +435,19 @@ fn run_client(
     first.close()?;
 
     let mut resumed = Client::connect(client_tls, address, name, JOB)?;
+    let checkpoint = Checkpoint {
+        generation: 1,
+        committed_bytes: 5,
+    };
+    assert_eq!(resumed.status()?, checkpoint);
     assert_eq!(
-        resumed.status()?,
-        Checkpoint {
-            generation: 1,
-            committed_bytes: 5
-        },
+        resumed.claim_at(Checkpoint {
+            committed_bytes: 4,
+            ..checkpoint
+        })?,
+        Outcome::Conflict(checkpoint)
     );
-    let Outcome::Applied(at) = resumed.claim(1)? else {
+    let Outcome::Applied(at) = resumed.claim_at(checkpoint)? else {
         panic!("handoff claim failed")
     };
     assert_eq!(
@@ -474,7 +479,7 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
         server_tls,
         Scratch::new()?,
         1,
-        3,
+        4,
         CheckpointLoss::None,
     );
     run_client(client_tls, address)?;
@@ -496,7 +501,7 @@ fn python_and_rust_interoperate_in_both_handoff_roles() -> Result<()> {
         tls::server(peer.identity.path())?,
         Scratch::new()?,
         1,
-        3,
+        4,
         CheckpointLoss::None,
     );
     assert!(
@@ -572,7 +577,7 @@ fn upload_command_refuses_advanced_checkpoints_before_sending_payload() -> Resul
             assert_eq!(
                 journal.load(JOB)?,
                 Some(Checkpoint {
-                    generation: if advance_after_status { 2 } else { 1 },
+                    generation: 1,
                     committed_bytes: 5,
                 })
             );

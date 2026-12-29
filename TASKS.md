@@ -87,7 +87,7 @@ Máy chủ đặt thời hạn riêng qua `Server::accept_with_exchange_timeout`
 
 Bộ chạy pilot có lệnh `report` để đối chiếu chuỗi receipt `pause`, `resume` và `verify` theo job, bản build, SHA-256, checkpoint và vai trò Windows/Linux. Người chạy cung cấp commit của gói và ghi lại hai thiết bị để phục vụ nghiệm thu. [Hướng dẫn](README.md#try-an-application-handoff)
 
-Pilot dùng `axp-handoff-upload --expect-checkpoint GENERATION:BYTES` để kiểm tra checkpoint ngay trong phiên tải. Kiểm thử Windows x64 xác nhận uploader từ chối checkpoint đã đổi trước khi đọc trạng thái và dừng gửi payload nếu offset tăng giữa đọc trạng thái và nhận quyền ghi. [Tích hợp](tests/handoff.rs)
+Pilot dùng `axp-handoff-upload --expect-checkpoint GENERATION:BYTES` để kiểm tra checkpoint ngay trong phiên tải. Khi nhận quyền ghi, tag 7 yêu cầu máy chủ kiểm tra generation và offset trong cùng giao dịch. Kiểm thử Windows x64 xác nhận offset tăng giữa lúc đọc trạng thái và nhận quyền ghi dẫn tới xung đột, giữ nguyên generation và dữ liệu. Tag 2 vẫn hỗ trợ client chỉ gửi generation. [Đặc tả](axp-core/README.md#job-handoff-frames) · [Tích hợp](tests/handoff.rs)
 
 CI bàn giao Windows–Linux kiểm tra generation và số byte ngay khi xuất journal ở cả hai chiều. Log từng lần chạy được lưu 30 ngày. [Workflow](.github/workflows/handoff-cross-os.yml)
 

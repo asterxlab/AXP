@@ -58,7 +58,8 @@ def client(context, port):
             pass
     with connect() as stream:
         exchange(stream, 1, JOB, (4, 1, 5))
-        exchange(stream, 2, JOB + struct.pack("!Q", 1), (5, 2, 5))
+        exchange(stream, 7, JOB + CHECKPOINT.pack(1, 4), (6, 1, 5))
+        exchange(stream, 7, JOB + CHECKPOINT.pack(1, 5), (5, 2, 5))
         exchange(stream, 3, JOB + CHECKPOINT.pack(2, 5) + b"second", (5, 2, 11))
 
 
@@ -68,7 +69,7 @@ def server(context):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
         print(listener.getsockname()[1], flush=True)
-        for phase, count in enumerate((2, 3)):
+        for phase, count in enumerate((2, 4)):
             connection, _ = listener.accept()
             with connection:
                 connection.settimeout(5)
@@ -79,17 +80,21 @@ def server(context):
                         tag, length = read_header(stream)
                         assert ((tag == 1 and length == 16)
                                 or (tag == 2 and length == 24)
+                                or (tag == 7 and length == 32)
                                 or (tag == 3 and 33 <= length <= 32 + MAX_CHUNK))
                         body = read_exact(stream, length)
                         assert body[:16] == JOB
                         reply = 6
                         if tag == 1:
                             reply = 4
-                        elif tag == 2 and struct.unpack("!Q", body[16:])[0] == generation:
+                        elif tag in (2, 7):
                             assert claimed is None
-                            generation += 1
-                            claimed = generation
-                            reply = 5
+                            matches = (struct.unpack("!Q", body[16:])[0] == generation
+                                       if tag == 2 else CHECKPOINT.unpack(body[16:]) == (generation, len(data)))
+                            if matches:
+                                generation += 1
+                                claimed = generation
+                                reply = 5
                         elif tag == 3:
                             writer, offset = CHECKPOINT.unpack(body[16:32])
                             assert writer == claimed

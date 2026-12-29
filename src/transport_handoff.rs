@@ -166,19 +166,41 @@ impl Client {
     }
 
     pub fn claim(&mut self, expected_generation: u64) -> io::Result<Outcome> {
-        self.exchange(
+        self.request_claim(
             Request::Claim {
                 job: self.job,
                 expected_generation,
             },
-            |reply| match reply {
-                Reply::Applied(at) if Some(at.generation) == expected_generation.checked_add(1) => {
-                    Some(Outcome::Applied(at))
-                }
-                Reply::Conflict(at) => Some(Outcome::Conflict(at)),
-                _ => None,
-            },
+            expected_generation,
+            None,
         )
+    }
+
+    /// Claim without changing the generation if the full checkpoint differs.
+    pub fn claim_at(&mut self, at: Checkpoint) -> io::Result<Outcome> {
+        self.request_claim(
+            Request::ClaimAt { job: self.job, at },
+            at.generation,
+            Some(at.committed_bytes),
+        )
+    }
+
+    fn request_claim(
+        &mut self,
+        request: Request,
+        generation: u64,
+        committed_bytes: Option<u64>,
+    ) -> io::Result<Outcome> {
+        self.exchange(request, |reply| match reply {
+            Reply::Applied(at)
+                if Some(at.generation) == generation.checked_add(1)
+                    && committed_bytes.is_none_or(|bytes| bytes == at.committed_bytes) =>
+            {
+                Some(Outcome::Applied(at))
+            }
+            Reply::Conflict(at) => Some(Outcome::Conflict(at)),
+            _ => None,
+        })
     }
 
     /// Append using the checkpoint returned by claim or the previous append.

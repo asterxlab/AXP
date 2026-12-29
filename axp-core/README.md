@@ -32,6 +32,7 @@ byte count.
 | 4 | Server | Current checkpoint in response to status |
 | 5 | Server | Checkpoint after a successful claim or append |
 | 6 | Server | Current checkpoint after a conflicting claim or append |
+| 7 | Client | Job ID and exact checkpoint to claim write access |
 
 The caller supplies a job authorized for the authenticated connection.
 A successful claim binds one generation to that connection. A new connection
@@ -40,6 +41,8 @@ expected checkpoint and atomically write the data and checkpoint. After a
 lost reply, open a new connection, query the checkpoint, claim access and
 resume from the checkpoint returned by the claim. Close the stream on a
 framing, authorization, storage or I/O error.
+
+Tag 7 is an extension for clients that require the generation and offset to match in the same transaction. A mismatch returns tag 6 and leaves the generation unchanged. Tag 2 remains available to generation-only clients. Use a peer that supports tag 7 when an exact claim is required.
 
 The Core codec and session handler use `Read + Write`. The workspace TCP
 adapter in `axp_lab::transport::handoff` negotiates the handoff ALPN over

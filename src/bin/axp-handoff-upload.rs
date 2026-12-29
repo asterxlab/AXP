@@ -189,11 +189,16 @@ fn run() -> Result<()> {
     }
     output.emit(Event::Status, observed);
     let mut at = observed;
-    let mut claim_up_to = Some(expected_checkpoint.map_or(size, |at| at.committed_bytes));
+    let mut claim_up_to = Some(size);
     let mut chunks = 0;
     while at.committed_bytes < size && max_chunks.is_none_or(|limit| chunks < limit.get()) {
         if let Some(max_offset) = claim_up_to.take() {
-            at = match client.claim(at.generation) {
+            let claim = if expected_checkpoint.is_some() {
+                client.claim_at(at)
+            } else {
+                client.claim(at.generation)
+            };
+            at = match claim {
                 Ok(Outcome::Applied(next))
                     if (at.committed_bytes..=max_offset).contains(&next.committed_bytes) =>
                 {
