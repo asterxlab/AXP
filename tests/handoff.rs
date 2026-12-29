@@ -535,6 +535,72 @@ fn upload_command_retries_initial_checkpoint_before_claiming_the_job() -> Result
 }
 
 #[test]
+fn upload_command_refuses_advanced_checkpoints_before_sending_payload() -> Result<()> {
+    use axp_lab::handoff::{append, claim};
+    use std::process::Command;
+
+    let peer = python_peer::PythonPeer::new("handoff_peer.py")?;
+    let config = tls::server(peer.identity.path())?;
+    let scratch = Scratch::new()?;
+    let source = scratch.0.join("source");
+    fs::write(&source, b"firstsecond")?;
+
+    for advance_after_status in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?.to_string();
+        let journal_path = scratch.0.join(if advance_after_status {
+            "claim-race"
+        } else {
+            "stale-status"
+        });
+        let mut journal = Journal::create(&journal_path, JOB)?;
+        claim(&mut journal, JOB, 0)?;
+        let config = config.clone();
+        let worker = std::thread::spawn(move || -> Result<()> {
+            let server = Server::accept(config, listener.accept()?.0, |_| Some(JOB))?;
+            if !advance_after_status {
+                append(&mut journal, JOB, 1, 0, b"first")?;
+            }
+            let server = server.exchange(&mut journal)?;
+            let server = if advance_after_status {
+                append(&mut journal, JOB, 1, 0, b"first")?;
+                server.exchange(&mut journal)?
+            } else {
+                server
+            };
+            assert!(server.exchange(&mut journal).is_err());
+            assert_eq!(
+                journal.load(JOB)?,
+                Some(Checkpoint {
+                    generation: if advance_after_status { 2 } else { 1 },
+                    committed_bytes: 5,
+                })
+            );
+            let mut bytes = Vec::new();
+            journal.copy_payload(&mut bytes)?;
+            assert_eq!(bytes, b"first");
+            Ok(())
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_axp-handoff-upload"))
+            .arg(peer.identity.path())
+            .args([&address, "axp.test", JOB_HEX])
+            .arg(&source)
+            .args(["--expect-checkpoint", "1:0"])
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr)?;
+        let expected = if advance_after_status {
+            "job changed during claim"
+        } else {
+            "server checkpoint differs from the expected checkpoint"
+        };
+        assert!(stderr.contains(expected), "{stderr}");
+        worker.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn upload_command_retries_unconfirmed_claim_only_if_checkpoint_is_unchanged() -> Result<()> {
     use std::process::Command;
 

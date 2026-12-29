@@ -40,9 +40,7 @@ def client_phase(args):
     if source["bytes"] <= CHUNK_BYTES:
         raise ValueError("pilot source must be larger than one handoff chunk")
     if args.phase == "pause":
-        if upload(args, "--status") != [event("status", 0, 0)]:
-            raise ValueError("pause requires a fresh job and journal")
-        result = upload(args, args.source, "--max-chunks", "1")
+        result = upload(args, args.source, "--expect-checkpoint", "0:0", "--max-chunks", "1")
         expected = [event("status", 0, 0), event("committed", 1, CHUNK_BYTES),
                     event("paused", 1, CHUNK_BYTES)]
         if result != expected:
@@ -53,9 +51,7 @@ def client_phase(args):
     if any(receipt[field] != value for field, value in source.items()):
         raise ValueError("source differs from the paused upload")
     checkpoint = event("status", 1, CHUNK_BYTES)
-    if upload(args, "--status") != [checkpoint]:
-        raise ValueError("server checkpoint differs from the paused upload")
-    result = upload(args, args.source)
+    result = upload(args, args.source, "--expect-checkpoint", f"1:{CHUNK_BYTES}")
     offsets = range(CHUNK_BYTES * 2, source["bytes"], CHUNK_BYTES)
     expected = [checkpoint, *(event("committed", 2, offset) for offset in offsets),
                 event("committed", 2, source["bytes"]), event("complete", 2, source["bytes"])]

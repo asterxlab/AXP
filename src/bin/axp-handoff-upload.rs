@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX FILE [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl] [--server-ca FILE]\n\
+const USAGE: &str = "axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX FILE [--expect-checkpoint GENERATION:BYTES] [--max-chunks COUNT] [--resume-retries COUNT] [--exchange-timeout-ms MS] [--output text|jsonl] [--server-ca FILE]\n\
 axp-handoff-upload IDENTITY_DIR HOST:PORT SERVER_NAME JOB_ID_HEX --status [--exchange-timeout-ms MS] [--output text|jsonl] [--server-ca FILE]\n\
 Use a dedicated job for one immutable file. To resume after an interrupted upload, rerun with the same job and file.";
 
@@ -108,6 +108,7 @@ fn run() -> Result<()> {
     let job = cli::handoff_job_id(job)?;
     let status_only = path == "--status";
     let mut max_chunks = None;
+    let mut expected_checkpoint = None;
     let mut resume_retries = None;
     let mut exchange_timeout = None;
     let mut output = None;
@@ -118,6 +119,15 @@ fn run() -> Result<()> {
     }
     for option in &mut options {
         match option[0].as_str() {
+            "--expect-checkpoint" if !status_only && expected_checkpoint.is_none() => {
+                let (generation, bytes) = option[1]
+                    .split_once(':')
+                    .ok_or("expected checkpoint as GENERATION:BYTES")?;
+                expected_checkpoint = Some(Checkpoint {
+                    generation: generation.parse()?,
+                    committed_bytes: bytes.parse()?,
+                });
+            }
             "--max-chunks" if !status_only && max_chunks.is_none() => {
                 max_chunks = Some(option[1].parse::<NonZeroUsize>()?);
             }
@@ -171,12 +181,15 @@ fn run() -> Result<()> {
     let size = metadata.len();
     let (mut client, observed) =
         retry_checkpoint(&connect, &mut remaining_retries, read_checkpoint(&connect))?;
+    if expected_checkpoint.is_some_and(|expected| observed != expected) {
+        return Err("server checkpoint differs from the expected checkpoint".into());
+    }
     if observed.committed_bytes > size {
         return Err("server checkpoint is beyond the end of the source file".into());
     }
     output.emit(Event::Status, observed);
     let mut at = observed;
-    let mut claim_up_to = Some(size);
+    let mut claim_up_to = Some(expected_checkpoint.map_or(size, |at| at.committed_bytes));
     let mut chunks = 0;
     while at.committed_bytes < size && max_chunks.is_none_or(|limit| chunks < limit.get()) {
         if let Some(max_offset) = claim_up_to.take() {
