@@ -180,6 +180,13 @@ For a deployment measurement, capture each `axp probe-profile` invocation's stdo
 python .github/profile_probe_summary.py --server-count 1 --package-commit FULL_COMMIT_SHA probe-1.log probe-2.log
 ```
 
+To collect the same report directly, pass an executable, profile, and new output directory. The collector waits eleven seconds between invocations and keeps each run's stdout. The profile's normal probe permissions and cooldown apply.
+
+```sh
+python .github/profile_probe_summary.py --server-count 1 --package-commit FULL_COMMIT_SHA \
+  --collect ./axp office.conf office-samples --runs 5 --environment office-staging
+```
+
 ### Post-quantum lab
 
 ```sh

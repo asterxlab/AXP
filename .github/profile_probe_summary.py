@@ -1,10 +1,13 @@
-"""Summarize stdout from repeated authenticated probes of one AXP profile."""
+"""Collect or summarize repeated authenticated probes of one AXP profile."""
 
 import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import platform
 import re
+import subprocess
+import time
 
 
 RESULT = re.compile(
@@ -85,22 +88,63 @@ def summarize(paths, server_count):
     }
 
 
+def collect(binary, profile, output, runs):
+    binary = binary.resolve(strict=True)
+    profile = profile.resolve(strict=True)
+    output.mkdir()
+    logs = []
+    for index in range(1, runs + 1):
+        if logs:
+            time.sleep(11)
+        log = output / f"probe-{index:02}.log"
+        with log.open("xb") as stdout:
+            attempt = subprocess.run(
+                [binary, "probe-profile", profile],
+                stdout=stdout, stderr=subprocess.DEVNULL, timeout=30,
+            )
+        results = load_probe(log)
+        reached = any("setup_us" in result for result in results.values())
+        if (attempt.returncode == 0) != reached:
+            raise ValueError(f"{log}: CLI exit status disagrees with probe results")
+        logs.append(log)
+    return logs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server-count", required=True, type=int, choices=range(1, 5))
     parser.add_argument("--package-commit", required=True)
-    parser.add_argument("logs", type=Path, nargs="+", help="one UTF-8 stdout file per probe invocation")
+    parser.add_argument("--collect", nargs=3, type=Path, metavar=("AXP", "PROFILE", "OUTPUT_DIR"),
+                        help="run probes and retain stdout and the report in a new directory")
+    parser.add_argument("--runs", type=int, help="number of live probes, default 5")
+    parser.add_argument("--environment", help="deployment or test environment label")
+    parser.add_argument("logs", type=Path, nargs="*", help="one UTF-8 stdout file per probe invocation")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-f0-9]{40}", args.package_commit):
         parser.error("expected a full lowercase package commit SHA")
+    if bool(args.collect) == bool(args.logs):
+        parser.error("supply either --collect or existing log files")
+    if args.runs is not None and (not args.collect or not 1 <= args.runs <= 60):
+        parser.error("--runs requires --collect and accepts 1 to 60")
+    if args.collect and not (args.environment and args.environment.strip()):
+        parser.error("--collect requires --environment")
     try:
-        paths = [path.resolve() for path in args.logs]
+        paths = (collect(*args.collect, args.runs or 5) if args.collect
+                 else [path.resolve() for path in args.logs])
         if len(set(paths)) != len(paths):
             raise ValueError("a probe log was supplied twice")
         servers = summarize(paths, args.server_count)
-    except (OSError, ValueError) as error:
+        report = {"package_commit": args.package_commit, "runs": len(paths), "servers": servers}
+        if args.environment:
+            report["environment"] = args.environment
+        if args.collect:
+            report["client_platform"] = {"system": platform.system(), "machine": platform.machine()}
+        rendered = json.dumps(report, indent=2)
+        if args.collect:
+            (args.collect[2] / "report.json").write_text(rendered + "\n", encoding="utf-8")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Invalid probe evidence: {error}\n")
-    print(json.dumps({"package_commit": args.package_commit, "runs": len(paths), "servers": servers}, indent=2))
+    print(rendered)
 
 
 if __name__ == "__main__":
