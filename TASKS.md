@@ -18,7 +18,7 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Đã nghiệm thu 66 mục trong phạm vi ghi dưới từng mục. Với AXP-66, phạm vi đủ điều kiện là gói hybrid thử nghiệm Linux x64 trong lab.
+Đã nghiệm thu 66 mục trong phạm vi ghi dưới từng mục. Với AXP-66, phạm vi đủ điều kiện là gói hybrid thử nghiệm Linux x64 trong lab. Ba mục tiếp theo được theo dõi riêng ở cuối backlog.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
@@ -493,3 +493,9 @@ Ngày 20/12/2026 trên Windows x64, chạy `cargo test --offline --locked --test
 ## Điều kiện nghiệm thu
 
 Mỗi thay đổi có một ca thành công và một ca thất bại. Ghi phiên bản, môi trường, lệnh chạy, kết quả và giới hạn còn lại. Với thay đổi định dạng bản tin, chạy thêm hai chiều giữa bản mới và bản cũ. Tách số liệu mô phỏng, máy ảo và máy thật. Không dùng số đo localhost để kết luận hiệu năng Internet.
+
+## Sau AXP Lab 0.21.0
+
+- [ ] **AXP-67 · Độ trễ bắt tay TCP hybrid trên ARM64.** Đo sáu vòng ghép cặp ở mức mất gói cấu hình 3%, giữ phân vị theo từng vòng và log các pha TCP/TLS. Dùng ngưỡng lab đã lưu cho tỷ lệ hoàn tất và p99. Ghi nhận mọi lần vượt ngưỡng khi xét mở rộng phạm vi ARM64. [Workflow](.github/workflows/pqc-quic-loss-repeat.yml)
+- [ ] **AXP-68 · Đo trên mạng triển khai.** Chạy TCP, QUIC và Auto giữa client và endpoint được cấp quyền. Ghi SHA gói, nền tảng, topology, tỷ lệ probe thành công và số mẫu. Thu `setup_us`, `connect_us`, `tls_us` và `quic_wait_us` theo tuyến, rồi đối chiếu với mục tiêu của môi trường triển khai. [Lệnh probe](README.md#managed-tunnels)
+- [ ] **AXP-69 · Điều kiện chuyển sang production.** Chốt phạm vi nền tảng và cấu hình được hỗ trợ dựa trên AXP-67/68. Trên đúng SHA ứng viên, yêu cầu Compatibility, dựng lại và xác minh chữ ký các gói, nghiệm thu nâng cấp và quay lui trên dữ liệu được sao lưu, cùng quyết định phát hành được ghi lại. Trạng thái công bố hiện tại là Development. [Quy trình phát hành](.github/workflows/release.yml)
