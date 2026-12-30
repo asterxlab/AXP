@@ -183,7 +183,8 @@ jobs:
           base="axp-lab-${GITHUB_REF_NAME#v}"
           archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
           gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS SHA256SUMS.sigstore.json \
-            --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes
+            --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes \
+            --notes '> **Development release.** AXP Lab is intended for development, evaluation, and controlled lab deployments. Production readiness is still under evaluation.'
 
   verify_published:
     needs: [gate, publish]
