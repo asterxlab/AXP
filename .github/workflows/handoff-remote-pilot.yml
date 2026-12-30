@@ -1,0 +1,147 @@
+name: AXP handoff from a separate Linux runner
+run-name: AXP handoff pilot · ${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Fresh 32-digit hexadecimal handoff job ID
+        type: string
+        required: true
+      release_tag:
+        description: Official AXP Lab release tag
+        type: string
+        required: true
+      package_commit:
+        description: Full commit SHA of the official release
+        type: string
+        required: true
+      tunnel:
+        description: Private Dev Tunnel ID hosting the Windows server
+        type: string
+        required: true
+      handoff_port:
+        description: Forwarded handoff port
+        type: string
+        required: true
+      restart_port:
+        description: Forwarded restart readiness port
+        type: string
+        required: true
+      server_cert:
+        description: Base64-encoded public DER certificate for the disposable Windows server
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  linux-client:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      PACKAGE_COMMIT: ${{ inputs.package_commit }}
+      TUNNEL: ${{ inputs.tunnel }}
+      HANDOFF_PORT: ${{ inputs.handoff_port }}
+      RESTART_PORT: ${{ inputs.restart_port }}
+      SERVER_CERT: ${{ inputs.server_cert }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify release and prepare the Linux client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$JOB_ID" =~ ^[0-9a-f]{32}$ && "$PACKAGE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TUNNEL" =~ ^[a-zA-Z0-9.-]+$ ]]
+          for port in "$HANDOFF_PORT" "$RESTART_PORT"; do
+            [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65535))
+          done
+          [[ "$HANDOFF_PORT" != "$RESTART_PORT" ]]
+          archive="axp-lab-${RELEASE_TAG#v}-linux-x86_64.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir distribution \
+            --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
+          python3 -B .github/verify_release.py distribution "${RELEASE_TAG#v}" "$PACKAGE_COMMIT" \
+            --repo "$GITHUB_REPOSITORY" --platform linux-x86_64
+          mkdir -p binaries evidence
+          tar --extract --gzip --file="distribution/$archive" --directory=binaries --strip-components=1
+          binaries/axp-client init-peer client
+          printf '%s' "$SERVER_CERT" | base64 --decode > client/server.cert
+          openssl x509 -inform DER -in client/server.cert -noout
+          cp client/client.cert evidence/linux-client.cert
+          python3 -c 'from pathlib import Path; Path("source.bin").write_bytes(bytes(i % 251 for i in range(34387)))'
+      - name: Share the Linux public certificate with the Windows operator
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-client-certificate
+          path: evidence/linux-client.cert
+          if-no-files-found: error
+          retention-days: 3
+      - name: Connect to the Windows host through the private relay
+        env:
+          TUNNEL_CONNECT_TOKEN: ${{ secrets.AXP_HANDOFF_PILOT_CONNECT }}
+        run: |
+          set -euo pipefail
+          test -n "$TUNNEL_CONNECT_TOKEN"
+          curl --fail --silent --show-error --retry 3 --max-time 90 \
+            'https://tunnelsassetsprod.blob.core.windows.net/cli/1.0.2214+1f0bfebb14/linux-x64-devtunnel' \
+            --output devtunnel
+          printf '%s  %s\n' cd6e57213281b8fa41962e827e0068e0292601a3bf622250a774fc5956904b0a devtunnel |
+            sha256sum --check
+          chmod +x devtunnel
+          ./devtunnel connect "$TUNNEL" --access-token - <<< "$TUNNEL_CONNECT_TOKEN" > connector.log 2>&1 &
+          connector=$!
+          for attempt in {1..45}; do
+            if grep -Fq "Forwarding from 127.0.0.1:$HANDOFF_PORT to host port $HANDOFF_PORT" connector.log &&
+              grep -Fq "Forwarding from 127.0.0.1:$RESTART_PORT to host port $RESTART_PORT" connector.log; then
+              exit 0
+            fi
+            kill -0 "$connector"
+            sleep 1
+          done
+          echo 'The connector did not open both expected loopback ports' >&2
+          exit 1
+      - name: Pause after the first committed chunk
+        run: |
+          set -euo pipefail
+          for attempt in {1..90}; do
+            if curl --fail --silent --max-time 3 "http://127.0.0.1:$RESTART_PORT/started" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:$RESTART_PORT/started" >/dev/null
+          python3 -B .github/handoff_pilot.py pause binaries/axp-handoff-upload client "127.0.0.1:$HANDOFF_PORT" \
+            axp.test "$JOB_ID" source.bin --package-commit "$PACKAGE_COMMIT" > evidence/pause.json
+      - name: Share the durable checkpoint before the restart
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: handoff-pause
+          path: evidence/pause.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Resume after the Windows operator restarts the server
+        run: |
+          set -euo pipefail
+          for attempt in {1..90}; do
+            if curl --fail --silent --max-time 3 "http://127.0.0.1:$RESTART_PORT/restarted" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:$RESTART_PORT/restarted" >/dev/null
+          python3 -B .github/handoff_pilot.py resume binaries/axp-handoff-upload client "127.0.0.1:$HANDOFF_PORT" \
+            axp.test "$JOB_ID" source.bin evidence/pause.json --package-commit "$PACKAGE_COMMIT" > evidence/resume.json
+          sha256sum source.bin
+      - name: Retain the Linux handoff receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: handoff-linux-receipts
+          path: |
+            evidence/pause.json
+            evidence/resume.json
+          if-no-files-found: error
+          retention-days: 7
