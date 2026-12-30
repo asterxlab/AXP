@@ -1051,10 +1051,27 @@ async fn compare_tcp_quic_setup() -> Result<()> {
     let allowed_timeouts = usize::from(std::env::var("AXP_SETUP_LOSS_PCT").as_deref() == Ok("3"));
     let mut tcp_times = Vec::with_capacity(SAMPLES);
     let mut quic_times = Vec::with_capacity(SAMPLES);
+    let mut quic_drain_timeouts = 0;
     for trial in 0..=SAMPLES {
         // Fresh configurations avoid resumption. Exclude identity generation and binding.
         let tcp = tcp_setup_time(tls::configs(false, false)?).await;
-        let quic = quic_setup_time(tls::configs(false, false)?).await;
+        let quic = quic_setup_sample(tls::configs(false, false)?).await;
+        let quic = match quic {
+            Ok((elapsed, drained)) => {
+                if !drained {
+                    if allowed_timeouts == 0 {
+                        return Err(format!(
+                            "QUIC endpoints did not drain after setup trial={trial}"
+                        )
+                        .into());
+                    }
+                    eprintln!("QUIC endpoint drain timeout trial={trial}");
+                    quic_drain_timeouts += usize::from(trial != 0);
+                }
+                Ok(elapsed)
+            }
+            Err(error) => Err(error),
+        };
         for (label, result, samples) in [
             ("TCP+TLS", tcp, &mut tcp_times),
             ("QUIC", quic, &mut quic_times),
@@ -1075,6 +1092,10 @@ async fn compare_tcp_quic_setup() -> Result<()> {
             }
         }
     }
+    println!(
+        "QUIC endpoint drain attempts={} timed_out={quic_drain_timeouts}",
+        quic_times.len()
+    );
     let mut within_budget = true;
     for (label, samples) in [("TCP+TLS", &mut tcp_times), ("QUIC", &mut quic_times)] {
         let completed = samples.len();
@@ -1145,24 +1166,34 @@ async fn tcp_setup_phases(
     ))
 }
 
-async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result<Duration> {
+async fn quic_setup_time(configs: SetupConfigs) -> Result<Duration> {
+    let (elapsed, drained) = quic_setup_sample(configs).await?;
+    if !drained {
+        return Err("QUIC endpoints did not drain after setup".into());
+    }
+    Ok(elapsed)
+}
+
+async fn quic_setup_sample(
+    (client_config, server_config): SetupConfigs,
+) -> Result<(Duration, bool)> {
     let address = "127.0.0.1:0".parse()?;
     let server = quic::server(address, server_config)?;
     let client = quic::client(address, client_config)?;
     let started = Instant::now();
     let connected = timeout(Duration::from_secs(5), connect_quic(&client, &server)).await;
     let elapsed = started.elapsed();
-    // Finish draining both endpoints before the next sample. Capture setup
-    // latency first so connection teardown only affects process resource totals.
+    // Give both endpoints a bounded time to drain. A timed-out endpoint pair is
+    // dropped here before the benchmark opens the next pair.
     client.close(0u32.into(), b"setup sample finished");
     server.close(0u32.into(), b"setup sample finished");
-    timeout(Duration::from_secs(4), async {
+    let drained = timeout(Duration::from_secs(4), async {
         tokio::join!(client.wait_idle(), server.wait_idle())
     })
     .await
-    .map_err(|error| format!("QUIC endpoints did not drain after setup: {error}"))?;
+    .is_ok();
     drop(connected??);
-    Ok(elapsed)
+    Ok((elapsed, drained))
 }
 
 #[cfg(all(feature = "pqc-lab", target_os = "linux"))]
