@@ -48,6 +48,8 @@ def client_phase(args):
         return {**source, "checkpoint": result[-1]}
 
     receipt, receipt_digest = load_receipt(args.receipt, "pause", args.job)
+    if receipt.get("package_commit") != args.package_commit:
+        raise ValueError("paused upload uses a different package commit")
     if any(receipt[field] != value for field, value in source.items()):
         raise ValueError("source differs from the paused upload")
     checkpoint = event("status", 1, CHUNK_BYTES)
@@ -84,6 +86,8 @@ def load_receipt(path, phase, job):
 
 def verify_journal(args):
     receipt, receipt_digest = load_receipt(args.receipt, "resume", args.job)
+    if receipt.get("package_commit") != args.package_commit:
+        raise ValueError("resumed upload uses a different package commit")
     checkpoint = receipt["checkpoint"]
     with tempfile.TemporaryFile() as output:
         subprocess.run(
