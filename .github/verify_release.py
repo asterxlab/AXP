@@ -16,14 +16,15 @@ ARCHIVES = {
 
 
 def verify(directory, repo, version, commit, rehearsal, platform=None, *,
-           package_commit=None, compatibility_run=None):
-    source_ref = "refs/heads/main" if rehearsal else f"refs/tags/v{version}"
+           package_commit=None, compatibility_run=None, pqc_lab=False):
+    source_ref = "refs/heads/main" if rehearsal or pqc_lab else f"refs/tags/v{version}"
+    workflow = "pqc-distribution.yml" if pqc_lab else "release.yml"
     subprocess.run(
         [
             "gh", "attestation", "verify", "SHA256SUMS",
             "--bundle", "SHA256SUMS.sigstore.json",
             "--repo", repo,
-            "--signer-workflow", f"{repo}/.github/workflows/release.yml",
+            "--signer-workflow", f"{repo}/.github/workflows/{workflow}",
             "--source-ref", source_ref,
             "--source-digest", commit,
         ],
@@ -31,7 +32,11 @@ def verify(directory, repo, version, commit, rehearsal, platform=None, *,
         check=True,
     )
 
-    archives = {target: f"axp-lab-{version}-{suffix}" for target, suffix in ARCHIVES.items()}
+    product = "axp-pqc-lab" if pqc_lab else "axp-lab"
+    archives = {
+        target: f"{product}-{version}-{suffix}" for target, suffix in ARCHIVES.items()
+        if not pqc_lab or target.startswith("linux-")
+    }
     names = list(archives.values())
     if rehearsal:
         names.append("REHEARSAL.txt")
@@ -78,7 +83,9 @@ def main():
     parser.add_argument("version", help="Package version without the v prefix")
     parser.add_argument("commit", help="Full trusted SHA of the signing workflow run")
     parser.add_argument("--repo", default="asterxlab/AXP")
-    parser.add_argument("--rehearsal", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rehearsal", action="store_true")
+    mode.add_argument("--pqc-lab", action="store_true", help="verify the signed experimental Linux distribution")
     parser.add_argument("--package-commit", help="expected commit of the rehearsed packages")
     parser.add_argument("--compatibility-run", help="expected Compatibility run ID of the rehearsed packages")
     parser.add_argument("--platform", choices=ARCHIVES,
@@ -90,13 +97,15 @@ def main():
         parser.error("expected the full signing commit SHA")
     if not args.rehearsal and (args.package_commit is not None or args.compatibility_run is not None):
         parser.error("--package-commit and --compatibility-run apply only to rehearsals")
+    if args.pqc_lab and args.platform == "windows-x86_64":
+        parser.error("the experimental distribution only includes Linux builds")
     if args.package_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.package_commit):
         parser.error("expected the full package commit SHA")
     if args.compatibility_run is not None and not re.fullmatch(r"[1-9][0-9]*", args.compatibility_run):
         parser.error("expected a positive Compatibility run ID")
     try:
         verify(args.directory, args.repo, args.version, args.commit, args.rehearsal, args.platform,
-               package_commit=args.package_commit, compatibility_run=args.compatibility_run)
+               package_commit=args.package_commit, compatibility_run=args.compatibility_run, pqc_lab=args.pqc_lab)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Release verification failed: {error}")
 

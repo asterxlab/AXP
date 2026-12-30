@@ -1,5 +1,6 @@
 """Pack only the native Lab binaries and exercise a clean extraction."""
 
+import argparse
 import gzip
 import hashlib
 import os
@@ -57,14 +58,17 @@ def windows_archive(stage, archive):
             bundle.writestr(entry, path.read_bytes(), zipfile.ZIP_DEFLATED, compresslevel=6)
 
 
-def archive_name():
+def archive_name(pqc_lab=False):
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
     target = f"{platform.system().lower()}-{arch}"
     if target not in {"windows-x86_64", "linux-x86_64", "linux-aarch64"}:
         raise ValueError(f"Unsupported release target: {target}")
+    if pqc_lab and not target.startswith("linux-"):
+        raise ValueError("Experimental hybrid packages are available for Linux only")
     suffix = ".zip" if WINDOWS else ".tar.gz"
-    return f"axp-lab-{VERSION}-{target}{suffix}", target
+    product = "axp-pqc-lab" if pqc_lab else "axp-lab"
+    return f"{product}-{VERSION}-{target}{suffix}", target
 
 
 def build_directory():
@@ -116,8 +120,8 @@ def check_handoff(extracted, work):
     print(f"AXP packaged handoff verified: {len(payload)} bytes", flush=True)
 
 
-def package(build=None):
-    name, target = archive_name()
+def package(build=None, *, pqc_lab=False):
+    name, target = archive_name(pqc_lab)
     label = name.removesuffix(".zip" if WINDOWS else ".tar.gz")
     build = build if build is not None else build_directory()
     source = build / "release"
@@ -150,6 +154,14 @@ def package(build=None):
             if digest(path) != digest(extracted / path.name):
                 raise ValueError(f"Archive mismatch: {path.name}")
         verify_version(extracted / NAMES[0], target)
+        if pqc_lab:
+            output_csv = subprocess.check_output(
+                [extracted / NAMES[0], "handshake", "pqc"], text=True, timeout=30,
+            )
+            hybrid_samples = sum(",X25519MLKEM768," in row for row in output_csv.splitlines())
+            if hybrid_samples != 50:
+                raise ValueError(f"Expected 50 hybrid handshakes, got {hybrid_samples}")
+            print(f"Packaged hybrid TLS verified: {hybrid_samples} handshakes", flush=True)
         for name in NAMES[1:]:
             subprocess.run([extracted / name, "--help"], check=True, timeout=15)
         cli = extracted / f"axp{SUFFIX}"
@@ -170,4 +182,6 @@ def package(build=None):
 
 
 if __name__ == "__main__":
-    package()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pqc-lab", action="store_true", help="package the experimental Linux hybrid build")
+    package(pqc_lab=parser.parse_args().pqc_lab)
