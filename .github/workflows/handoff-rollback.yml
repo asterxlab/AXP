@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Official baseline tag of the same Lab version as the rehearsal
+        description: Official baseline release tag
         required: true
         type: string
       rehearsal_run:
@@ -62,37 +62,48 @@ jobs:
                    .event == "workflow_dispatch" and .conclusion == "success")
             | .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
           attempt=$(jq -er '.run_attempt' <<< "$run")
-          version=${RELEASE_TAG#v}
-          label="axp-lab-$version-$TARGET"
+          baseline_version=${RELEASE_TAG#v}
+          candidate_version=$(git show "$PACKAGE_COMMIT:Cargo.toml" |
+            python -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["package"]["version"])')
+          [[ "$candidate_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           suffix=tar.gz
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=zip; fi
-          archive="$label.$suffix"
+          baseline_label="axp-lab-$baseline_version-$TARGET"
+          candidate_label="axp-lab-$candidate_version-$TARGET"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir baseline \
-            --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
+            --pattern "$baseline_label.$suffix" --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
           gh run download "$REHEARSAL_RUN" --repo "$GITHUB_REPOSITORY" --dir candidate \
             --name "signed-rehearsal-$attempt"
-          python -B .github/verify_release.py baseline "$version" "$baseline" --platform "$TARGET" --repo "$GITHUB_REPOSITORY"
-          python -B .github/verify_release.py candidate "$version" "$signer" --platform "$TARGET" --repo "$GITHUB_REPOSITORY" \
+          python -B .github/verify_release.py baseline "$baseline_version" "$baseline" --platform "$TARGET" --repo "$GITHUB_REPOSITORY"
+          python -B .github/verify_release.py candidate "$candidate_version" "$signer" --platform "$TARGET" --repo "$GITHUB_REPOSITORY" \
             --rehearsal --package-commit "$PACKAGE_COMMIT"
-          for directory in baseline candidate; do
+          extract() {
+            local directory=$1 label=$2
             if [[ "$suffix" == zip ]]; then
-              python -m zipfile -e "$directory/$archive" "$directory"
+              python -m zipfile -e "$directory/$label.$suffix" "$directory"
             else
-              tar -xzf "$directory/$archive" -C "$directory"
+              tar -xzf "$directory/$label.$suffix" -C "$directory"
             fi
-          done
-          printf 'baseline=%s\nlabel=%s\n' "$baseline" "$label" >> "$GITHUB_OUTPUT"
+          }
+          extract baseline "$baseline_label"
+          extract candidate "$candidate_label"
+          printf 'baseline=%s\nbaseline_version=%s\ncandidate_version=%s\n' \
+            "$baseline" "$baseline_version" "$candidate_version" >> "$GITHUB_OUTPUT"
       - name: Exercise upgrade and snapshot rollback
         shell: bash
         env:
           BASELINE_COMMIT: ${{ steps.packages.outputs.baseline }}
-          LABEL: ${{ steps.packages.outputs.label }}
+          BASELINE_VERSION: ${{ steps.packages.outputs.baseline_version }}
+          CANDIDATE_VERSION: ${{ steps.packages.outputs.candidate_version }}
         run: |
           set -euo pipefail
           mkdir -p evidence
-          python -B .github/handoff_rollback.py "baseline/$LABEL" "candidate/$LABEL" |
+          python -B .github/handoff_rollback.py \
+            "baseline/axp-lab-$BASELINE_VERSION-$TARGET" "candidate/axp-lab-$CANDIDATE_VERSION-$TARGET" |
             jq --arg baseline "$BASELINE_COMMIT" --arg candidate "$PACKAGE_COMMIT" --arg target "$TARGET" \
-              --argjson rehearsal_run "$REHEARSAL_RUN" '. + {$baseline, $candidate, $target, $rehearsal_run}' |
+              --arg baseline_version "$BASELINE_VERSION" --arg candidate_version "$CANDIDATE_VERSION" \
+              --argjson rehearsal_run "$REHEARSAL_RUN" \
+              '. + {$baseline, $candidate, $baseline_version, $candidate_version, $target, $rehearsal_run}' |
             tee evidence/report.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
