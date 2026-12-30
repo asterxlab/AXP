@@ -1044,23 +1044,54 @@ async fn compare_quic_packet_delivery() -> Result<()> {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "manual authenticated setup comparison"]
 async fn compare_tcp_quic_setup() -> Result<()> {
+    use axp_lab::transport::{Failure, classify};
+
     const SAMPLES: usize = 20;
+    // Under injected loss, one of the twenty measured attempts may time out.
+    let allowed_timeouts = usize::from(std::env::var("AXP_SETUP_LOSS_PCT").as_deref() == Ok("3"));
     let mut tcp_times = Vec::with_capacity(SAMPLES);
     let mut quic_times = Vec::with_capacity(SAMPLES);
     for trial in 0..=SAMPLES {
         // Fresh configurations avoid resumption. Exclude identity generation and binding.
-        let tcp_elapsed = tcp_setup_time(tls::configs(false, false)?).await?;
-        let quic_elapsed = quic_setup_time(tls::configs(false, false)?).await?;
-        if trial != 0 {
-            tcp_times.push(tcp_elapsed);
-            quic_times.push(quic_elapsed);
+        let tcp = tcp_setup_time(tls::configs(false, false)?).await;
+        let quic = quic_setup_time(tls::configs(false, false)?).await;
+        for (label, result, samples) in [
+            ("TCP+TLS", tcp, &mut tcp_times),
+            ("QUIC", quic, &mut quic_times),
+        ] {
+            match result {
+                Ok(elapsed) if trial != 0 => samples.push(elapsed),
+                Ok(_) => {}
+                Err(error)
+                    if allowed_timeouts != 0 && classify(error.as_ref()) == Failure::Timeout =>
+                {
+                    eprintln!("{label} authenticated setup trial={trial} timeout: {error}");
+                }
+                Err(error) => {
+                    return Err(
+                        format!("{label} authenticated setup trial={trial}: {error}").into(),
+                    );
+                }
+            }
         }
     }
+    let mut within_budget = true;
     for (label, samples) in [("TCP+TLS", &mut tcp_times), ("QUIC", &mut quic_times)] {
-        let [p50, p95, p99] = latency_percentiles(samples);
+        let completed = samples.len();
+        let timed_out = SAMPLES - completed;
+        within_budget &= timed_out <= allowed_timeouts;
         println!(
-            "{label} authenticated loopback setup n={SAMPLES} p50={p50:?} p95={p95:?} p99={p99:?}"
+            "{label} authenticated loopback setup attempts={SAMPLES} completed={completed} timed_out={timed_out} allowed_timeouts={allowed_timeouts}"
         );
+        if !samples.is_empty() {
+            let [p50, p95, p99] = latency_percentiles(samples);
+            println!(
+                "{label} authenticated loopback setup n={completed} p50={p50:?} p95={p95:?} p99={p99:?}"
+            );
+        }
+    }
+    if !within_budget {
+        return Err("authenticated setup exceeded the timeout allowance".into());
     }
     Ok(())
 }
@@ -1128,7 +1159,8 @@ async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result
     timeout(Duration::from_secs(4), async {
         tokio::join!(client.wait_idle(), server.wait_idle())
     })
-    .await?;
+    .await
+    .map_err(|error| format!("QUIC endpoints did not drain after setup: {error}"))?;
     drop(connected??);
     Ok(elapsed)
 }
