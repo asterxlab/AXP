@@ -1,0 +1,91 @@
+name: Rehearse AXP handoff upgrade and rollback on Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official baseline tag of the same Lab version as the rehearsal
+        required: true
+        type: string
+      rehearsal_run:
+        description: Successful AXP release signing rehearsal run ID
+        required: true
+        type: string
+      package_commit:
+        description: Full SHA of the candidate packages
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  attestations: read
+  contents: read
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      REHEARSAL_RUN: ${{ inputs.rehearsal_run }}
+      PACKAGE_COMMIT: ${{ inputs.package_commit }}
+      TARGET: ${{ matrix.target }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify signed baseline and candidate packages
+        id: packages
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$REHEARSAL_RUN" =~ ^[1-9][0-9]*$ && "$PACKAGE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PACKAGE_COMMIT" "$GITHUB_SHA"
+          baseline=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REHEARSAL_RUN")
+          signer=$(jq -er '
+            select(.path == ".github/workflows/release.yml" and .head_branch == "main" and
+                   .event == "workflow_dispatch" and .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
+          attempt=$(jq -er '.run_attempt' <<< "$run")
+          version=${RELEASE_TAG#v}
+          archive="axp-lab-$version-$TARGET.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir baseline \
+            --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
+          gh run download "$REHEARSAL_RUN" --repo "$GITHUB_REPOSITORY" --dir candidate \
+            --name "signed-rehearsal-$attempt"
+          python3 -B .github/verify_release.py baseline "$version" "$baseline" --platform "$TARGET" --repo "$GITHUB_REPOSITORY"
+          python3 -B .github/verify_release.py candidate "$version" "$signer" --platform "$TARGET" --repo "$GITHUB_REPOSITORY" \
+            --rehearsal --package-commit "$PACKAGE_COMMIT"
+          for directory in baseline candidate; do
+            mkdir "$directory/binaries"
+            tar -xzf "$directory/$archive" -C "$directory/binaries" --strip-components=1
+          done
+          printf 'baseline=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
+      - name: Exercise upgrade and snapshot rollback
+        env:
+          BASELINE_COMMIT: ${{ steps.packages.outputs.baseline }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -B .github/handoff_rollback.py baseline/binaries candidate/binaries |
+            jq --arg baseline "$BASELINE_COMMIT" --arg candidate "$PACKAGE_COMMIT" --arg target "$TARGET" \
+              --argjson rehearsal_run "$REHEARSAL_RUN" '. + {$baseline, $candidate, $target, $rehearsal_run}' |
+            tee evidence/report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: handoff-rollback-${{ matrix.target }}
+          path: evidence/report.json
+          if-no-files-found: error
+          retention-days: 14
