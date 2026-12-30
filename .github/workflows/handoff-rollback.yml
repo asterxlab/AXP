@@ -1,4 +1,4 @@
-name: Rehearse AXP handoff upgrade and rollback on Linux
+name: Rehearse AXP handoff upgrade and rollback
 
 on:
   workflow_dispatch:
@@ -34,6 +34,8 @@ jobs:
             target: linux-x86_64
           - runner: ubuntu-24.04-arm
             target: linux-aarch64
+          - runner: windows-2025
+            target: windows-x86_64
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       REHEARSAL_RUN: ${{ inputs.rehearsal_run }}
@@ -47,6 +49,7 @@ jobs:
           fetch-depth: 0
       - name: Verify signed baseline and candidate packages
         id: packages
+        shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -60,26 +63,34 @@ jobs:
             | .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
           attempt=$(jq -er '.run_attempt' <<< "$run")
           version=${RELEASE_TAG#v}
-          archive="axp-lab-$version-$TARGET.tar.gz"
+          label="axp-lab-$version-$TARGET"
+          suffix=tar.gz
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=zip; fi
+          archive="$label.$suffix"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir baseline \
             --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
           gh run download "$REHEARSAL_RUN" --repo "$GITHUB_REPOSITORY" --dir candidate \
             --name "signed-rehearsal-$attempt"
-          python3 -B .github/verify_release.py baseline "$version" "$baseline" --platform "$TARGET" --repo "$GITHUB_REPOSITORY"
-          python3 -B .github/verify_release.py candidate "$version" "$signer" --platform "$TARGET" --repo "$GITHUB_REPOSITORY" \
+          python -B .github/verify_release.py baseline "$version" "$baseline" --platform "$TARGET" --repo "$GITHUB_REPOSITORY"
+          python -B .github/verify_release.py candidate "$version" "$signer" --platform "$TARGET" --repo "$GITHUB_REPOSITORY" \
             --rehearsal --package-commit "$PACKAGE_COMMIT"
           for directory in baseline candidate; do
-            mkdir "$directory/binaries"
-            tar -xzf "$directory/$archive" -C "$directory/binaries" --strip-components=1
+            if [[ "$suffix" == zip ]]; then
+              python -m zipfile -e "$directory/$archive" "$directory"
+            else
+              tar -xzf "$directory/$archive" -C "$directory"
+            fi
           done
-          printf 'baseline=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
+          printf 'baseline=%s\nlabel=%s\n' "$baseline" "$label" >> "$GITHUB_OUTPUT"
       - name: Exercise upgrade and snapshot rollback
+        shell: bash
         env:
           BASELINE_COMMIT: ${{ steps.packages.outputs.baseline }}
+          LABEL: ${{ steps.packages.outputs.label }}
         run: |
           set -euo pipefail
           mkdir -p evidence
-          python3 -B .github/handoff_rollback.py baseline/binaries candidate/binaries |
+          python -B .github/handoff_rollback.py "baseline/$LABEL" "candidate/$LABEL" |
             jq --arg baseline "$BASELINE_COMMIT" --arg candidate "$PACKAGE_COMMIT" --arg target "$TARGET" \
               --argjson rehearsal_run "$REHEARSAL_RUN" '. + {$baseline, $candidate, $target, $rehearsal_run}' |
             tee evidence/report.json
