@@ -18,7 +18,7 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Đã nghiệm thu cả 52 mục ban đầu trong phạm vi ghi dưới từng mục. Hai mục mở của giai đoạn AXP-53 đến AXP-66 được liệt kê ở bảng kế tiếp.
+Đã nghiệm thu cả 52 mục ban đầu trong phạm vi ghi dưới từng mục. AXP-66 là mục còn mở của giai đoạn tiếp theo.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 | [x] **AXP-62** | P0 | **Ngân sách tài nguyên và tải dài hạn.** Chốt giới hạn còn lại sau khi đóng phiên, mức dùng CPU/RSS và số mô tả tệp. Chạy 1 giờ với kết nối lại, thu hồi và bắt tay hybrid. Lưu chuỗi đo và kiểm tra phục hồi sau khi giảm tải. | 22, 37, 53, 58 |
 | [x] **AXP-63** | P0 | **Tuân thủ đặc tả qua hai triển khai.** Công bố hợp đồng phiên bản, mẫu byte chuẩn và các trường mở rộng. Hai triển khai tự đọc đặc tả, trao đổi hai chiều và cho cùng kết quả trên các ca lỗi. | 27–30, 40, 54, 57 |
 | [x] **AXP-64** | P0 | **Rà soát bảo mật theo vai người triển khai.** Đánh giá cấu hình bắt buộc hybrid, vòng đời danh tính, giới hạn tài nguyên và chuỗi phát hành. Kết luận và bằng chứng được ghi cùng AXP-50. | 50, 54–56, 62, 63 |
-| [ ] **AXP-65** | P1 | **SDK và triển khai thử.** Cung cấp API Rust và một triển khai tích hợp độc lập cho mở phiên, gửi dữ liệu, quan sát và dọn tài nguyên. Kiểm chứng vòng đời kết nối trên một nhóm thiết bị Linux/Windows trước khi mở rộng. | 59, 61–64 |
+| [x] **AXP-65** | P1 | **SDK và triển khai thử.** Cung cấp API Rust và một triển khai tích hợp độc lập cho mở phiên, gửi dữ liệu, quan sát và dọn tài nguyên. Kiểm chứng vòng đời kết nối trên một nhóm thiết bị Linux/Windows trước khi mở rộng. | 59, 61–64 |
 | [ ] **AXP-66** | P0 | **Điều kiện phát hành hậu lượng tử.** Xác minh bản dựng tái lập và chữ ký phát hành từ máy độc lập. Chỉ công bố phạm vi đạt trên các nền tảng đã qua tương thích, ngân sách hiệu năng và rà soát bảo mật. | 51, 52, 61–65 |
 
 Để lập báo cáo CI cho AXP-66, chạy `python -B .github/pqc_release_evidence.py FULL_COMMIT_SHA` với GitHub CLI đã đăng nhập. Báo cáo đối chiếu đúng SHA trên `main` và kiểm tra các bước bắt buộc trong Compatibility, hybrid lab, đối chứng thị trường, tải hybrid một giờ và bàn giao Windows–Linux. Hai phép đối chiếu ngân sách Linux lab dùng dữ liệu từ đúng artifact hybrid được chọn và ghi chỉ số vượt ngưỡng cho từng cấu hình. Mã thoát 1 báo bằng chứng CI còn thiếu, đang chạy hoặc không đạt. Ngân sách môi trường triển khai, kết luận AXP-50/64, pilot thiết bị riêng và xác minh tag chính thức cần bằng chứng riêng. [Trình đối chiếu](.github/pqc_release_evidence.py)
@@ -81,7 +81,9 @@ Trên `5244cd5`, mỗi nhóm chạy sáu vòng, mỗi vòng 60 lần thử, ở 
 
 Trên ứng viên `7e29455`, hybrid đạt 480/480 lần bắt tay TCP/QUIC trên Linux x64 và ARM64 qua liên kết mô phỏng, so với 479/480 của X25519. Khi cấu hình mất gói 3%, p99 QUIC đổi từ 1.117 lên 2.093 ms trên x64 và từ 1.331 xuống 176 ms trên ARM64. p99 TCP tăng từ 1.160 lên 3.504 ms trên x64 và từ 1.182 lên 2.165 ms trên ARM64. Mỗi tổ hợp có 60 lần thử. Các phân vị chỉ tính lần hoàn tất. Windows x64 có số đo bắt tay trong bộ nhớ, chưa có bài mất gói tương đương. Các số đo này cần được đối chiếu với ngân sách của môi trường triển khai trước khi chốt phạm vi phát hành. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/52256928962/artifacts/18033698382) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/52256928962/artifacts/18034471577) · [Windows x64](https://github.com/asterxlab/AXP/actions/runs/52256928962/artifacts/18032414929)
 
-**AXP-65 có API Rust thử nghiệm cho bàn giao công việc.** `Client` gắn với một job qua mTLS và cung cấp `status`, `claim`, `append` và `close`. Khi phản hồi mất, client đóng phiên; ứng dụng mở phiên mới và đọc offset đã commit trước khi gửi tiếp. Bài tích hợp dùng lại server Rust trên đĩa và đối chứng với server Python. Còn triển khai thử trên nhóm thiết bị và nghiệm thu SDK. [API](src/transport_handoff.rs) · [Tích hợp](tests/handoff.rs)
+**AXP-65 đạt phạm vi pilot bàn giao.** API Rust `Client` gắn với một job qua mTLS và cung cấp `status`, `claim`, `append` và `close`. Khi phản hồi mất, ứng dụng mở phiên mới và đọc offset đã commit trước khi gửi tiếp. Bài tích hợp đối chứng với server Python. [API](src/transport_handoff.rs) · [Tích hợp](tests/handoff.rs)
+
+Pilot dùng gói đã xác minh của `v0.21.0` từ `cd6bc52` trên runner Ubuntu 24.04 x64 và máy Windows x64 ngoài CI. Linux dừng tại byte 16.384 và xuất biên nhận. Sau khi Windows dừng server, đọc lại checkpoint từ đĩa và mở tiến trình server mới, chính runner Linux tiếp tục từ checkpoint cũ. Windows xuất đủ 34.387 byte ở generation 2 với SHA-256 `40a50994f45ff34cc603f3e37769307bb491dcbbcc442c752d221601b4bbcf64`. Hai đầu dùng AXP mTLS qua relay TCP riêng tư. Token kết nối tạm và tunnel đã được xóa sau pilot. Vai Linux client, Windows server được kiểm tra trên hai máy riêng. Phép đối chứng hai chiều trong VM được ghi riêng bên dưới. [Workflow](.github/workflows/handoff-remote-pilot.yml) · [Runner Linux](https://github.com/asterxlab/AXP/actions/runs/52674776512)
 
 SDK dùng chung thời hạn cho toàn bộ lần gửi yêu cầu và đọc phản hồi. Mặc định 5 giây. Ứng dụng có thể đặt thời hạn riêng qua `Client::connect_with_exchange_timeout`. Khi quá hạn, phiên đóng và ứng dụng đọc lại checkpoint bằng phiên mới trước khi quyết định gửi tiếp. [API](src/transport_handoff.rs)
 
