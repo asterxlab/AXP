@@ -30,9 +30,9 @@ def summarize(directory):
     for loss in (0, 3):
         for transport in ("tcp", "quic"):
             for mode, group in (("classical", "X25519"), ("hybrid", "X25519MLKEM768")):
-                stem = directory / f"setup-{mode}-{transport}-loss-{loss}"
-                setup = fields(stem.with_suffix(".txt"), "PQC_SETUP ")
-                resources = fields(stem.with_suffix(".resources"))
+                stem = f"setup-{mode}-{transport}-loss-{loss}"
+                setup = fields(directory / f"{stem}.txt", "PQC_SETUP ")
+                resources = fields(directory / f"{stem}.resources")
                 if (setup["group"], setup["transport"]) != (group, transport):
                     raise ValueError(f"Unexpected group or transport in {stem}")
                 attempts, completed, failed = (

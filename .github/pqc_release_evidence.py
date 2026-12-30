@@ -1,10 +1,15 @@
 """Report automated release evidence for one exact AXP main commit."""
 
 import argparse
+import io
 import json
 import os
 import re
 import subprocess
+import zipfile
+from pathlib import Path
+
+from pqc_setup_summary import compare_budget, summarize
 
 from release_gate import api, open_issues, verify
 
@@ -71,6 +76,7 @@ def artifact_evidence(workflow, run):
         else:
             result[name] = {
                 "status": "expired" if artifact["expired"] else "available",
+                "id": artifact["id"],
                 "url": f"{run['html_url']}/artifacts/{artifact['id']}",
             }
     return result
@@ -122,6 +128,32 @@ def check(workflow, commit, required=None, event=None, title=None):
     return {**result, "status": "passed", "artifacts": artifacts}
 
 
+def check_setup_budget(runner, hybrid_lab, limits):
+    if hybrid_lab["status"] != "passed":
+        return {"status": hybrid_lab["status"], "detail": "Hybrid lab evidence is required"}
+    name = f"pqc-lab-{runner}"
+    artifact = hybrid_lab["artifacts"][name]
+    result = {
+        "run_id": hybrid_lab["run_id"],
+        "url": hybrid_lab["url"],
+        "artifacts": {name: artifact},
+    }
+    if artifact["status"] != "available":
+        return {**result, "status": "missing", "detail": f"Measurement artifact is {artifact['status']}"}
+    try:
+        archive = subprocess.check_output([
+            "gh", "api", "--allow-escape-sequences",
+            f"repos/{os.environ['GH_REPO']}/actions/artifacts/{artifact['id']}/zip",
+        ])
+        with zipfile.ZipFile(io.BytesIO(archive)) as measurements:
+            checks = list(compare_budget(summarize(zipfile.Path(measurements)), limits))
+    except (OSError, ValueError, KeyError, OverflowError, zipfile.BadZipFile,
+            subprocess.CalledProcessError) as error:
+        return {**result, "status": "failed", "detail": str(error)}
+    passed = all(check["passed"] for check in checks)
+    return {**result, "status": "passed" if passed else "failed", "scenarios": checks}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit", help="Full candidate commit SHA on main")
@@ -130,6 +162,7 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("expected a full lowercase commit SHA")
     os.environ["GH_REPO"] = args.repo
+    limits = json.loads(Path(__file__).with_name("pqc-lab-setup-budgets.json").read_text(encoding="utf-8"))
     try:
         checks = {
             "compatibility": check("compatibility.yml", args.commit, event="push"),
@@ -139,6 +172,8 @@ def main():
                                       event="workflow_dispatch", title="AXP Lab soak · hybrid-1h"),
             "handoff_cross_os": check("handoff-cross-os.yml", args.commit, HANDOFF_JOBS),
         }
+        for runner in LINUX_RUNNERS:
+            checks[f"setup_budget_{runner}"] = check_setup_budget(runner, checks["hybrid_lab"], limits[runner])
     except subprocess.CalledProcessError as error:
         parser.exit(2, f"GitHub evidence lookup failed: {error}\n")
     passed = all(result["status"] == "passed" for result in checks.values())

@@ -57,8 +57,13 @@ jobs:
             printf '| Check | Status | Run |\n| --- | --- | --- |\n'
             jq -r '.checks | to_entries[] |
               "| \(.key) | \(.value.status) | \(if .value.run_id then "[\(.value.run_id)](\(.value.url))" else "—" end) |"' "$report"
+            printf '\n### Linux lab handshake budgets\n\n'
+            printf '| Runner | Scenario | Result | Limits missed |\n| --- | --- | --- | --- |\n'
+            jq -r '.checks | to_entries[] | select(.value.scenarios) | .key as $check |
+              .value.scenarios[] |
+              "| \($check | ltrimstr("setup_budget_")) | \(.scenario) | \(if .passed then "pass" else "fail" end) | \([.failures[].limit] | join(", ")) |"' "$report"
             printf '\n### Packages and measurement files\n\n'
-            jq -r '.checks[].artifacts // {} | to_entries[] |
+            jq -r '[.checks[].artifacts // {} | to_entries[]] | unique_by(.key) | .[] |
               "- \(if .value.url then "[\(.key)](\(.value.url))" else .key end) — \(.value.status)"' "$report"
             printf '\n### Evidence to provide separately\n\n'
             jq -r '.requires_separate_evidence[] | "- " + .' "$report"
