@@ -88,9 +88,9 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     timings = [line for line in result.stdout.splitlines()
                if line.startswith(b"AXP probe-timing server=1 transport=tcp ")]
     assert len(timings) == 1, result
-    connect, tls = timings[0].split()[-2:]
-    assert connect.startswith(b"connect_us=") and connect.removeprefix(b"connect_us=").isdigit(), timings
-    assert tls.startswith(b"tls_us=") and tls.removeprefix(b"tls_us=").isdigit(), timings
+    connect_time, tls_time = timings[0].split()[-2:]
+    assert connect_time.startswith(b"connect_us=") and connect_time.removeprefix(b"connect_us=").isdigit(), timings
+    assert tls_time.startswith(b"tls_us=") and tls_time.removeprefix(b"tls_us=").isdigit(), timings
     limited = subprocess.run(probe, capture_output=True, timeout=5)
     assert limited.returncode and b"limited to one run" in limited.stderr, limited
     stop(probe_server)
