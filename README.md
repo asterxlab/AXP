@@ -183,6 +183,14 @@ Set `tls_kx_group=x25519mlkem768` in a managed client profile and `--tls-kx-grou
 
 The [OpenSSL interoperability test](tests/openssl_interop.rs) verified ML-DSA-65 mutual TLS with OpenSSL 3.5.5 and rustls 0.23.49 on Ubuntu 26.04 x64 with AXP playing both roles over TCP and QUIC. The [post-quantum workflow](.github/workflows/pqc-lab.yml) also exercises mandatory hybrid profiles and revocation. These results apply to the tested certificates, libraries and configurations.
 
+The [experimental distribution workflow](.github/workflows/pqc-distribution.yml) builds and checks the two Linux `axp-pqc-lab` archives, compares them byte for byte with clean builds on separate runners, and attests their checksum manifest. To verify a downloaded workflow artifact, supply the version and the full commit SHA of the run:
+
+```sh
+python .github/verify_release.py DISTRIBUTION_DIRECTORY VERSION FULL_COMMIT_SHA --pqc-lab
+```
+
+The workflow artifact is intended for opt-in lab use. Check the [qualification results](TASKS.md#axp-53-đến-axp-66--hậu-lượng-tử-truyền-tải-và-kiểm-chứng) before using a particular architecture.
+
 ## Benchmarks
 
 ### Measure a WebSocket route
