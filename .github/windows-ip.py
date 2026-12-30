@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import os
 import json
+import re
 import base64
 import socket
 import ssl
@@ -94,6 +95,27 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     limited = subprocess.run(probe, capture_output=True, timeout=5)
     assert limited.returncode and b"limited to one run" in limited.stderr, limited
     stop(probe_server)
+
+    # Use a separate profile to avoid its probe cooldown. No QUIC peer responds.
+    auto_server = launch("server", "127.0.0.1:0")
+    endpoint = auto_server.stderr.readline().decode().split()[1]
+    configure(endpoint)
+    auto_profile = root / "auto-probe.conf"
+    auto_profile.write_text(
+        profile.read_text(encoding="utf-8-sig") + "transport=auto\n",
+        encoding="utf-8-sig",
+    )
+    auto = subprocess.run([BIN / "axp.exe", "probe-profile", auto_profile],
+                          check=True, capture_output=True, timeout=10)
+    stop(auto_server)
+    setup = re.search(rb"^AXP probe server=1 transport=tcp status=reachable setup_us=(\d+)$",
+                      auto.stdout, re.MULTILINE)
+    phases = re.search(
+        rb"^AXP probe-timing server=1 transport=tcp connect_us=(\d+) tls_us=(\d+) quic_wait_us=(\d+)$",
+        auto.stdout, re.MULTILINE,
+    )
+    assert setup and phases, auto.stdout
+    assert int(phases[3]) >= 900_000 and sum(map(int, phases.groups())) <= int(setup[1]), auto.stdout
 
     for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
                          ("server_name=localhost\ntransport=auto\nrequired_delivery=ordered", "cannot guarantee"),

@@ -69,9 +69,9 @@ pub fn run_with_options(
             security.reset();
         }
         let started = Instant::now();
-        let (used, result) = match transport {
-            Transport::Tcp => ("tcp", tcp_probe(target, mode, ATTEMPT)),
-            Transport::Quic => ("quic", quic_probe(target, ATTEMPT, options)),
+        let (used, result, quic_wait) = match transport {
+            Transport::Tcp => ("tcp", tcp_probe(target, mode, ATTEMPT), None),
+            Transport::Quic => ("quic", quic_probe(target, ATTEMPT, options), None),
             Transport::Auto => {
                 let result = quic_probe(target, ATTEMPT / 2, options);
                 if result
@@ -79,15 +79,17 @@ pub fn run_with_options(
                     .err()
                     .is_some_and(|error| error.is::<tokio::time::error::Elapsed>())
                 {
+                    let quic_wait = started.elapsed();
                     if let Some(security) = security {
                         security.reset();
                     }
                     (
                         "tcp",
                         tcp_probe(target, mode, ATTEMPT.saturating_sub(started.elapsed())),
+                        Some(quic_wait),
                     )
                 } else {
-                    ("quic", result)
+                    ("quic", result, None)
                 }
             }
         };
@@ -103,8 +105,11 @@ pub fn run_with_options(
                     println!("{}", security.line(index + 1, used, &connection.security));
                 }
                 if let Some(timings) = connection.tcp_timings {
+                    let fallback = quic_wait
+                        .map(|wait| format!(" quic_wait_us={}", wait.as_micros()))
+                        .unwrap_or_default();
                     println!(
-                        "AXP probe-timing server={} transport=tcp connect_us={} tls_us={}",
+                        "AXP probe-timing server={} transport=tcp connect_us={} tls_us={}{fallback}",
                         index + 1,
                         timings.connect.as_micros(),
                         timings.tls.as_micros(),

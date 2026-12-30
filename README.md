@@ -4,6 +4,8 @@
 
 **AXP Lab 0.21.0 · AXP Core 0.6.1 · Rust 2024 · Linux x64/ARM64 · Windows x64**
 
+> **Development status.** AXP Lab releases are intended for development, evaluation, and controlled lab deployments. Production readiness is still under evaluation.
+
 AXP is a network protocol research project by **asterxlabs**. It explores how authenticated peers can choose between ordered and independent delivery, keep communicating as network paths change, and measure when useful traffic resumes after an interruption.
 
 - **AXP-IP** carries IPv4 or IPv6 packets over TCP/TLS or QUIC. It includes managed tunnel clients, Linux peer administration and transport recovery.
@@ -170,7 +172,7 @@ Managed AXP-IP uses full mutual TLS 1.3 on each connection with session tickets 
 - **Pinned identities and offline CA.** Clients can pin a server certificate or use `server_ca`. `axp pki` can create a local CA, generate requests and sign role-specific certificates. Keep private keys on the host that owns them.
 - **Revocation lists.** With a CA, managed clients can set `server_crl`. Linux listeners can declare `client-crl` in the peer manifest. A valid reload disconnects revoked peers and keeps their rows available for certificate rotation.
 - **Peer policy and rotation.** `axp peer` can list peers, check expiry, add or revoke access, set IPv4/IPv6 destination policy, export enrollment, and rotate peer or listener certificates. `next_server_cert` supports a planned transition for pinned clients. Review the [peer commands](axp-core/README.md#manage-peers-with-the-linux-cli) and [CA setup](axp-core/README.md#optional-offline-ca-for-managed-tunnels).
-- **Diagnostics.** `axp probe-profile` checks authenticated reachability without opening an adapter or installing routes. A successful TCP probe reports `connect_us` for the socket connection and `tls_us` for TLS authentication on an `AXP probe-timing` line. With Auto fallback, `setup_us` includes the initial QUIC attempt. `security_report=on` records handshake parameters for managed sessions. Adaptive sessions report setup and first-packet recovery separately. An in-place change reports `rebind_to_inbound_ms` after local socket rebinding.
+- **Diagnostics.** `axp probe-profile` checks authenticated reachability without opening an adapter or installing routes. A successful TCP probe reports `connect_us` for the socket connection and `tls_us` for TLS authentication on an `AXP probe-timing` line. After Auto falls back to TCP, the line also reports `quic_wait_us`. The existing `setup_us` reports total time, including the initial QUIC attempt. `security_report=on` records handshake parameters for managed sessions. Adaptive sessions report setup and first-packet recovery separately. An in-place change reports `rebind_to_inbound_ms` after local socket rebinding.
 
 ### Post-quantum lab
 
@@ -302,6 +304,8 @@ For the cross-platform report, pass `--package-commit FULL_SHA` to all three com
 The [separate Linux runner workflow](.github/workflows/handoff-remote-pilot.yml) can exercise a Windows server outside CI. Forward the handoff port and a readiness HTTP port through a private Dev Tunnel, and supply a temporary connect-only token in `AXP_HANDOFF_PILOT_CONNECT`. Use the Windows server's public DER certificate for the workflow input. Download the runner's public certificate artifact, configure the Windows server to trust it, then have the readiness port answer HTTP 200 at `/started`. After the pause artifact arrives, stop the server, check the journal, start a fresh process and answer HTTP 200 at `/restarted`. After resume, verify the journal locally and combine the three receipts. Remove the temporary secret and tunnel when the pilot ends.
 
 ## Tiếng Việt
+
+**Đang phát triển.** Các bản AXP Lab dành cho phát triển, đánh giá và triển khai thử trong môi trường kiểm soát. Mức độ sẵn sàng cho production đang được đánh giá.
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.
 
