@@ -1070,16 +1070,28 @@ type SetupConfigs = (
     std::sync::Arc<rustls::ServerConfig>,
 );
 
-async fn tcp_setup_time((client_config, server_config): SetupConfigs) -> Result<Duration> {
+async fn tcp_setup_time(configs: SetupConfigs) -> Result<Duration> {
+    let (elapsed, _) = tcp_setup_phases(configs).await?;
+    Ok(elapsed)
+}
+
+async fn tcp_setup_phases(
+    (client_config, server_config): SetupConfigs,
+) -> Result<(Duration, Duration)> {
     use axp_lab::transport::tcp::{self, Mode};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server_config = Mode::Ipv4.server(server_config);
     let started = Instant::now();
-    let dial = tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant)> {
-        let (_, socket) = tcp::dial(client_config, address, "axp.test".try_into()?, Mode::Ipv4)?;
-        Ok((socket, Instant::now()))
+    let dial = tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant, Instant)> {
+        let (_, socket, connected) = tcp::dial_with_connect_timestamp(
+            client_config,
+            address,
+            "axp.test".try_into()?,
+            Mode::Ipv4,
+        )?;
+        Ok((socket, connected, Instant::now()))
     });
     let accept = async move {
         let (socket, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
@@ -1092,9 +1104,12 @@ async fn tcp_setup_time((client_config, server_config): SetupConfigs) -> Result<
         .await?
     };
     let (client_ready, server_ready) = tokio::join!(dial, accept);
-    let (_client_socket, client_ready) = client_ready??;
+    let (_client_socket, connected, client_ready) = client_ready??;
     let (_server_socket, server_ready) = server_ready?;
-    Ok(client_ready.max(server_ready).duration_since(started))
+    Ok((
+        client_ready.max(server_ready).duration_since(started),
+        connected.duration_since(started),
+    ))
 }
 
 async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result<Duration> {
@@ -1183,9 +1198,11 @@ async fn compare_pqc_tcp_quic_setup() -> Result<()> {
                 .then(tcp_retransmissions)
                 .transpose()?;
             let result = if transport == "tcp" {
-                tcp_setup_time(configs.clone()).await
+                tcp_setup_phases(configs.clone()).await
             } else {
-                quic_setup_time(configs.clone()).await
+                quic_setup_time(configs.clone())
+                    .await
+                    .map(|elapsed| (elapsed, Duration::ZERO))
             };
             #[cfg(target_os = "linux")]
             if let Some((before_total, before_syn)) = counters {
@@ -1196,14 +1213,17 @@ async fn compare_pqc_tcp_quic_setup() -> Result<()> {
                 let syn = after_syn
                     .checked_sub(before_syn)
                     .ok_or("TCP SYN retransmission counter decreased")?;
-                let elapsed_us = result.as_ref().map_or(0, Duration::as_micros);
+                let (elapsed_us, tcp_connect_us) =
+                    result.as_ref().map_or((0, 0), |(elapsed, tcp)| {
+                        (elapsed.as_micros(), tcp.as_micros())
+                    });
                 println!(
-                    "PQC_TCP_SAMPLE trial={index} completed={} elapsed_us={elapsed_us} retrans_segments={total} syn_retransmissions={syn}",
+                    "PQC_TCP_SAMPLE trial={index} completed={} elapsed_us={elapsed_us} retrans_segments={total} syn_retransmissions={syn} tcp_connect_us={tcp_connect_us}",
                     result.is_ok(),
                 );
             }
             match result {
-                Ok(time) if index != 0 => samples.push(time),
+                Ok((time, _)) if index != 0 => samples.push(time),
                 Ok(_) => {}
                 Err(error) => {
                     eprintln!("setup trial={index} group={group:?} transport={transport}: {error}")

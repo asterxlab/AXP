@@ -48,9 +48,32 @@ pub fn dial(
     name: ServerName<'static>,
     mode: Mode,
 ) -> Result<(Connection, TcpStream)> {
+    let (client, socket) = open_client(config, address, name, mode)?;
+    authenticate(Connection::Client(client), socket, || Ok(false))
+}
+
+/// Dial normally and capture when the client TCP connect completed.
+pub fn dial_with_connect_timestamp(
+    config: Arc<ClientConfig>,
+    address: SocketAddr,
+    name: ServerName<'static>,
+    mode: Mode,
+) -> Result<(Connection, TcpStream, Instant)> {
+    let (client, socket) = open_client(config, address, name, mode)?;
+    let connected = Instant::now();
+    let (conn, socket) = authenticate(Connection::Client(client), socket, || Ok(false))?;
+    Ok((conn, socket, connected))
+}
+
+fn open_client(
+    config: Arc<ClientConfig>,
+    address: SocketAddr,
+    name: ServerName<'static>,
+    mode: Mode,
+) -> Result<(ClientConnection, TcpStream)> {
     let client = prepare_client(config, name, mode)?;
     let socket = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
-    authenticate(Connection::Client(client), socket, || Ok(false))
+    Ok((client, socket))
 }
 
 #[derive(Debug)]
