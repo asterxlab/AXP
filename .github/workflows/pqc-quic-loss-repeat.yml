@@ -68,7 +68,7 @@ jobs:
           } > "$output/config.txt"
           printf 'round\tgroup\tattempts\tcompleted\tfailed\tp95_ms\tp99_ms\n' > "$output/summary.tsv"
           if [[ "$TRACE_TCP" == true ]]; then
-            printf 'round\tgroup\ttrial\tcompleted\telapsed_us\tretrans_segments\tsyn_retransmissions\ttcp_connect_us\tpost_connect_us\n' > "$output/tcp-trials.tsv"
+            printf 'round\tgroup\ttrial\tcompleted\telapsed_us\tretrans_segments\tsyn_retransmissions\ttcp_connect_us\tpost_connect_us\tserver_accept_us\tafter_both_tcp_us\n' > "$output/tcp-trials.tsv"
           fi
           for round in {1..6}; do
             cases=("classical-$TRANSPORT" "hybrid-$TRANSPORT")
@@ -105,13 +105,19 @@ jobs:
               with (Path(sys.argv[5]) / "tcp-trials.tsv").open("a") as output:
                   for trial in trials:
                       connect_us = trial.get("tcp_connect_us", "")
+                      accept_us = trial.get("server_accept_us", "")
                       post_connect_us = ""
+                      after_both_us = ""
                       if connect_us and trial["completed"] == "true":
-                          post_connect_us = int(trial["elapsed_us"]) - int(connect_us)
+                          elapsed = int(trial["elapsed_us"])
+                          post_connect_us = elapsed - int(connect_us)
                           assert post_connect_us >= 0
+                          if accept_us:
+                              after_both_us = elapsed - max(int(connect_us), int(accept_us))
+                              assert after_both_us >= 0
                       print(sys.argv[2], metrics["group"], *(trial[key] for key in (
                           "trial", "completed", "elapsed_us", "retrans_segments", "syn_retransmissions"
-                      )), connect_us, post_connect_us, sep="\t", file=output)
+                      )), connect_us, post_connect_us, accept_us, after_both_us, sep="\t", file=output)
           PY
             done
           done

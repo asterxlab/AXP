@@ -1071,13 +1071,13 @@ type SetupConfigs = (
 );
 
 async fn tcp_setup_time(configs: SetupConfigs) -> Result<Duration> {
-    let (elapsed, _) = tcp_setup_phases(configs).await?;
+    let (elapsed, _, _) = tcp_setup_phases(configs).await?;
     Ok(elapsed)
 }
 
 async fn tcp_setup_phases(
     (client_config, server_config): SetupConfigs,
-) -> Result<(Duration, Duration)> {
+) -> Result<(Duration, Duration, Duration)> {
     use axp_lab::transport::tcp::{self, Mode};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1095,20 +1095,22 @@ async fn tcp_setup_phases(
     });
     let accept = async move {
         let (socket, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
+        let accepted = Instant::now();
         let socket = socket.into_std()?;
         socket.set_nonblocking(false)?;
-        tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant)> {
+        tokio::task::spawn_blocking(move || -> Result<(TcpStream, Instant, Instant)> {
             let (_, socket) = tcp::accept(server_config, socket)?;
-            Ok((socket, Instant::now()))
+            Ok((socket, accepted, Instant::now()))
         })
         .await?
     };
     let (client_ready, server_ready) = tokio::join!(dial, accept);
     let (_client_socket, connected, client_ready) = client_ready??;
-    let (_server_socket, server_ready) = server_ready?;
+    let (_server_socket, accepted, server_ready) = server_ready?;
     Ok((
         client_ready.max(server_ready).duration_since(started),
         connected.duration_since(started),
+        accepted.duration_since(started),
     ))
 }
 
@@ -1202,7 +1204,7 @@ async fn compare_pqc_tcp_quic_setup() -> Result<()> {
             } else {
                 quic_setup_time(configs.clone())
                     .await
-                    .map(|elapsed| (elapsed, Duration::ZERO))
+                    .map(|elapsed| (elapsed, Duration::ZERO, Duration::ZERO))
             };
             #[cfg(target_os = "linux")]
             if let Some((before_total, before_syn)) = counters {
@@ -1213,17 +1215,19 @@ async fn compare_pqc_tcp_quic_setup() -> Result<()> {
                 let syn = after_syn
                     .checked_sub(before_syn)
                     .ok_or("TCP SYN retransmission counter decreased")?;
-                let (elapsed_us, tcp_connect_us) =
-                    result.as_ref().map_or((0, 0), |(elapsed, tcp)| {
-                        (elapsed.as_micros(), tcp.as_micros())
-                    });
+                let (elapsed_us, tcp_connect_us, server_accept_us) =
+                    result
+                        .as_ref()
+                        .map_or((0, 0, 0), |(elapsed, tcp, accepted)| {
+                            (elapsed.as_micros(), tcp.as_micros(), accepted.as_micros())
+                        });
                 println!(
-                    "PQC_TCP_SAMPLE trial={index} completed={} elapsed_us={elapsed_us} retrans_segments={total} syn_retransmissions={syn} tcp_connect_us={tcp_connect_us}",
+                    "PQC_TCP_SAMPLE trial={index} completed={} elapsed_us={elapsed_us} retrans_segments={total} syn_retransmissions={syn} tcp_connect_us={tcp_connect_us} server_accept_us={server_accept_us}",
                     result.is_ok(),
                 );
             }
             match result {
-                Ok((time, _)) if index != 0 => samples.push(time),
+                Ok((time, _, _)) if index != 0 => samples.push(time),
                 Ok(_) => {}
                 Err(error) => {
                     eprintln!("setup trial={index} group={group:?} transport={transport}: {error}")
