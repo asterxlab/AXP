@@ -1,0 +1,14 @@
+{
+  "ubuntu-24.04": {
+    "tcp/0": {"min_completion_pct": 100, "max_p99_ms": 150, "max_cpu_ms_per_attempt": 4, "max_peak_rss_kib": 10240},
+    "tcp/3": {"min_completion_pct": 98, "max_p99_ms": 2500, "max_cpu_ms_per_attempt": 4, "max_peak_rss_kib": 10240},
+    "quic/0": {"min_completion_pct": 100, "max_p99_ms": 100, "max_cpu_ms_per_attempt": 6, "max_peak_rss_kib": 28672},
+    "quic/3": {"min_completion_pct": 98, "max_p99_ms": 1500, "max_cpu_ms_per_attempt": 6, "max_peak_rss_kib": 28672}
+  },
+  "ubuntu-24.04-arm": {
+    "tcp/0": {"min_completion_pct": 100, "max_p99_ms": 150, "max_cpu_ms_per_attempt": 4, "max_peak_rss_kib": 8192},
+    "tcp/3": {"min_completion_pct": 98, "max_p99_ms": 1500, "max_cpu_ms_per_attempt": 4, "max_peak_rss_kib": 8192},
+    "quic/0": {"min_completion_pct": 100, "max_p99_ms": 100, "max_cpu_ms_per_attempt": 6, "max_peak_rss_kib": 28672},
+    "quic/3": {"min_completion_pct": 98, "max_p99_ms": 1500, "max_cpu_ms_per_attempt": 6, "max_peak_rss_kib": 28672}
+  }
+}

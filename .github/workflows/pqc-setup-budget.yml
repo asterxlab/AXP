@@ -17,9 +17,8 @@ on:
         options: [ubuntu-24.04, ubuntu-24.04-arm]
         required: true
       budget_json:
-        description: JSON limits for tcp/0, tcp/3, quic/0 and quic/3
+        description: Optional JSON override for the checked-in Linux lab budget
         type: string
-        required: true
 
 permissions:
   actions: read
@@ -67,13 +66,20 @@ jobs:
           run-id: ${{ inputs.hybrid_run }}
           artifact-ids: ${{ steps.source.outputs.artifact }}
           path: measurements
-      - name: Evaluate the supplied limits
+      - name: Evaluate the hybrid handshake budget
         env:
           BUDGET_JSON: ${{ inputs.budget_json }}
           ARTIFACT_ID: ${{ steps.source.outputs.artifact }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$BUDGET_JSON" > "$RUNNER_TEMP/budget.json"
+          if [[ -n "$BUDGET_JSON" ]]; then
+            printf '%s\n' "$BUDGET_JSON" > "$RUNNER_TEMP/budget.json"
+            budget_source=override
+          else
+            jq -e --arg runner "$MEASUREMENT_RUNNER" '.[$runner] // error("Missing runner budget")' \
+              .github/pqc-lab-setup-budgets.json > "$RUNNER_TEMP/budget.json"
+            budget_source=lab
+          fi
           status=0
           result="$RUNNER_TEMP/budget-result.json"
           python3 -B .github/pqc_setup_summary.py measurements --budget "$RUNNER_TEMP/budget.json" > "$result" || status=$?
@@ -83,10 +89,11 @@ jobs:
           source=(
             --arg commit "$CANDIDATE"
             --arg runner "$MEASUREMENT_RUNNER"
+            --arg budget_source "$budget_source"
             --argjson source_run_id "$HYBRID_RUN"
             --argjson source_artifact_id "$ARTIFACT_ID"
           )
-          jq "${source[@]}" '. + {$commit, $runner, $source_run_id, $source_artifact_id}' "$result" > "$report"
+          jq "${source[@]}" '. + {$commit, $runner, $budget_source, $source_run_id, $source_artifact_id}' "$result" > "$report"
           {
             printf '## %s · `%s`\n\n' "$MEASUREMENT_RUNNER" "$CANDIDATE"
             printf 'Source run %s, artifact %s\n\n' "$HYBRID_RUN" "$ARTIFACT_ID"
