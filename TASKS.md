@@ -18,7 +18,7 @@ Phạm vi là kết nối mạng riêng được cấp phép. Ô trống chỉ c
 
 ## Phân công 52 hạng mục ban đầu
 
-Đã nghiệm thu cả 52 mục ban đầu trong phạm vi ghi dưới từng mục. AXP-66 là mục còn mở của giai đoạn tiếp theo.
+Đã nghiệm thu 66 mục trong phạm vi ghi dưới từng mục. Với AXP-66, phạm vi đủ điều kiện là gói hybrid thử nghiệm Linux x64 trong lab.
 
 | Nhóm phụ trách | Đã nghiệm thu | Còn mở | Việc ưu tiên |
 | --- | --- | --- | --- |
@@ -45,11 +45,13 @@ Mục tiêu là kết nối giữa các thiết bị tự quản lý trên đư�
 | [x] **AXP-63** | P0 | **Tuân thủ đặc tả qua hai triển khai.** Công bố hợp đồng phiên bản, mẫu byte chuẩn và các trường mở rộng. Hai triển khai tự đọc đặc tả, trao đổi hai chiều và cho cùng kết quả trên các ca lỗi. | 27–30, 40, 54, 57 |
 | [x] **AXP-64** | P0 | **Rà soát bảo mật theo vai người triển khai.** Đánh giá cấu hình bắt buộc hybrid, vòng đời danh tính, giới hạn tài nguyên và chuỗi phát hành. Kết luận và bằng chứng được ghi cùng AXP-50. | 50, 54–56, 62, 63 |
 | [x] **AXP-65** | P1 | **SDK và triển khai thử.** Cung cấp API Rust và một triển khai tích hợp độc lập cho mở phiên, gửi dữ liệu, quan sát và dọn tài nguyên. Kiểm chứng vòng đời kết nối trên một nhóm thiết bị Linux/Windows trước khi mở rộng. | 59, 61–64 |
-| [ ] **AXP-66** | P0 | **Điều kiện phát hành hậu lượng tử.** Xác minh bản dựng tái lập và chữ ký phát hành từ máy độc lập. Chỉ công bố phạm vi đạt trên các nền tảng đã qua tương thích, ngân sách hiệu năng và rà soát bảo mật. | 51, 52, 61–65 |
+| [x] **AXP-66** | P0 | **Điều kiện phát hành hậu lượng tử.** Xác minh bản dựng tái lập và chữ ký từ máy độc lập. Nghiệm thu phát hành thử nghiệm cho Linux x64 trong lab theo kết quả tương thích, ngân sách và rà soát bảo mật. | 51, 52, 61–65 |
 
 **AXP-66 · Bản phân phối thử nghiệm `b4fe719`.** Linux x64 và ARM64 dựng với `--features pqc-lab`, kiểm tra 50 bắt tay hybrid từ mỗi gói đã giải nén và dựng lại khớp từng byte trên runner riêng. GitHub Actions ký manifest của hai archive. Runner xác minh và máy Windows ngoài CI đều kiểm tra đúng workflow ký, nhánh `main`, commit nguồn và SHA-256 của hai gói. [Workflow](https://github.com/asterxlab/AXP/actions/runs/52677588950) · [Artifact thử nghiệm đã ký](https://github.com/asterxlab/AXP/actions/runs/52677588950/artifacts/18210017840)
 
-Cùng commit, Linux x64 đạt 4/4 ngưỡng lab. ARM64 đạt 3/4. TCP hybrid với mức mất gói cấu hình 3% hoàn tất 60/60 lần bắt tay, p99 2.177,612 ms so với ngưỡng 1.500 ms. Cùng runner, TCP X25519 đạt p99 1.146,60 ms. Giữ nguyên ngưỡng để đối chiếu sáu vòng lặp. Phạm vi có đủ bằng chứng ngân sách hiện tại là Linux x64 trong lab. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/52678809803) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/52678814919) · [Đo lặp TCP ARM64](https://github.com/asterxlab/AXP/actions/runs/52679648756)
+Cùng commit, Linux x64 đạt 4/4 ngưỡng lab. ARM64 đạt 3/4. TCP hybrid với mức mất gói cấu hình 3% hoàn tất 60/60 lần bắt tay, p99 2.177,612 ms so với ngưỡng 1.500 ms. Cùng runner, TCP X25519 đạt p99 1.146,60 ms. Đo lại sáu vòng ARM64 trên cùng commit và cấu hình: hybrid hoàn tất 360/360 lần, p99 từng vòng từ 1.146,716 đến 1.455,294 ms. Kết luận vẫn giữ lần vượt ngưỡng ban đầu. [Linux x64](https://github.com/asterxlab/AXP/actions/runs/52678809803) · [Linux ARM64](https://github.com/asterxlab/AXP/actions/runs/52678814919) · [Đo lặp TCP ARM64](https://github.com/asterxlab/AXP/actions/runs/52679648756)
+
+**Kết luận phát hành.** Phạm vi đã nghiệm thu là Linux x64, chế độ opt-in `pqc-lab`, theo giới hạn của lab. ARM64 có gói dựng lại khớp và đã ký, kết quả hiệu năng còn biến động. Các gói trên GitHub Releases tiếp tục theo cấu hình mặc định của AXP Lab. Bằng chứng một giờ thuộc `6ce454a`. Các tệp nguồn runtime và khóa phụ thuộc giống nhau từ `6ce454a` đến `b4fe719`. Ngưỡng vận hành cho mạng triển khai cụ thể cần số đo của môi trường đó. [Tải một giờ](https://github.com/asterxlab/AXP/actions/runs/52595666035) · [Tương thích của bản phân phối](https://github.com/asterxlab/AXP/actions/runs/52677589033)
 
 Để lập báo cáo CI cho AXP-66, chạy `python -B .github/pqc_release_evidence.py FULL_COMMIT_SHA` với GitHub CLI đã đăng nhập. Báo cáo đối chiếu đúng SHA trên `main` và kiểm tra các bước bắt buộc trong Compatibility, hybrid lab, đối chứng thị trường, tải hybrid một giờ và bàn giao Windows–Linux. Hai phép đối chiếu ngân sách Linux lab dùng dữ liệu từ đúng artifact hybrid được chọn và ghi chỉ số vượt ngưỡng cho từng cấu hình. Mã thoát 1 báo bằng chứng CI còn thiếu, đang chạy hoặc không đạt. Ngân sách môi trường triển khai, kết luận AXP-50/64, pilot thiết bị riêng và xác minh tag chính thức cần bằng chứng riêng. [Trình đối chiếu](.github/pqc_release_evidence.py)
 
