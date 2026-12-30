@@ -16,6 +16,11 @@ const COOLDOWN: Duration = Duration::from_secs(10);
 const ATTEMPT: Duration = Duration::from_secs(2);
 const SPACING: Duration = Duration::from_millis(250);
 
+struct ProbeResult {
+    security: ConnectionSecurity,
+    tcp_timings: Option<tcp::DialTimings>,
+}
+
 /// Called under the platform's per-profile probe lock.
 pub fn run(
     profile: &Path,
@@ -95,7 +100,15 @@ pub fn run_with_options(
                     started.elapsed().as_micros()
                 );
                 if let Some(security) = security {
-                    println!("{}", security.line(index + 1, used, &connection));
+                    println!("{}", security.line(index + 1, used, &connection.security));
+                }
+                if let Some(timings) = connection.tcp_timings {
+                    println!(
+                        "AXP probe-timing server={} transport=tcp connect_us={} tls_us={}",
+                        index + 1,
+                        timings.connect.as_micros(),
+                        timings.tls.as_micros(),
+                    );
                 }
             }
             Err(error) => {
@@ -161,13 +174,9 @@ fn reserve(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tcp_probe(
-    target: &failover::Target,
-    mode: tcp::Mode,
-    budget: Duration,
-) -> Result<ConnectionSecurity> {
+fn tcp_probe(target: &failover::Target, mode: tcp::Mode, budget: Duration) -> Result<ProbeResult> {
     let deadline = Instant::now() + budget;
-    let result = tcp::dial_until(
+    let result = tcp::dial_until_with_timings(
         target.config.0.clone(),
         target.address,
         target.config.1.clone(),
@@ -177,14 +186,17 @@ fn tcp_probe(
     if result.is_err() && Instant::now() >= deadline {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     }
-    result.map(|(connection, _)| ConnectionSecurity::tcp(&connection))
+    result.map(|(connection, _, timings)| ProbeResult {
+        security: ConnectionSecurity::tcp(&connection),
+        tcp_timings: Some(timings),
+    })
 }
 
 fn quic_probe(
     target: &failover::Target,
     budget: Duration,
     options: quic::ProfileOptions,
-) -> Result<ConnectionSecurity> {
+) -> Result<ProbeResult> {
     use rustls::pki_types::ServerName;
     let name = match &target.config.1 {
         ServerName::DnsName(name) => name.as_ref(),
@@ -212,6 +224,9 @@ fn quic_probe(
             let security = ConnectionSecurity::established_quic(&connection, &target.config.0);
             connection.close(0u32.into(), b"probe complete");
             let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
-            Ok(security)
+            Ok(ProbeResult {
+                security,
+                tcp_timings: None,
+            })
         })
 }

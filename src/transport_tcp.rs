@@ -127,6 +127,23 @@ pub fn dial_until(
     mode: Mode,
     stop: impl Fn() -> Result<bool>,
 ) -> Result<(Connection, TcpStream)> {
+    let (connection, socket, _) = dial_until_with_timings(config, address, name, mode, stop)?;
+    Ok((connection, socket))
+}
+
+pub struct DialTimings {
+    pub connect: Duration,
+    pub tls: Duration,
+}
+
+/// Blocking managed dial with separate client TCP and TLS durations.
+pub fn dial_until_with_timings(
+    config: Arc<ClientConfig>,
+    address: SocketAddr,
+    name: ServerName<'static>,
+    mode: Mode,
+    stop: impl Fn() -> Result<bool>,
+) -> Result<(Connection, TcpStream, DialTimings)> {
     if stop()? {
         return Err(Cancelled.into());
     }
@@ -134,20 +151,31 @@ pub fn dial_until(
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err("dial_until requires a synchronous worker".into());
     }
-    let socket = tokio::runtime::Builder::new_current_thread()
+    let (socket, connect) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
-            wait_for_connect(
+            let started = Instant::now();
+            let socket = wait_for_connect(
                 tokio::net::TcpStream::connect(address),
                 CONNECT_TIMEOUT,
                 &stop,
             )
-            .await
-        })?
-        .into_std()?;
+            .await?;
+            Result::Ok((socket, started.elapsed()))
+        })?;
+    let socket = socket.into_std()?;
     socket.set_nonblocking(false)?;
-    authenticate(Connection::Client(client), socket, stop)
+    let started = Instant::now();
+    let (connection, socket) = authenticate(Connection::Client(client), socket, stop)?;
+    Ok((
+        connection,
+        socket,
+        DialTimings {
+            connect,
+            tls: started.elapsed(),
+        },
+    ))
 }
 
 pub fn accept(config: Arc<ServerConfig>, socket: TcpStream) -> Result<(Connection, TcpStream)> {

@@ -573,7 +573,9 @@ kill_switch=on
 EOF
 sed '/^kill_switch=/a mtu=1280' "$work/dual" >"$work/dual-mtu"
 ip netns exec "$client" "$bin/axp" check-profile "$work/dual-mtu"
-ip netns exec "$client" "$bin/axp" probe-profile "$work/dual-mtu" | grep -E 'server=1 transport=tcp status=reachable setup_us=[0-9]+'
+ip netns exec "$client" "$bin/axp" probe-profile "$work/dual-mtu" > "$work/tcp-probe"
+grep -E '^AXP probe server=1 transport=tcp status=reachable setup_us=[0-9]+$' "$work/tcp-probe"
+grep -E '^AXP probe-timing server=1 transport=tcp connect_us=[0-9]+ tls_us=[0-9]+$' "$work/tcp-probe"
 if ip netns exec "$client" "$bin/axp" probe-profile "$work/dual-mtu"; then exit 1; fi
 if ip -n "$client" link show axp6; then exit 1; fi
 for change in '/^server_name=/a required_delivery=independent' 's|fd96::/64|fd96::1/64|' 's|fd96::/64|fd96::/129|' '/^address6=/d' 's/kill_switch=on/kill_switch=on\nblock_ipv6=on/'; do
