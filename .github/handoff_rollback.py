@@ -36,10 +36,10 @@ def check_rollback(previous, candidate, work):
         if exported != data:
             raise ValueError("Journal export differs from expected data")
 
-    def upload(directory, phase, checkpoint, expected, *options):
+    def upload(client_package, server_package, phase, checkpoint, expected, *options):
         log = work / f"{phase}.log"
         with log.open("wb") as output, subprocess.Popen(
-            [binary(directory, "handoff-server"), "serve", server, "127.0.0.1:0", job, journal],
+            [binary(server_package, "handoff-server"), "serve", server, "127.0.0.1:0", job, journal],
             stdout=output, stderr=subprocess.STDOUT,
         ) as listener:
             try:
@@ -52,7 +52,7 @@ def check_rollback(previous, candidate, work):
                 else:
                     raise ValueError(f"Server did not become ready for {phase}")
                 endpoint = first.removeprefix("READY ")
-                result = call([binary(directory, "handoff-upload"), client, endpoint,
+                result = call([binary(client_package, "handoff-upload"), client, endpoint,
                                "axp.test", job, source, "--expect-checkpoint", checkpoint, *options])
                 if expected not in result.splitlines():
                     raise ValueError(f"Unexpected {phase} result: {result!r}")
@@ -67,10 +67,10 @@ def check_rollback(previous, candidate, work):
     shutil.copyfile(server / "server.cert", client / "server.cert")
     old_server = binary(previous, "handoff-server")
     call([old_server, "init", job, journal])
-    upload(previous, "pause", "0:0", b"PAUSED committed_bytes=16384", "--max-chunks", "1")
+    upload(previous, previous, "pause", "0:0", b"PAUSED committed_bytes=16384", "--max-chunks", "1")
     verify(previous, 1, payload[:16384])
     shutil.copyfile(journal, snapshot)
-    upload(candidate, "upgrade", "1:16384", b"COMPLETE committed_bytes=34387")
+    upload(candidate, candidate, "upgrade", "1:16384", b"COMPLETE committed_bytes=34387")
     verify(candidate, 2, payload)
     verify(previous, 2, payload)
     stale = subprocess.run(
@@ -79,13 +79,23 @@ def check_rollback(previous, candidate, work):
     )
     if stale.returncode == 0 or stale.stdout:
         raise ValueError("Old checkpoint export should fail without writing data")
+    rolling_upgrade = {}
+    for phase, client_package, server_package in (
+        ("server-first", previous, candidate),
+        ("client-first", candidate, previous),
+    ):
+        shutil.copyfile(snapshot, journal)
+        verify(server_package, 1, payload[:16384])
+        upload(client_package, server_package, phase, "1:16384", b"COMPLETE committed_bytes=34387")
+        verify(server_package, 2, payload)
+        rolling_upgrade[phase] = "2:34387"
     snapshot.replace(journal)
     verify(previous, 1, payload[:16384])
-    upload(previous, "rollback", "1:16384", b"COMPLETE committed_bytes=34387")
+    upload(previous, previous, "rollback", "1:16384", b"COMPLETE committed_bytes=34387")
     verify(previous, 2, payload)
     return {"snapshot_checkpoint": "1:16384", "final_checkpoint": "2:34387",
             "sha256": hashlib.sha256(payload).hexdigest(), "old_binary_reads_upgrade": True,
-            "stale_checkpoint_rejected": True}
+            "stale_checkpoint_rejected": True, "rolling_upgrade": rolling_upgrade}
 
 
 if __name__ == "__main__":
