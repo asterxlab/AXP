@@ -174,6 +174,12 @@ Managed AXP-IP uses full mutual TLS 1.3 on each connection with session tickets 
 - **Peer policy and rotation.** `axp peer` can list peers, check expiry, add or revoke access, set IPv4/IPv6 destination policy, export enrollment, and rotate peer or listener certificates. `next_server_cert` supports a planned transition for pinned clients. Review the [peer commands](axp-core/README.md#manage-peers-with-the-linux-cli) and [CA setup](axp-core/README.md#optional-offline-ca-for-managed-tunnels).
 - **Diagnostics.** `axp probe-profile` checks authenticated reachability without opening an adapter or installing routes. A successful TCP probe reports `connect_us` for the socket connection and `tls_us` for TLS authentication on an `AXP probe-timing` line. After Auto falls back to TCP, the line also reports `quic_wait_us`. The existing `setup_us` reports total time, including the initial QUIC attempt. `security_report=on` records handshake parameters for managed sessions. Adaptive sessions report setup and first-packet recovery separately. An in-place change reports `rebind_to_inbound_ms` after local socket rebinding.
 
+For a deployment measurement, capture each `axp probe-profile` invocation's stdout in a separate UTF-8 file. Wait at least ten seconds between probes of the same profile. Keep failed probe results in the sample, and use a separate batch for each profile and network path. The report counts reachability by server and transport and lists p50 and p95 in microseconds with sample counts. Record the endpoint environment and package SHA with each batch.
+
+```sh
+python .github/profile_probe_summary.py --server-count 1 --package-commit FULL_COMMIT_SHA probe-1.log probe-2.log
+```
+
 ### Post-quantum lab
 
 ```sh
