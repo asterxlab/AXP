@@ -187,6 +187,8 @@ python .github/profile_probe_summary.py --server-count 1 --package-commit FULL_C
   --collect ./axp office.conf office-samples --runs 5 --environment office-staging
 ```
 
+To evaluate a batch against deployment targets, pass `--environment` and all three limits: `--min-samples` for successful setup samples per server, `--min-success-pct` for reachability, and `--max-setup-p95-us` for total setup latency. Use a separate batch for each profile and route, since the limits apply to all attempts for each server in the batch. The report records the limits, measurements, and failures. Exit status 2 indicates a missed limit or invalid command usage. A failed budget check still produces the JSON report.
+
 ### Post-quantum lab
 
 ```sh

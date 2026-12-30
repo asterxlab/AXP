@@ -110,6 +110,32 @@ def collect(binary, profile, output, runs):
     return logs
 
 
+def evaluate_budget(servers, min_samples, min_success_pct, max_setup_p95_us):
+    checks = {}
+    for server, report in servers.items():
+        setup = report.get("setup_us", {})
+        observations = {
+            "setup_samples": setup.get("samples", 0),
+            "success_pct": report["success_pct"],
+            "setup_p95_us": setup.get("p95"),
+        }
+        failures = []
+        if observations["setup_samples"] < min_samples:
+            failures.append("min_samples")
+        if observations["success_pct"] < min_success_pct:
+            failures.append("min_success_pct")
+        p95 = observations["setup_p95_us"]
+        if p95 is None or p95 > max_setup_p95_us:
+            failures.append("max_setup_p95_us")
+        checks[server] = {"observed": observations, "failures": failures}
+    return {
+        "limits": {"min_samples": min_samples, "min_success_pct": min_success_pct,
+                   "max_setup_p95_us": max_setup_p95_us},
+        "passed": all(not check["failures"] for check in checks.values()),
+        "servers": checks,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server-count", required=True, type=int, choices=range(1, 5))
@@ -118,6 +144,9 @@ def main():
                         help="run probes and retain stdout and the report in a new directory")
     parser.add_argument("--runs", type=int, help="number of live probes, default 5")
     parser.add_argument("--environment", help="deployment or test environment label")
+    parser.add_argument("--min-samples", type=int, help="minimum successful setup samples per server")
+    parser.add_argument("--min-success-pct", type=float, help="minimum reachability percentage per server")
+    parser.add_argument("--max-setup-p95-us", type=int, help="maximum setup p95 in microseconds per server")
     parser.add_argument("logs", type=Path, nargs="*", help="one UTF-8 stdout file per probe invocation")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-f0-9]{40}", args.package_commit):
@@ -128,6 +157,13 @@ def main():
         parser.error("--runs requires --collect and accepts 1 to 60")
     if args.collect and not (args.environment and args.environment.strip()):
         parser.error("--collect requires --environment")
+    limits = (args.min_samples, args.min_success_pct, args.max_setup_p95_us)
+    check_budget = any(limit is not None for limit in limits)
+    if check_budget:
+        if any(limit is None for limit in limits) or not (args.environment and args.environment.strip()):
+            parser.error("set all three budget limits and --environment when checking a budget")
+        if args.min_samples < 1 or not 0 <= args.min_success_pct <= 100 or args.max_setup_p95_us < 1:
+            parser.error("budget limits require positive samples and p95, and success between 0 and 100")
     try:
         paths = (collect(*args.collect, args.runs or 5) if args.collect
                  else [path.resolve() for path in args.logs])
@@ -139,13 +175,16 @@ def main():
             report["environment"] = args.environment
         if args.collect:
             report["client_platform"] = {"system": platform.system(), "machine": platform.machine()}
+        if check_budget:
+            report["budget"] = evaluate_budget(servers, *limits)
         rendered = json.dumps(report, indent=2)
         if args.collect:
             (args.collect[2] / "report.json").write_text(rendered + "\n", encoding="utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Invalid probe evidence: {error}\n")
     print(rendered)
+    return 2 if check_budget and not report["budget"]["passed"] else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
