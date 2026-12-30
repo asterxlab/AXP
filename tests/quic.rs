@@ -1116,6 +1116,33 @@ async fn quic_setup_time((client_config, server_config): SetupConfigs) -> Result
     Ok(elapsed)
 }
 
+#[cfg(all(feature = "pqc-lab", target_os = "linux"))]
+fn tcp_namespace_counter(path: &str, section: &str, column: &str) -> Result<u64> {
+    let contents = std::fs::read_to_string(path)?;
+    let mut rows = contents
+        .lines()
+        .filter_map(|line| line.strip_prefix(section));
+    let header = rows.next().ok_or("missing TCP counter header")?;
+    let values = rows.next().ok_or("missing TCP counter values")?;
+    let index = header
+        .split_ascii_whitespace()
+        .position(|name| name == column)
+        .ok_or("missing TCP counter column")?;
+    Ok(values
+        .split_ascii_whitespace()
+        .nth(index)
+        .ok_or("missing TCP counter value")?
+        .parse()?)
+}
+
+#[cfg(all(feature = "pqc-lab", target_os = "linux"))]
+fn tcp_retransmissions() -> Result<(u64, u64)> {
+    Ok((
+        tcp_namespace_counter("/proc/net/snmp", "Tcp:", "RetransSegs")?,
+        tcp_namespace_counter("/proc/net/netstat", "TcpExt:", "TCPSynRetrans")?,
+    ))
+}
+
 #[cfg(feature = "pqc-lab")]
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "measure full AXP connections on a controlled packet-loss profile"]
@@ -1148,12 +1175,33 @@ async fn compare_pqc_tcp_quic_setup() -> Result<()> {
         // so process CPU measurements do not include generating one per sample.
         let configs = tls::experimental_pqc_configs(group, group)?;
         let mut samples = Vec::with_capacity(attempts);
+        #[cfg(target_os = "linux")]
+        let trace_tcp = transport == "tcp" && std::env::var_os("AXP_PQC_TRACE_TCP").is_some();
         for index in 0..=attempts {
+            #[cfg(target_os = "linux")]
+            let counters = (trace_tcp && index != 0)
+                .then(tcp_retransmissions)
+                .transpose()?;
             let result = if transport == "tcp" {
                 tcp_setup_time(configs.clone()).await
             } else {
                 quic_setup_time(configs.clone()).await
             };
+            #[cfg(target_os = "linux")]
+            if let Some((before_total, before_syn)) = counters {
+                let (after_total, after_syn) = tcp_retransmissions()?;
+                let total = after_total
+                    .checked_sub(before_total)
+                    .ok_or("TCP retransmission counter decreased")?;
+                let syn = after_syn
+                    .checked_sub(before_syn)
+                    .ok_or("TCP SYN retransmission counter decreased")?;
+                let elapsed_us = result.as_ref().map_or(0, Duration::as_micros);
+                println!(
+                    "PQC_TCP_SAMPLE trial={index} completed={} elapsed_us={elapsed_us} retrans_segments={total} syn_retransmissions={syn}",
+                    result.is_ok(),
+                );
+            }
             match result {
                 Ok(time) if index != 0 => samples.push(time),
                 Ok(_) => {}

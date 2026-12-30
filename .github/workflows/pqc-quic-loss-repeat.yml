@@ -18,6 +18,10 @@ on:
         type: choice
         options: [ubuntu-24.04, ubuntu-24.04-arm]
         default: ubuntu-24.04
+      trace_tcp:
+        description: Retain Linux namespace TCP counters for each attempt
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +34,7 @@ jobs:
     env:
       CANDIDATE: ${{ inputs.candidate }}
       TRANSPORT: ${{ inputs.transport }}
+      TRACE_TCP: ${{ inputs.trace_tcp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,6 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TRANSPORT" == tcp || "$TRANSPORT" == quic ]]
+          [[ "$TRACE_TCP" != true || "$TRANSPORT" == tcp ]]
           output="target/$TRANSPORT-loss-repeat"
           mkdir -p "$output"
           {
@@ -58,8 +64,12 @@ jobs:
             uname -r
             tc -V
             sha256sum "$AXP_TEST_BINARY"
+            printf 'trace_tcp=%s\n' "$TRACE_TCP"
           } > "$output/config.txt"
           printf 'round\tgroup\tattempts\tcompleted\tfailed\tp95_ms\tp99_ms\n' > "$output/summary.tsv"
+          if [[ "$TRACE_TCP" == true ]]; then
+            printf 'round\tgroup\ttrial\tcompleted\telapsed_us\tretrans_segments\tsyn_retransmissions\n' > "$output/tcp-trials.tsv"
+          fi
           for round in {1..6}; do
             cases=("classical-$TRANSPORT" "hybrid-$TRANSPORT")
             if ((round % 2 == 0)); then cases=("hybrid-$TRANSPORT" "classical-$TRANSPORT"); fi
@@ -69,10 +79,11 @@ jobs:
                 ip link set lo up
                 tc qdisc add dev lo root netem delay 20ms 5ms loss 3%
                 export LC_ALL=C AXP_PQC_SETUP_CASE="$2" AXP_PQC_SETUP_SAMPLES=60
+                if [[ "$3" == true ]]; then export AXP_PQC_TRACE_TCP=1; fi
                 "$1" compare_pqc_tcp_quic_setup --ignored --exact --nocapture
                 tc -s qdisc show dev lo
-              ' bash "$AXP_TEST_BINARY" "$scenario" 2>&1 | tee "$log"
-              python3 -B - "$log" "$round" "$scenario" >> "$output/summary.tsv" <<'PY'
+              ' bash "$AXP_TEST_BINARY" "$scenario" "$TRACE_TCP" 2>&1 | tee "$log"
+              python3 -B - "$log" "$round" "$scenario" "$TRACE_TCP" "$output" >> "$output/summary.tsv" <<'PY'
           from pathlib import Path
           import sys
           log = Path(sys.argv[1]).read_text().splitlines()
@@ -86,6 +97,16 @@ jobs:
           assert int(metrics["completed"]) + int(metrics["failed"]) == 60
           print(sys.argv[2], *(metrics[key] for key in
                 ("group", "attempts", "completed", "failed", "p95_ms", "p99_ms")), sep="\t")
+          if sys.argv[4] == "true":
+              trials = [dict(field.split("=", 1) for field in row.split()[1:])
+                        for row in log if row.startswith("PQC_TCP_SAMPLE ")]
+              assert [int(trial["trial"]) for trial in trials] == list(range(1, 61))
+              assert sum(trial["completed"] == "true" for trial in trials) == int(metrics["completed"])
+              with (Path(sys.argv[5]) / "tcp-trials.tsv").open("a") as output:
+                  for trial in trials:
+                      print(sys.argv[2], metrics["group"], *(trial[key] for key in (
+                          "trial", "completed", "elapsed_us", "retrans_segments", "syn_retransmissions"
+                      )), sep="\t", file=output)
           PY
             done
           done
