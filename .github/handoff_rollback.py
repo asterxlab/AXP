@@ -89,13 +89,21 @@ def check_rollback(previous, candidate, work):
         upload(client_package, server_package, phase, "1:16384", b"COMPLETE committed_bytes=34387")
         verify(server_package, 2, payload)
         rolling_upgrade[phase] = "2:34387"
+    shutil.copyfile(snapshot, journal)
+    upload(candidate, candidate, "partial-upgrade", "1:16384",
+           b"PAUSED committed_bytes=32768", "--max-chunks", "1")
+    verify(candidate, 2, payload[:32768])
+    verify(previous, 2, payload[:32768])
+    upload(previous, previous, "rollback-in-place", "2:32768", b"COMPLETE committed_bytes=34387")
+    verify(previous, 3, payload)
     snapshot.replace(journal)
     verify(previous, 1, payload[:16384])
     upload(previous, previous, "rollback", "1:16384", b"COMPLETE committed_bytes=34387")
     verify(previous, 2, payload)
     return {"snapshot_checkpoint": "1:16384", "final_checkpoint": "2:34387",
             "sha256": hashlib.sha256(payload).hexdigest(), "old_binary_reads_upgrade": True,
-            "stale_checkpoint_rejected": True, "rolling_upgrade": rolling_upgrade}
+            "stale_checkpoint_rejected": True, "rolling_upgrade": rolling_upgrade,
+            "in_place_rollback": {"resume_checkpoint": "2:32768", "final_checkpoint": "3:34387"}}
 
 
 if __name__ == "__main__":
