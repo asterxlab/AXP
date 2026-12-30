@@ -1166,6 +1166,7 @@ async fn tcp_setup_phases(
     ))
 }
 
+#[cfg(feature = "pqc-lab")]
 async fn quic_setup_time(configs: SetupConfigs) -> Result<Duration> {
     let (elapsed, drained) = quic_setup_sample(configs).await?;
     if !drained {
