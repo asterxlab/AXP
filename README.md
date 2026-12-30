@@ -199,6 +199,8 @@ Add `--tcp-baseline TCP_HOST:PORT` to include the separate TCP/TLS listener in e
 
 Add `--rejected-path /wrong --untrusted-identity OTHER_CLIENT_IDENTITY` to check path and certificate rejection before measuring either route. The second identity must trust the same server and present a client certificate the server rejects. Set `--max-failed-sessions=4` when both routes share a listener and both checks are enabled, or allow one failure per selected check on each separate listener. The report requires HTTP 400 for the rejected path and records the TLS alert received during the untrusted certificate check. A timeout or connection refusal fails the comparison.
 
+The AXP-15 pilot used a private Microsoft Dev Tunnel. Run `devtunnel host -p PORT --protocol https` on the server and `devtunnel connect TUNNEL_ID` on the client. Use the connector's loopback TCP address as `PASSTHROUGH_HOST:PORT` and keep the AXP server's TLS name and paired client certificate. [Pilot results](TASKS.md) · [Dev Tunnels CLI](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/cli-commands#connect-to-a-dev-tunnel)
+
 ```sh
 cargo run --release --locked --bin axp-lab -- baseline
 cargo run --release --locked --bin axp-lab -- resilience
