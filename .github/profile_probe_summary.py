@@ -12,7 +12,7 @@ import time
 
 RESULT = re.compile(
     r"AXP probe server=([1-4]) transport=(tcp|quic) status="
-    r"(?:reachable setup_us=([0-9]+)|failed reason=([a-z_]+))"
+    r"(?:reachable setup_us=([0-9]+)|failed reason=([a-z_]+)(?: quic_wait_us=([0-9]+))?)"
 )
 TIMING = re.compile(
     r"AXP probe-timing server=([1-4]) transport=tcp connect_us=([0-9]+)"
@@ -25,13 +25,17 @@ def load_probe(path):
     timings = {}
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         if match := RESULT.fullmatch(line):
-            server, transport, setup, reason = match.groups()
+            server, transport, setup, reason, wait = match.groups()
             if server in results:
                 raise ValueError(f"{path}: repeated result for server {server}")
             results[server] = (
                 {"transport": transport, "setup_us": int(setup)}
                 if setup is not None else {"transport": transport, "reason": reason}
             )
+            if wait is not None:
+                if transport != "tcp":
+                    raise ValueError(f"{path}: fallback timing requires a TCP result")
+                results[server]["quic_wait_us"] = int(wait)
         elif match := TIMING.fullmatch(line):
             server, connect, tls, wait = match.groups()
             if server in timings:

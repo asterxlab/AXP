@@ -117,6 +117,27 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     assert setup and phases, auto.stdout
     assert int(phases[3]) >= 900_000 and sum(map(int, phases.groups())) <= int(setup[1]), auto.stdout
 
+    # Keep UDP silent and reserve the same TCP port without listening.
+    failed_profile = root / "failed-auto-probe.conf"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_port, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_port:
+        tcp_port.bind(("127.0.0.1", 0))
+        udp_port.bind(tcp_port.getsockname())
+        address, port = tcp_port.getsockname()
+        failed_profile.write_text(
+            auto_profile.read_text(encoding="utf-8-sig").replace(
+                f"server={endpoint}\n", f"server={address}:{port}\n",
+            ),
+            encoding="utf-8-sig",
+        )
+        failed_auto = subprocess.run([BIN / "axp.exe", "probe-profile", failed_profile],
+                                     capture_output=True, timeout=10)
+    failed_wait = re.search(
+        rb"^AXP probe server=1 transport=tcp status=failed reason=(?:network|timeout) quic_wait_us=(\d+)$",
+        failed_auto.stdout, re.MULTILINE,
+    )
+    assert failed_auto.returncode and failed_wait and int(failed_wait[1]) >= 900_000, failed_auto
+
     for bad, message in (("server_name=wrong.invalid", "server_name does not match"),
                          ("server_name=localhost\ntransport=auto\nrequired_delivery=ordered", "cannot guarantee"),
                          ("server_name=localhost\nnext_server_cert=server.cert", "duplicate server certificate"),

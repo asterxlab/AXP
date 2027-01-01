@@ -93,6 +93,9 @@ pub fn run_with_options(
                 }
             }
         };
+        let fallback = quic_wait
+            .map(|wait| format!(" quic_wait_us={}", wait.as_micros()))
+            .unwrap_or_default();
         match result {
             Ok(connection) => {
                 reachable = true;
@@ -105,9 +108,6 @@ pub fn run_with_options(
                     println!("{}", security.line(index + 1, used, &connection.security));
                 }
                 if let Some(timings) = connection.tcp_timings {
-                    let fallback = quic_wait
-                        .map(|wait| format!(" quic_wait_us={}", wait.as_micros()))
-                        .unwrap_or_default();
                     println!(
                         "AXP probe-timing server={} transport=tcp connect_us={} tls_us={}{fallback}",
                         index + 1,
@@ -119,7 +119,7 @@ pub fn run_with_options(
             Err(error) => {
                 let reason = failover::diagnostic_label(error.as_ref());
                 println!(
-                    "AXP probe server={} transport={used} status=failed reason={reason}",
+                    "AXP probe server={} transport={used} status=failed reason={reason}{fallback}",
                     index + 1
                 );
             }
