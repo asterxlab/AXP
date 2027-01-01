@@ -1,23 +1,25 @@
-![AXP — Aster Exchange Protocol, in development at asterxlabs](assets/axp-cover.png)
+![AXP — Aster Exchange Protocol by asterxlabs](assets/axp-cover.png)
 
 # Aster Exchange Protocol
 
-**AXP Lab 0.21.0 · AXP Core 0.6.1 · Rust 2024 · Linux x64/ARM64 · Windows x64**
+**AXP v0.0.1 · AXP Core 0.6.1 · Rust 2024**
 
-> **Development status.** AXP Lab releases are intended for development, evaluation, and controlled lab deployments. Production readiness is still under evaluation.
+> **Production scope.** The authenticated handoff server supports one client and one append-only job per service on Ubuntu 24.04 x64 and ARM64 with systemd. Windows x64 packages, the Lab probe, AXP-IP tunnels, gRPC, WebSocket and post-quantum modes are available for evaluation.
 
-AXP is a network protocol research project by **asterxlabs**. It explores how authenticated peers can choose between ordered and independent delivery, keep communicating as network paths change, and measure when useful traffic resumes after an interruption.
+AXP is a protocol project by **asterxlabs**. A developer can install the handoff server on Linux in one command, connect an app to its IP address and port, and send bytes. The server acknowledges writes after they are durable. After a disconnection the client can query the committed offset and resume a file upload.
 
+- **AXP Handoff** exposes an authenticated byte append, a committed checkpoint and resumable file upload over TCP with mutual TLS.
 - **AXP-IP** carries IPv4 or IPv6 packets over TCP/TLS or QUIC. It includes managed tunnel clients, Linux peer administration and transport recovery.
 - **AXP Lab** provides a repeatable AXP/0.2 synthetic probe workload for testing reconnects, latency, TLS setup and resource usage.
 - **AXP Core** is the dependency-free Rust crate for frame codecs, packet validation and session state. Network I/O and TLS live in the Lab workspace package.
 
-[Features](#features) · [Quick start](#quick-start) · [Managed tunnels](#managed-tunnels) · [Security](#security-and-identities) · [Measurements](#benchmarks) · [Protocol](#protocol-and-source) · [Roadmap](#roadmap) · [Tiếng Việt](#tiếng-việt)
+[Quick start](#quick-start) · [Features](#features) · [Releases](https://github.com/asterxlab/AXP/releases) · [Managed tunnels](#managed-tunnels) · [Security](#security-and-identities) · [Measurements](#benchmarks) · [Tiếng Việt](#tiếng-việt)
 
 ## Features
 
 | Area | Available in the current workspace |
 | --- | --- |
+| Application data | AXP Handoff accepts payloads in chunks of up to 16 KiB, durably acknowledges writes, and exposes a generation and committed byte offset for recovery. |
 | Ordered delivery | AXP-IP over TCP with mutual TLS 1.3. IPv4 uses ALPN versions 0.1–0.4. Version 0.5 carries IPv4 and IPv6 with MTU and heartbeat negotiation. |
 | Independent delivery | AXP-IP over QUIC carries one IP packet per DATAGRAM or per unidirectional stream. The default path uses a stream when a DATAGRAM cannot admit the packet. |
 | DATAGRAM-only delivery | IPv4 profiles can require `axp-ip-quic-datagram/0.1`. Both peers must support the mode and a 1,100-byte QUIC DATAGRAM payload. The adapter uses a 1,100-byte MTU. Oversized packets and packets that cannot enter the DATAGRAM queue are dropped. |
@@ -35,24 +37,48 @@ Transport availability, configuration and tested platforms are detailed in the [
 
 ## Quick start
 
-### Install a Linux endpoint for an application
+### Try it on one Linux host
 
-On Linux x64 or ARM64 with systemd, this command installs the AXP development handoff service on `127.0.0.1:7443`. The installer pins the SHA-256 of the official Lab package, starts an unprivileged service, and prints the address, job ID, and server certificate path. The loopback install also creates a root-only local demo identity.
+On Ubuntu 24.04 x64 or ARM64, run the installer with root access. It verifies the package against its pinned SHA-256, starts the service under an unprivileged account and prints the endpoint and job ID. By default it listens on `127.0.0.1:7443` and creates a root-only demo client identity.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/asterxlab/AXP/main/install-linux.sh -o axp-install-linux.sh && sudo bash axp-install-linux.sh
+curl -fsSL https://github.com/asterxlab/AXP/releases/download/v0.0.1/install-linux.sh -o axp-install-linux.sh && sudo bash axp-install-linux.sh
 ```
 
-From an AXP source checkout with Rust installed, send a message and print the server's committed offset:
+With stable Rust and a C toolchain installed, build the client from the matching release and send a message. On a fresh installation, the command prints `COMMITTED generation=1 bytes=9 offset=9`.
 
 ```sh
+git clone --branch v0.0.1 --depth 1 https://github.com/asterxlab/AXP.git
+cd AXP
 cargo build --locked --example handoff_app
 sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 /etc/axp-dev/demo-client "$(cat /etc/axp-dev/job-id)" "hello AXP"
 ```
 
-For an app on another machine, generate its credentials locally with `cargo run --locked --example handoff_app -- init app-id`. Send only `app-id/client.cert` to the Linux server. Run the install command with `--listen 192.168.1.20:7443 --client-cert ./client.cert`, using the server's actual IPv4 address. Copy the server's public `/etc/axp-dev/server.cert` into `app-id` over a trusted channel and give the app the printed job ID. Thereafter the app dials the configured `IP:PORT` with its local identity and job. This example demonstrates authenticated app data and a durable acknowledgement for one app and one job. Each invocation appends a message. If a response is lost, read the checkpoint before deciding whether to send again. [Rust example](examples/handoff_app.rs)
+### Connect an app from another machine
 
-Inspect the service with `systemctl status axp-dev` or `journalctl -u axp-dev`. The service journal is in `/var/lib/axp-dev`. The installer reports an existing installation and preserves its journal and credentials.
+1. **On the app machine**, build `handoff_app` from the tagged checkout as above. Run `./target/debug/examples/handoff_app init app-id` and transfer only `app-id/client.cert` to your server over SSH or another trusted channel. Keep `app-id/client.key` on the app machine.
+2. **On a fresh server**, run the following command from the directory containing `client.cert`. Replace `192.168.1.20` with an IPv4 address assigned to the server. Allow TCP port `7443` from your app through your firewall as needed.
+
+   ```sh
+   curl -fsSL https://github.com/asterxlab/AXP/releases/download/v0.0.1/install-linux.sh -o axp-install-linux.sh && sudo bash axp-install-linux.sh --listen 192.168.1.20:7443 --client-cert ./client.cert
+   ```
+
+3. **On the app machine**, copy the server's public `/etc/axp-dev/server.cert` into `app-id` over a trusted channel. Substitute the address and the job ID printed by the installer.
+
+   ```sh
+   ./target/debug/examples/handoff_app 192.168.1.20:7443 app-id YOUR_JOB_ID "hello AXP"
+   ```
+
+### Use AXP in your code
+
+The [Rust example](examples/handoff_app.rs) loads the client identity, opens a mutually authenticated session to `IP:PORT`, queries the checkpoint, claims write access against that exact checkpoint, and appends application bytes. Appends are limited to 16 KiB each. `COMMITTED` reports the new generation and total committed byte offset. Store the checkpoint and retain any unconfirmed payload so your app can reconcile after reconnecting. The sample appends on each invocation. For interrupted file transfers, use [`axp-handoff-upload`](#try-an-application-handoff) with the same immutable file so it can resume from the committed offset.
+
+### Operate the service
+
+- Inspect the service with `systemctl status axp-dev` or `journalctl -u axp-dev`.
+- The installer sets a 64 MiB committed-data limit and a 128 MiB journal limit. One client session is handled at a time. Preserve `/etc/axp-dev` and `/var/lib/axp-dev` when backing up the deployment. Stop the service before copying the journal for a restore.
+- The installer reports an existing installation and preserves its journal and credentials. The default loopback demo and a remote deployment each use their own fresh installation.
+
 
 ### Build from source
 
@@ -291,7 +317,7 @@ Publishing to GitHub Releases is a separate, manually confirmed step. The workfl
 python .github/verify_release.py RELEASE_DIRECTORY VERSION FULL_COMMIT_SHA --platform windows-x86_64
 ```
 
-Use `linux-x86_64` or `linux-aarch64` for the Linux packages. To check all three archives, put all of them in the directory and omit `--platform`.
+Use `linux-x86_64` or `linux-aarch64` for the Linux packages. To verify the installer as well, include `install-linux.sh` and pass `--installer`. To verify the full distribution, put all the release assets in the directory and omit `--platform`.
 
 For a signing rehearsal, include `REHEARSAL.txt` and add `--rehearsal --package-commit PACKAGE_SHA --compatibility-run RUN_ID`. The positional commit is the signing workflow commit. `PACKAGE_SHA` and `RUN_ID` identify the source of the tested packages, and the verifier checks both against the signed rehearsal record.
 
@@ -341,7 +367,9 @@ The [separate Linux runner workflow](.github/workflows/handoff-remote-pilot.yml)
 
 ## Tiếng Việt
 
-**Đang phát triển.** Các bản AXP Lab dành cho phát triển, đánh giá và triển khai thử trong môi trường kiểm soát. Mức độ sẵn sàng cho production đang được đánh giá.
+**AXP v0.0.1** hỗ trợ triển khai production cho handoff trên Ubuntu 24.04 x64 và ARM64 với systemd. Mỗi service nhận một ứng dụng đã xác thực và lưu dữ liệu nối tiếp vào một journal. Gói Windows và các chế độ Lab, tunnel và hậu lượng tử dùng để đánh giá.
+
+Trên máy chủ Linux, chạy lệnh ở [Quick start](#quick-start). Mặc định server chỉ lắng nghe tại `127.0.0.1:7443` để thử ngay trên cùng máy. Để app kết nối từ máy khác, tạo chứng chỉ client trên máy chạy app, cài server với `--listen IP:PORT --client-cert ./client.cert`, rồi đưa chứng chỉ công khai server và job ID vào cấu hình app. [Các bước kết nối từ máy khác](#connect-an-app-from-another-machine)
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.
 

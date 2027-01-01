@@ -16,7 +16,7 @@ ARCHIVES = {
 
 
 def verify(directory, repo, version, commit, rehearsal, platform=None, *,
-           package_commit=None, compatibility_run=None, pqc_lab=False):
+           package_commit=None, compatibility_run=None, pqc_lab=False, installer=False):
     source_ref = "refs/heads/main" if rehearsal or pqc_lab else f"refs/tags/v{version}"
     workflow = "pqc-distribution.yml" if pqc_lab else "release.yml"
     subprocess.run(
@@ -41,6 +41,8 @@ def verify(directory, repo, version, commit, rehearsal, platform=None, *,
     if rehearsal:
         names.append("REHEARSAL.txt")
     manifest = (directory / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+    if not pqc_lab and (installer or (manifest and manifest[-1].endswith("  install-linux.sh"))):
+        names.append("install-linux.sh")
     if len(manifest) != len(names):
         raise ValueError("unexpected number of entries in SHA256SUMS")
     digests = {}
@@ -68,7 +70,9 @@ def verify(directory, repo, version, commit, rehearsal, platform=None, *,
         print("REHEARSAL.txt: OK")
         print(f"Package commit: {actual_commit}\nCompatibility run: {actual_run}")
 
-    selected = archives.values() if platform is None else [archives[platform]]
+    selected = list(archives.values()) if platform is None else [archives[platform]]
+    if "install-linux.sh" in digests and (installer or platform is None):
+        selected.append("install-linux.sh")
     for name in selected:
         with (directory / name).open("rb") as archive:
             actual = hashlib.file_digest(archive, "sha256").hexdigest()
@@ -90,6 +94,8 @@ def main():
     parser.add_argument("--compatibility-run", help="expected Compatibility run ID of the rehearsed packages")
     parser.add_argument("--platform", choices=ARCHIVES,
                         help="Verify just the selected platform archive")
+    parser.add_argument("--installer", action="store_true",
+                        help="Require and verify the Linux installer in the signed manifest")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("expected a version such as 0.21.0")
@@ -99,13 +105,16 @@ def main():
         parser.error("--package-commit and --compatibility-run apply only to rehearsals")
     if args.pqc_lab and args.platform == "windows-x86_64":
         parser.error("the experimental distribution only includes Linux builds")
+    if args.pqc_lab and args.installer:
+        parser.error("the experimental distribution does not include an installer")
     if args.package_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.package_commit):
         parser.error("expected the full package commit SHA")
     if args.compatibility_run is not None and not re.fullmatch(r"[1-9][0-9]*", args.compatibility_run):
         parser.error("expected a positive Compatibility run ID")
     try:
         verify(args.directory, args.repo, args.version, args.commit, args.rehearsal, args.platform,
-               package_commit=args.package_commit, compatibility_run=args.compatibility_run, pqc_lab=args.pqc_lab)
+               package_commit=args.package_commit, compatibility_run=args.compatibility_run,
+               pqc_lab=args.pqc_lab, installer=args.installer)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Release verification failed: {error}")
 

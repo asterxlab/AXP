@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Install the verified AXP development handoff server on a systemd host.
+# Install the verified AXP handoff server on a systemd host.
 set -euo pipefail
 umask 077
 
 usage() {
-    printf '%s\n' 'Usage: sudo bash install-linux.sh [--listen IPv4:PORT --client-cert FILE]'
+    printf '%s\n' 'Usage: sudo bash install-linux.sh [--listen IPv4:PORT --client-cert FILE] [--archive FILE]'
 }
 fail() { printf 'AXP install: %s\n' "$*" >&2; exit 1; }
 
 listen=127.0.0.1:7443
 client_cert=
+archive_file=
 while (($#)); do
     case "$1" in
         --listen) (($# >= 2)) || fail 'expected IPv4:PORT'; listen=$2; shift 2 ;;
         --client-cert) (($# >= 2)) || fail 'expected a certificate path'; client_cert=$2; shift 2 ;;
+        --archive) (($# >= 2)) || fail 'expected an archive path'; archive_file=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; fail "unknown argument: $1" ;;
     esac
@@ -37,6 +39,7 @@ if [[ -n "$client_cert" ]]; then
     [[ -f "$client_cert" && -r "$client_cert" ]] || fail 'client certificate is not readable'
 fi
 
+# The release workflow replaces these pins in the installer it publishes.
 version=0.21.0
 case "$(uname -m)" in
     x86_64) arch=x86_64; digest=f9891745abc73ce8a6d414e069d060d1ee319586837b915aa96d92c06f896314 ;;
@@ -67,9 +70,14 @@ cleanup() {
 }
 trap cleanup EXIT
 archive="axp-lab-$version-linux-$arch.tar.gz"
-curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-    --retry 2 --max-time 120 --output "$work/$archive" \
-    "https://github.com/asterxlab/AXP/releases/download/v$version/$archive"
+if [[ -n "$archive_file" ]]; then
+    [[ -f "$archive_file" && -r "$archive_file" ]] || fail 'archive is not readable'
+    cp -- "$archive_file" "$work/$archive"
+else
+    curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+        --retry 2 --max-time 120 --output "$work/$archive" \
+        "https://github.com/asterxlab/AXP/releases/download/v$version/$archive"
+fi
 printf '%s  %s\n' "$digest" "$work/$archive" | sha256sum --check --status ||
     fail 'release archive checksum mismatch'
 tar -xzf "$work/$archive" -C "$work" --no-same-owner --no-same-permissions
@@ -111,7 +119,7 @@ printf '%s\n' "$job" >"$work/job-id"
 install -m 0644 "$work/job-id" "$config/job-id"
 cat >"$work/axp-dev.service" <<EOF
 [Unit]
-Description=AXP development handoff server
+Description=AXP handoff server
 After=network.target
 
 [Service]
@@ -140,7 +148,7 @@ for _ in {1..30}; do
     pid=$(systemctl show --property=MainPID --value axp-dev.service)
     if [[ "$pid" != 0 ]] && journalctl -b -u axp-dev.service "_PID=$pid" -o cat --no-pager |
         grep -Fx "READY $listen" >/dev/null; then
-        printf 'AXP Development listening on %s\nJob ID: %s\nServer certificate: %s/server.cert\n' "$listen" "$job" "$config"
+        printf 'AXP %s listening on %s\nJob ID: %s\nServer certificate: %s/server.cert\n' "$version" "$listen" "$job" "$config"
         if "$local_demo"; then printf 'Root-only local demo identity: %s/demo-client\n' "$config"; fi
         exit 0
     fi

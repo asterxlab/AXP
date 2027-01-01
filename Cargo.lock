@@ -99,7 +99,7 @@ version = "0.6.1"
 
 [[package]]
 name = "axp-lab"
-version = "0.21.0"
+version = "0.0.1"
 dependencies = [
  "axp-core",
  "prost",

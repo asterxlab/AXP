@@ -1,4 +1,4 @@
-name: Verify or publish AXP Lab
+name: Verify or publish AXP
 
 on:
   workflow_dispatch:
@@ -71,6 +71,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: source
+          ref: ${{ inputs.rehearsal_commit || github.sha }}
       - name: Fetch tested packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -99,6 +104,15 @@ jobs:
               "$REHEARSAL_COMMIT" "$PACKAGE_RUN" > REHEARSAL.txt
             sha256sum REHEARSAL.txt >> SHA256SUMS
           fi
+          x64=$(cut -d ' ' -f 1 "$base-linux-x86_64.tar.gz.sha256")
+          arm64=$(cut -d ' ' -f 1 "$base-linux-aarch64.tar.gz.sha256")
+          sed -E \
+            -e "s/^version=.*/version=$PACKAGE_VERSION/" \
+            -e "s/(arch=x86_64; digest=)[0-9a-f]{64}/\1$x64/" \
+            -e "s/(arch=aarch64; digest=)[0-9a-f]{64}/\1$arm64/" \
+            ../source/install-linux.sh > install-linux.sh
+          bash -n install-linux.sh
+          sha256sum install-linux.sh >> SHA256SUMS
       - name: Attest the release checksum manifest
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -122,6 +136,7 @@ jobs:
             packages/SHA256SUMS
             packages/SHA256SUMS.sigstore.json
             packages/REHEARSAL.txt
+            packages/install-linux.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -157,10 +172,50 @@ jobs:
           if [[ "$REHEARSAL" == true ]]; then
             args+=(--rehearsal --package-commit "$REHEARSAL_COMMIT" --compatibility-run "$PACKAGE_RUN")
           fi
-          python3 -B .github/verify_release.py "${args[@]}"
+          python3 -B .github/verify_release.py "${args[@]}" --installer
+
+  verify_installer:
+    needs: [gate, sign, verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    env:
+      PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
+      PACKAGE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.rehearsal_commit || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact_id }}
+          path: packages
+      - name: Install the signed candidate and persist application data
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --example handoff_app
+          archive="packages/axp-lab-$PACKAGE_VERSION-linux-$PACKAGE_ARCH.tar.gz"
+          sudo bash packages/install-linux.sh --archive "$archive" |
+            grep -Fx "AXP $PACKAGE_VERSION listening on 127.0.0.1:7443"
+          job=$(cat /etc/axp-dev/job-id)
+          sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 /etc/axp-dev/demo-client "$job" hello |
+            grep -Fx 'COMMITTED generation=1 bytes=5 offset=5'
+          sudo systemctl stop axp-dev.service
+          sudo /usr/local/lib/axp-dev/axp-handoff-server export \
+            "$job" /var/lib/axp-dev/job.journal --expect-checkpoint 1 5 | cmp - <(printf hello)
 
   publish:
-    needs: [gate, sign, verify]
+    needs: [gate, sign, verify, verify_installer]
     if: github.ref_type == 'tag' && needs.gate.outputs.rehearsal == 'false'
     permissions:
       contents: write
@@ -182,9 +237,9 @@ jobs:
           set -euo pipefail
           base="axp-lab-${GITHUB_REF_NAME#v}"
           archives=("$base-windows-x86_64.zip" "$base-linux-x86_64.tar.gz" "$base-linux-aarch64.tar.gz")
-          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS SHA256SUMS.sigstore.json \
-            --verify-tag --title "AXP Lab $GITHUB_REF_NAME" --generate-notes \
-            --notes '> **Development release.** AXP Lab is intended for development, evaluation, and controlled lab deployments. Production readiness is still under evaluation.'
+          gh release create "$GITHUB_REF_NAME" "${archives[@]}" SHA256SUMS SHA256SUMS.sigstore.json install-linux.sh \
+            --verify-tag --latest --title "AXP $GITHUB_REF_NAME" --generate-notes \
+            --notes 'Production scope covers the authenticated, single-client durable handoff service on Ubuntu 24.04 x64 and ARM64. The Windows x64 package and Lab, tunnel and post-quantum experiments are available for evaluation. See the README at this tag for the installer, example app and operational limits.'
 
   verify_published:
     needs: [gate, publish]
@@ -210,5 +265,5 @@ jobs:
             --pattern "$base-windows-x86_64.zip" \
             --pattern "$base-linux-x86_64.tar.gz" \
             --pattern "$base-linux-aarch64.tar.gz" \
-            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json
-          python3 -B .github/verify_release.py published "$PACKAGE_VERSION" "$GITHUB_SHA" --repo "$GH_REPO"
+            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json --pattern install-linux.sh
+          python3 -B .github/verify_release.py published "$PACKAGE_VERSION" "$GITHUB_SHA" --repo "$GH_REPO" --installer
