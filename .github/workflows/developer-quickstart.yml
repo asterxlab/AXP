@@ -1,0 +1,95 @@
+name: Verify the Linux developer quickstart
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install-linux.sh
+      - examples/handoff_app.rs
+      - .github/workflows/developer-quickstart.yml
+
+permissions:
+  contents: read
+
+jobs:
+  quickstart:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            setup: loopback
+          - runner: ubuntu-24.04
+            setup: remote
+          - runner: ubuntu-24.04-arm
+            setup: remote
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the Rust application
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --example handoff_app
+      - name: Install with defaults and append on loopback
+        if: matrix.setup == 'loopback'
+        run: |
+          set -euo pipefail
+          sudo bash install-linux.sh
+          sudo systemctl is-active --quiet axp-dev.service
+          sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 \
+            /etc/axp-dev/demo-client "$(cat /etc/axp-dev/job-id)" hello |
+            grep -Fx 'COMMITTED generation=1 bytes=5 offset=5'
+      - name: Install the verified release and append from an isolated app
+        if: matrix.setup == 'remote'
+        run: |
+          set -euo pipefail
+          app="$GITHUB_WORKSPACE/target/debug/examples/handoff_app"
+          "$app" init "$RUNNER_TEMP/app-identity"
+          "$app" init "$RUNNER_TEMP/untrusted-identity"
+          if sudo bash install-linux.sh --listen 192.0.2.1:7443; then
+            echo 'Installer allowed a non-loopback listener without a client certificate' >&2
+            exit 1
+          fi
+          sudo ip netns add axp-app
+          sudo ip link add axp-dev-link type veth peer name axp-app-link
+          trap 'sudo ip link del axp-dev-link; sudo ip netns del axp-app' EXIT
+          sudo ip link set axp-app-link netns axp-app
+          sudo ip addr add 192.0.2.1/30 dev axp-dev-link
+          sudo ip link set axp-dev-link up
+          sudo ip -n axp-app addr add 192.0.2.2/30 dev axp-app-link
+          sudo ip -n axp-app link set axp-app-link up
+          sudo ip -n axp-app link set lo up
+          sudo bash install-linux.sh --listen 192.0.2.1:7443 \
+            --client-cert "$RUNNER_TEMP/app-identity/client.cert"
+          sudo systemctl is-active --quiet axp-dev.service
+          cp /etc/axp-dev/server.cert "$RUNNER_TEMP/app-identity/"
+          cp /etc/axp-dev/server.cert "$RUNNER_TEMP/untrusted-identity/"
+          job=$(cat /etc/axp-dev/job-id)
+          if sudo ip netns exec axp-app "$app" 192.0.2.1:7443 \
+              "$RUNNER_TEMP/untrusted-identity" "$job" rejected; then
+            echo 'Server accepted the wrong client certificate' >&2
+            exit 1
+          fi
+          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" hello |
+            grep -Fx 'COMMITTED generation=1 bytes=5 offset=5'
+          if sudo bash install-linux.sh --listen 192.0.2.1:7443 \
+              --client-cert "$RUNNER_TEMP/app-identity/client.cert"; then
+            echo 'Installer overwrote an existing installation' >&2
+            exit 1
+          fi
+          sudo systemctl restart axp-dev.service
+          for _ in {1..30}; do
+            pid=$(sudo systemctl show --property=MainPID --value axp-dev.service)
+            if sudo journalctl -b -u axp-dev.service "_PID=$pid" -o cat --no-pager |
+                grep -Fx 'READY 192.0.2.1:7443' >/dev/null; then break; fi
+            sleep .2
+          done
+          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" world |
+            grep -Fx 'COMMITTED generation=2 bytes=5 offset=10'
+          sudo systemctl stop axp-dev.service
+          sudo /usr/local/lib/axp-dev/axp-handoff-server export \
+            "$job" /var/lib/axp-dev/job.journal --expect-checkpoint 2 10 | cmp - <(printf helloworld)

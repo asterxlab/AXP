@@ -35,6 +35,27 @@ Transport availability, configuration and tested platforms are detailed in the [
 
 ## Quick start
 
+### Install a Linux endpoint for an application
+
+On Linux x64 or ARM64 with systemd, this command installs the AXP development handoff service on `127.0.0.1:7443`. The installer pins the SHA-256 of the official Lab package, starts an unprivileged service, and prints the address, job ID, and server certificate path. The loopback install also creates a root-only local demo identity.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/asterxlab/AXP/main/install-linux.sh -o axp-install-linux.sh && sudo bash axp-install-linux.sh
+```
+
+From an AXP source checkout with Rust installed, send a message and print the server's committed offset:
+
+```sh
+cargo build --locked --example handoff_app
+sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 /etc/axp-dev/demo-client "$(cat /etc/axp-dev/job-id)" "hello AXP"
+```
+
+For an app on another machine, generate its credentials locally with `cargo run --locked --example handoff_app -- init app-id`. Send only `app-id/client.cert` to the Linux server. Run the install command with `--listen 192.168.1.20:7443 --client-cert ./client.cert`, using the server's actual IPv4 address. Copy the server's public `/etc/axp-dev/server.cert` into `app-id` over a trusted channel and give the app the printed job ID. Thereafter the app dials the configured `IP:PORT` with its local identity and job. This example demonstrates authenticated app data and a durable acknowledgement for one app and one job. Each invocation appends a message. If a response is lost, read the checkpoint before deciding whether to send again. [Rust example](examples/handoff_app.rs)
+
+Inspect the service with `systemctl status axp-dev` or `journalctl -u axp-dev`. The service journal is in `/var/lib/axp-dev`. The installer reports an existing installation and preserves its journal and credentials.
+
+### Build from source
+
 Install a current stable Rust toolchain, Cargo, a native C compiler and a linker. Clone the repository and build from its root.
 
 ```sh
