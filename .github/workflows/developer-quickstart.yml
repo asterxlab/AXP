@@ -70,11 +70,12 @@ jobs:
           cp /etc/axp-dev/server.cert "$RUNNER_TEMP/untrusted-identity/"
           job=$(cat /etc/axp-dev/job-id)
           if sudo ip netns exec axp-app "$app" 192.0.2.1:7443 \
-              "$RUNNER_TEMP/untrusted-identity" "$job" rejected; then
+              "$RUNNER_TEMP/untrusted-identity" "$job" rejected 2>"$RUNNER_TEMP/rejected.log"; then
             echo 'Server accepted the wrong client certificate' >&2
             exit 1
           fi
-          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" hello |
+          grep -F 'AXP transport authentication failed' "$RUNNER_TEMP/rejected.log"
+          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" "$job" hello |
             grep -Fx 'COMMITTED generation=1 bytes=5 offset=5'
           if sudo bash install-linux.sh --listen 192.0.2.1:7443 \
               --client-cert "$RUNNER_TEMP/app-identity/client.cert"; then
@@ -88,7 +89,7 @@ jobs:
                 grep -Fx 'READY 192.0.2.1:7443' >/dev/null; then break; fi
             sleep .2
           done
-          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" world |
+          sudo ip netns exec axp-app "$app" 192.0.2.1:7443 "$RUNNER_TEMP/app-identity" "$job" world |
             grep -Fx 'COMMITTED generation=2 bytes=5 offset=10'
           sudo systemctl stop axp-dev.service
           sudo /usr/local/lib/axp-dev/axp-handoff-server export \
