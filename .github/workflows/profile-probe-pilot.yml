@@ -1,0 +1,86 @@
+name: AXP deployment probe pilot on GitHub Actions
+
+on:
+  workflow_dispatch:
+    inputs:
+      rehearsal_run:
+        description: Successful release signing rehearsal run ID
+        required: true
+        type: string
+      package_commit:
+        description: Full SHA of the candidate packages
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  attestations: read
+  contents: read
+
+jobs:
+  pilot:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REHEARSAL_RUN: ${{ inputs.rehearsal_run }}
+      PACKAGE_COMMIT: ${{ inputs.package_commit }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the signed rehearsal package
+        run: |
+          set -euo pipefail
+          [[ "$REHEARSAL_RUN" =~ ^[1-9][0-9]*$ && "$PACKAGE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PACKAGE_COMMIT" "$GITHUB_SHA"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REHEARSAL_RUN")
+          signer=$(jq -er '
+            select(.path == ".github/workflows/release.yml" and .head_branch == "main" and
+                   .event == "workflow_dispatch" and .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
+          attempt=$(jq -er '.run_attempt' <<< "$run")
+          version=$(git show "$PACKAGE_COMMIT:Cargo.toml" |
+            python3 -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh run download "$REHEARSAL_RUN" --repo "$GITHUB_REPOSITORY" --dir candidate \
+            --name "signed-rehearsal-$attempt"
+          python3 -B .github/verify_release.py candidate "$version" "$signer" \
+            --repo "$GITHUB_REPOSITORY" --platform "$TARGET" --rehearsal --package-commit "$PACKAGE_COMMIT"
+          mkdir binaries
+          tar -xzf "candidate/axp-lab-$version-$TARGET.tar.gz" -C binaries --strip-components=1
+      - name: Measure TCP, QUIC and both Auto paths
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          jq -n --arg candidate "$PACKAGE_COMMIT" --arg target "$TARGET" \
+            --argjson rehearsal_run "$REHEARSAL_RUN" \
+            '{candidate: $candidate, target: $target, rehearsal_run: $rehearsal_run,
+              topology: "separate network namespaces with a veth link on one GitHub-hosted runner"}' \
+            > evidence/pilot.json
+          sudo bash .github/profile-probe-pilot.sh binaries "$PACKAGE_COMMIT" evidence
+          {
+            printf '| Path | Reachable | Setup p95 (µs) |\n| --- | --- | --- |\n'
+            for case in tcp quic auto auto-fallback; do
+              jq -r --arg case "$case" '.servers["1"] |
+                "| \($case) | \(.reachable)/\(.attempts) | \(.setup_us.p95) |"' "evidence/$case/report.json"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('evidence/pilot.json') != '' }}
+        with:
+          name: profile-probe-pilot-${{ matrix.target }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
