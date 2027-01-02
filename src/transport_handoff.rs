@@ -110,6 +110,14 @@ pub struct Client {
     exchange_timeout: Duration,
 }
 
+/// Result of appending with one automatic reconnect on a transient write failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveredAppend {
+    Acknowledged(Checkpoint),
+    ConfirmedAfterReconnect(Checkpoint),
+    Conflict(Checkpoint),
+}
+
 struct ExchangeSocket {
     socket: TcpStream,
     deadline: Instant,
@@ -299,6 +307,57 @@ impl Client {
                 _ => None,
             },
         )
+    }
+
+    /// Recover a single append after a transient disconnect. The caller must
+    /// exclusively own the supplied checkpoint and reconnect to the same
+    /// authenticated job and journal. Keep the checkpoint and payload until
+    /// the result is known. An error may leave the write outcome unknown.
+    ///
+    /// Recovery can confirm an already committed append without acquiring
+    /// ownership of the new session. If the checkpoint is unchanged, it
+    /// acquires a new generation with an exact claim before retrying once.
+    /// The reconnect callback must negotiate exact checkpoint claims.
+    pub fn append_recovering(
+        &mut self,
+        at: Checkpoint,
+        bytes: Vec<u8>,
+        reconnect: impl FnOnce() -> Result<Self>,
+    ) -> Result<RecoveredAppend> {
+        let length = bytes.len() as u64;
+        let expected_offset = at.committed_bytes.checked_add(length);
+        match self.append(at, bytes.clone()) {
+            Ok(Outcome::Applied(next)) => return Ok(RecoveredAppend::Acknowledged(next)),
+            Ok(Outcome::Conflict(current)) => return Ok(RecoveredAppend::Conflict(current)),
+            Err(error) if super::classify(&error).retryable() => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let mut replacement = reconnect()?;
+        if replacement.job != self.job {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "reconnected to another job").into(),
+            );
+        }
+        let observed = replacement.status()?;
+        *self = replacement;
+
+        if observed == at {
+            let owned = match self.claim_at(observed)? {
+                Outcome::Applied(owned) => owned,
+                Outcome::Conflict(current) => return Ok(RecoveredAppend::Conflict(current)),
+            };
+            return Ok(match self.append(owned, bytes)? {
+                Outcome::Applied(next) => RecoveredAppend::ConfirmedAfterReconnect(next),
+                Outcome::Conflict(current) => RecoveredAppend::Conflict(current),
+            });
+        }
+        if observed.generation == at.generation && Some(observed.committed_bytes) == expected_offset
+        {
+            return Ok(RecoveredAppend::ConfirmedAfterReconnect(observed));
+        }
+
+        Ok(RecoveredAppend::Conflict(observed))
     }
 
     /// Send TLS close_notify and release the socket. An already closed client

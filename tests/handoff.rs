@@ -5,7 +5,7 @@ use axp_lab::{
     Result,
     handoff::{Checkpoint, JobId, MAX_APPEND_BYTES, Outcome, Store},
     tls,
-    transport::handoff::{Client, Server, journal::Journal},
+    transport::handoff::{Client, RecoveredAppend, Server, journal::Journal},
 };
 use std::{
     fs, io,
@@ -532,6 +532,49 @@ fn resumes_a_job_after_a_reply_is_lost_over_mutual_tls() -> Result<()> {
     assert_eq!(
         worker.join().map_err(|_| "handoff listener panicked")??,
         b"firstsecond"
+    );
+    Ok(())
+}
+
+#[test]
+fn sdk_confirms_a_durable_append_after_losing_the_ack() -> Result<()> {
+    let (client_tls, server_tls) = tls::configs(false, false)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let worker = start_server(
+        listener,
+        server_tls,
+        Scratch::new()?,
+        2,
+        1,
+        CheckpointLoss::None,
+    );
+    let connect = || {
+        Client::connect_endpoint_requiring_exact_claim(
+            client_tls.clone(),
+            address,
+            "axp.test".try_into()?,
+            JOB,
+            None,
+        )
+    };
+    let mut client = connect()?;
+    let before = client.status()?;
+    let Outcome::Applied(owned) = client.claim_at(before)? else {
+        panic!("claim failed");
+    };
+    let result = client.append_recovering(owned, b"first".to_vec(), connect)?;
+    assert_eq!(
+        result,
+        RecoveredAppend::ConfirmedAfterReconnect(Checkpoint {
+            generation: 1,
+            committed_bytes: 5,
+        })
+    );
+    client.close()?;
+    assert_eq!(
+        worker.join().map_err(|_| "handoff listener panicked")??,
+        b"first"
     );
     Ok(())
 }

@@ -41,7 +41,7 @@ jobs:
           sudo bash install-linux.sh
           sudo systemctl is-active --quiet axp-dev.service
           sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 \
-            /etc/axp-dev/demo-client "$(cat /etc/axp-dev/job-id)" hello |
+            /etc/axp-dev/demo-client "$(cat /etc/axp-dev/job-id)" hello --recover |
             grep -Fx 'COMMITTED generation=1 bytes=5 offset=5'
       - name: Install the verified release and append from an isolated app
         if: matrix.setup == 'remote'

@@ -73,6 +73,8 @@ sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 /etc/axp-dev/demo-client
 
 The [Rust example](examples/handoff_app.rs) loads the client identity, opens a mutually authenticated session to `IP:PORT`, queries the checkpoint, claims write access against that exact checkpoint, and appends application bytes. Appends are limited to 16 KiB each. `COMMITTED` reports the new generation and total committed byte offset. Store the checkpoint and retain any unconfirmed payload so your app can reconcile after reconnecting. The sample appends on each invocation. For interrupted file transfers, use [`axp-handoff-upload`](#try-an-application-handoff) with the same immutable file so it can resume from the committed offset.
 
+Pass `--recover` to let the Rust example use `Client::append_recovering`. If an append loses its acknowledgement after the server commits it, the SDK reconnects once and checks the offset. If the checkpoint is unchanged, it makes an exact claim and retries the append once. If the job has moved to another checkpoint, it reports a conflict. This applies to one writer, the same authenticated job and the same journal. Keep the original checkpoint and payload if recovery returns an error. Rerunning the example as a new invocation starts a new append.
+
 ### Operate the service
 
 - Inspect the service with `systemctl status axp-dev` or `journalctl -u axp-dev`.

@@ -516,3 +516,24 @@ Mỗi thay đổi có một ca thành công và một ca thất bại. Ghi phiê
   - Ứng viên `1ae3107` có gói dựng lại từ Compatibility của đúng commit, ký qua workflow diễn tập và được xác minh trên cả ba runner quay lui. Ba báo cáo đều xác nhận quay lui trực tiếp đến `3:34387` và quay lui từ snapshot đến `2:34387`. [Compatibility](https://github.com/asterxlab/AXP/actions/runs/52758776721) · [Ký diễn tập](https://github.com/asterxlab/AXP/actions/runs/52772722429) · [Quay lui](https://github.com/asterxlab/AXP/actions/runs/52772946559)
   - Ứng viên `c0ecb8a` đạt Compatibility ở lần chạy thứ hai sau khi ca client Wintun AXP-IP 0.5 đạt khi chạy lại. Gói mặc định dựng lại và ký diễn tập. Cả ba archive được xác minh ngoài CI trên Windows. Ba lượt quay lui kiểm tra đúng gói của ứng viên, đạt nâng cấp cuốn chiếu và quay lui trực tiếp đến `3:34387` với SHA-256 khớp nguồn. [Compatibility](https://github.com/asterxlab/AXP/actions/runs/53088303882) · [Ký diễn tập](https://github.com/asterxlab/AXP/actions/runs/53090230812) · [Quay lui](https://github.com/asterxlab/AXP/actions/runs/53090350980)
   - Trên cùng gói ký `c0ecb8a`, pilot GitHub Actions đạt 20/20 probe ở mỗi kiến trúc Linux. p95 TCP, QUIC, Auto và Auto chuyển sang TCP lần lượt là 20,2 / 96,4 / 96,4 / 1.055,9 ms trên x64 và 52,7 / 94,5 / 94,5 / 1.041,1 ms trên ARM64. Phạm vi là gói mặc định trong topology của AXP-68. Windows x64 có bằng chứng tương thích, bản dựng và quay lui. Hybrid ARM64 nằm ngoài phạm vi đã nghiệm thu theo AXP-67. Giữ trạng thái công bố Development. [Pilot cùng ứng viên](https://github.com/asterxlab/AXP/actions/runs/53090347900)
+
+## Roadmap sản phẩm AXP
+
+### P0 · Phục hồi ở cấp ứng dụng và datacenter
+
+- **AXP-70 · SDK phục hồi append.** Một lời gọi SDK xử lý ACK bị mất, trả checkpoint khi xác nhận được bản ghi, báo xung đột nếu job đã đổi và chỉ gửi lại sau khi claim đúng checkpoint. Một lần kết nối lại, một journal, một writer. [Rust SDK](src/transport_handoff.rs) · [App mẫu](examples/handoff_app.rs)
+- [ ] **AXP-71 · Biên nhận thao tác ứng dụng.** Định danh thao tác và truy vấn kết quả sau lỗi. Chốt phạm vi chống thực thi trùng, thời hạn giữ biên nhận và giới hạn với tác vụ ngoài journal.
+- [ ] **AXP-72 · Phiên datacenter đa luồng.** Chạy yêu cầu ngắn, truyền dữ liệu lớn và bản tin hết hạn đồng thời. Đặt ngân sách bộ đệm và giới hạn lưu lượng theo lớp.
+- [ ] **AXP-73 · Chuyển endpoint có trạng thái.** Phân biệt đổi đường, restart với cùng journal và mất hẳn máy ghi. Chỉ mở rộng cam kết phục hồi sau khi có mô hình sao chép trạng thái và chuyển quyền ghi.
+
+### P1 · Hồ sơ VPN và P2P
+
+- [ ] **AXP-74 · Hồ sơ VPN truy cập nội bộ.** Tự cấp cấu hình và thu hồi peer trên các nền tảng được hỗ trợ. Nghiệm thu đường hai chiều cho SSH, web nội bộ và RDP.
+- [ ] **AXP-75 · Hồ sơ VPN qua gateway.** Quản lý default route, DNS, IPv4/IPv6 và chặn lưu lượng khi tunnel rớt. Kiểm tra khôi phục route sau khi thoát hoặc lỗi.
+- [ ] **AXP-76 · P2P có relay dự phòng.** Tự giới thiệu peer được cấp quyền, chọn kết nối trực tiếp khi có đường và dùng relay khi cần. Báo riêng đường trực tiếp, relay và trạng thái không kết nối.
+
+### P2 · Phát hành và công bố
+
+- [ ] **AXP-77 · Đặc tả và liên thông.** Luồng trạng thái, quy tắc nâng cấp, giới hạn tài nguyên và bộ mẫu tương thích giữa bản cũ, bản mới và các triển khai độc lập.
+- [ ] **AXP-78 · Hồ sơ hậu lượng tử.** Nghiệm thu cấu hình thư viện chuẩn, chính sách thương lượng và chi phí bắt tay theo nền tảng.
+- [ ] **AXP-79 · Bằng chứng datacenter.** Dùng GitHub Actions cho tương thích và ca lỗi tái lập. Đo riêng trên máy thử datacenter cho p99, thời gian phục hồi, byte gửi lại và chi phí CPU/RAM trước khi kết luận hiệu năng.
