@@ -519,7 +519,7 @@ Mỗi thay đổi có một ca thành công và một ca thất bại. Ghi phiê
 
 ## Roadmap sản phẩm AXP
 
-VPN, P2P và datacenter dùng chung AXP. AXP-IP mang gói mạng qua đường trực tiếp, relay hoặc gateway. SDK ứng dụng cung cấp luồng dữ liệu và biên nhận phục hồi cho ứng dụng tích hợp AXP. Anetwork phụ trách đăng nhập, danh tính thiết bị, phân phối cấu hình và trạng thái kết nối.
+VPN, P2P, tunnel dịch vụ và datacenter dùng chung AXP. AXP-IP mang gói mạng qua đường trực tiếp, relay hoặc gateway. Tunnel dịch vụ chuyển tiếp riêng một dịch vụ được cấp quyền. SDK ứng dụng cung cấp luồng dữ liệu và biên nhận phục hồi cho ứng dụng tích hợp AXP. Anetwork phụ trách đăng nhập, danh tính thiết bị, phân phối cấu hình và trạng thái kết nối.
 
 ### P0 · Mốc VPN nội bộ và P2P
 
@@ -535,6 +535,13 @@ VPN, P2P và datacenter dùng chung AXP. AXP-IP mang gói mạng qua đường t
 1. [ ] **AXP-75.1 · Chọn gateway và định tuyến Internet.** Client nhận cấu hình IPv4, IPv6 và DNS, đồng thời giữ đường đến endpoint AXP để tránh vòng lặp định tuyến. Đo địa chỉ IP thoát mạng và xác minh đường đi của DNS.
 2. [ ] **AXP-75.2 · Xử lý khi tunnel rớt và dọn cấu hình.** Kiểm tra chặn lưu lượng theo chính sách khi mất tunnel, khôi phục route và DNS khi người dùng ngắt VPN, và phục hồi an toàn sau khi tiến trình bị dừng.
 3. [ ] **AXP-75.3 · Nghiệm thu với đối chứng OpenVPN.** Chạy cùng client, VPS và tuyến mạng. Đo tỷ lệ kết nối, throughput, p99, CPU và thời gian phục hồi. Báo riêng split tunnel và full tunnel.
+
+### P0 · Mốc tunnel theo dịch vụ
+
+1. [ ] **AXP-80.1 · Đặc tả tunnel TCP theo dịch vụ.** Client yêu cầu một ID dịch vụ. Máy nhận ánh xạ ID qua danh sách đích do quản trị viên cấu hình và xác thực peer trước khi mở kết nối đích. Bản đầu xác định vòng đời mở, truyền hai chiều, đóng một chiều, đóng phiên và phản hồi khi đích không sẵn sàng.
+2. [ ] **AXP-80.2 · CLI và API chạy được.** Mở cổng cục bộ trên loopback rồi chuyển tiếp qua AXP tới một dịch vụ ở đầu kia. Dùng được từ trình duyệt, SSH hoặc RDP với phần mềm khách hiện có. Cấu hình một dịch vụ không cần TUN/Wintun hoặc thay đổi bảng định tuyến của máy. Giới hạn số phiên và bộ đệm.
+3. [ ] **AXP-80.3 · Quyền, chuyển đường và giới hạn phục hồi.** Xác minh peer chỉ truy cập được dịch vụ đã cấp, yêu cầu đích ngoài danh sách bị từ chối, và phiên mới có thể mở sau khi đường AXP được khôi phục hoặc đổi sang relay. Kiểm chứng riêng nếu triển khai giữ được phiên TCP đang chạy; ứng dụng nhận lỗi rõ ràng khi cần tự kết nối lại.
+4. [ ] **AXP-80.4 · Nghiệm thu hai chế độ.** Dùng GitHub Actions hiện có để xác minh chuyển tiếp hai chiều qua tunnel và từ chối peer sai quyền. Chạy thêm hai máy qua hai mạng thật cho tunnel trực tiếp và relay. UDP theo dịch vụ và tunnel ngược được đánh giá riêng sau bản TCP đầu tiên.
 
 ### P0 · Mốc phục hồi ứng dụng và datacenter
 
