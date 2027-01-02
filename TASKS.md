@@ -519,18 +519,34 @@ Mỗi thay đổi có một ca thành công và một ca thất bại. Ghi phiê
 
 ## Roadmap sản phẩm AXP
 
-### P0 · Phục hồi ở cấp ứng dụng và datacenter
+VPN, P2P và datacenter dùng chung AXP. AXP-IP mang gói mạng qua đường trực tiếp, relay hoặc gateway. SDK ứng dụng cung cấp luồng dữ liệu và biên nhận phục hồi cho ứng dụng tích hợp AXP. Anetwork phụ trách đăng nhập, danh tính thiết bị, phân phối cấu hình và trạng thái kết nối.
+
+### P0 · Mốc VPN nội bộ và P2P
+
+1. [ ] **AXP-74.1 · Tự cấp cấu hình và danh tính thiết bị.** Sau khi đăng nhập, agent tạo khóa tại máy, lấy IP ảo và nhận cấu hình quyền truy cập. Nghiệm thu hai thiết bị cùng tài khoản nhận được cấu hình đúng và thiết bị ngoài phạm vi cấp quyền bị từ chối.
+2. [ ] **AXP-74.2 · Vòng đời đường hầm trên Windows và Linux.** Agent tạo, cập nhật và dọn adapter, tuyến mạng và phiên AXP. Nghiệm thu SSH, web nội bộ và RDP qua IP ảo, đồng thời thử ngắt app và khởi động lại.
+3. [ ] **AXP-76.1 · Phát hiện peer và kết nối trực tiếp.** Thiết bị được phép tự tìm nhau, trao đổi địa chỉ liên lạc và kiểm tra đường kết nối. Nghiệm thu từ cả hai đầu trên LAN và qua NAT ở các mạng thử được cấp quyền.
+4. [ ] **AXP-76.2 · Relay tự động và chuyển đường.** Khi đường trực tiếp thất bại, agent tự dùng relay qua kết nối đi. Xác minh ứng dụng nhận đúng trạng thái trực tiếp, relay hay mất kết nối. Đo thời gian phục hồi khi đổi Wi‑Fi hoặc relay ngắt.
+5. [ ] **AXP-74.3 · Thu hồi quyền trên đường mạng.** Khi quản trị viên gỡ quyền, peer đang chạy phải ngừng truy cập và không kết nối lại bằng cấu hình đã bị thu hồi. Ghi thời gian chính sách có hiệu lực.
+6. [ ] **AXP-76.3 · Nghiệm thu thao tác người dùng.** Hai máy Windows ở hai mạng khác nhau cài app, đăng nhập, chọn máy và mở RDP. Kiểm tra cả đường trực tiếp lẫn relay, không nhập cấu hình và không mở cổng trên router.
+
+### P0 · Mốc VPN qua gateway
+
+1. [ ] **AXP-75.1 · Chọn gateway và định tuyến Internet.** Client nhận cấu hình IPv4, IPv6 và DNS, đồng thời giữ đường đến endpoint AXP để tránh vòng lặp định tuyến. Đo địa chỉ IP thoát mạng và xác minh đường đi của DNS.
+2. [ ] **AXP-75.2 · Xử lý khi tunnel rớt và dọn cấu hình.** Kiểm tra chặn lưu lượng theo chính sách khi mất tunnel, khôi phục route và DNS khi người dùng ngắt VPN, và phục hồi an toàn sau khi tiến trình bị dừng.
+3. [ ] **AXP-75.3 · Nghiệm thu với đối chứng OpenVPN.** Chạy cùng client, VPS và tuyến mạng. Đo tỷ lệ kết nối, throughput, p99, CPU và thời gian phục hồi. Báo riêng split tunnel và full tunnel.
+
+### P0 · Mốc phục hồi ứng dụng và datacenter
 
 - **AXP-70 · SDK phục hồi append.** Một lời gọi SDK xử lý ACK bị mất, trả checkpoint khi xác nhận được bản ghi, báo xung đột nếu job đã đổi và chỉ gửi lại sau khi claim đúng checkpoint. Một lần kết nối lại, một journal, một writer. [Rust SDK](src/transport_handoff.rs) · [App mẫu](examples/handoff_app.rs)
-- [ ] **AXP-71 · Biên nhận thao tác ứng dụng.** Định danh thao tác và truy vấn kết quả sau lỗi. Chốt phạm vi chống thực thi trùng, thời hạn giữ biên nhận và giới hạn với tác vụ ngoài journal.
-- [ ] **AXP-72 · Phiên datacenter đa luồng.** Chạy yêu cầu ngắn, truyền dữ liệu lớn và bản tin hết hạn đồng thời. Đặt ngân sách bộ đệm và giới hạn lưu lượng theo lớp.
-- [ ] **AXP-73 · Chuyển endpoint có trạng thái.** Phân biệt đổi đường, restart với cùng journal và mất hẳn máy ghi. Chỉ mở rộng cam kết phục hồi sau khi có mô hình sao chép trạng thái và chuyển quyền ghi.
+- [ ] **AXP-71.1 · Biên nhận thao tác bền vững.** SDK gửi mã thao tác và đọc kết quả sau reconnect. Nghiệm thu mất ACK, gửi lại cùng mã và từ chối cùng mã với nội dung khác.
+- [ ] **AXP-71.2 · Vòng đời biên nhận.** Định nghĩa trạng thái đang chạy, đã ghi, hoàn tất và hết hạn. Chốt thời hạn giữ biên nhận và hành vi với thao tác có tác động ngoài journal.
+- [ ] **AXP-72.1 · Phiên đa luồng và ngân sách tài nguyên.** Cung cấp luồng tin cậy và bản tin hết hạn. Tách lưu lượng tương tác khỏi tải lớn bằng giới hạn hàng đợi và lịch phục vụ theo lớp.
+- [ ] **AXP-72.2 · Nghiệm thu tải hỗn hợp.** Chạy RPC ngắn, truyền tệp lớn và bản tin hết hạn cùng lúc. Đo p99, throughput, tỷ lệ bản tin bỏ và lượng bộ nhớ; chạy lại khi tắt từng cơ chế ưu tiên.
+- [ ] **AXP-73.1 · Phục hồi khi đổi đường và restart.** Phân biệt một phiên còn sống với phiên mới mở cùng journal. Đo thời gian đến phản hồi hữu ích đầu tiên và byte phải gửi lại.
+- [ ] **AXP-73.2 · Phục hồi khi mất máy ghi.** Đặc tả thời điểm xác nhận, trạng thái phải sao chép và cách chuyển quyền ghi. Nghiệm thu máy cũ bị từ chối ghi sau khi máy dự phòng tiếp quản. Báo rõ dữ liệu nào giữ được với từng cấu hình.
 
-### P1 · Hồ sơ VPN và P2P
-
-- [ ] **AXP-74 · Hồ sơ VPN truy cập nội bộ.** Tự cấp cấu hình và thu hồi peer trên các nền tảng được hỗ trợ. Nghiệm thu đường hai chiều cho SSH, web nội bộ và RDP.
-- [ ] **AXP-75 · Hồ sơ VPN qua gateway.** Quản lý default route, DNS, IPv4/IPv6 và chặn lưu lượng khi tunnel rớt. Kiểm tra khôi phục route sau khi thoát hoặc lỗi.
-- [ ] **AXP-76 · P2P có relay dự phòng.** Tự giới thiệu peer được cấp quyền, chọn kết nối trực tiếp khi có đường và dùng relay khi cần. Báo riêng đường trực tiếp, relay và trạng thái không kết nối.
+**Thứ tự triển khai.** AXP-74.1 và AXP-74.2 mở đường cho AXP-76.1, AXP-76.2 và nghiệm thu RDP. Làm AXP-75 sau khi vòng đời adapter và tuyến VPN hoạt động. Nhánh datacenter bắt đầu song song tại AXP-71.1 và AXP-72.1. Dùng workflow GitHub Actions hiện có cho build, tương thích và thử lỗi tái lập. Ghi riêng kết quả hai mạng thật và số đo datacenter.
 
 ### P2 · Phát hành và công bố
 
