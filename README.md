@@ -6,20 +6,22 @@
 
 > **Production scope.** The authenticated handoff server supports one client and one append-only job per service on Ubuntu 24.04 x64 and ARM64 with systemd. Windows x64 packages, the Lab probe, AXP-IP tunnels, gRPC, WebSocket and post-quantum modes are available for evaluation.
 
-AXP is a protocol project by **asterxlabs**. A developer can install the handoff server on Linux in one command, connect an app to its IP address and port, and send bytes. The server acknowledges writes after they are durable. After a disconnection the client can query the committed offset and resume a file upload.
+AXP is a protocol suite by **asterxlabs** for authenticated IP tunnels and recoverable data transfer. It serves two integration paths. Infrastructure teams can route selected IP networks through an AXP-IP adapter. Application developers can use the Handoff SDK to send bytes, read a durable checkpoint, and resume a transfer after a disconnection.
 
 - **AXP Handoff** exposes an authenticated byte append, a committed checkpoint and resumable file upload over TCP with mutual TLS.
 - **AXP-IP** carries IPv4 or IPv6 packets over TCP/TLS or QUIC. It includes managed tunnel clients, Linux peer administration and transport recovery.
 - **AXP Lab** provides a repeatable AXP/0.2 synthetic probe workload for testing reconnects, latency, TLS setup and resource usage.
 - **AXP Core** is the dependency-free Rust crate for frame codecs, packet validation and session state. Network I/O and TLS live in the Lab workspace package.
 
-[Quick start](#quick-start) · [Features](#features) · [Releases](https://github.com/asterxlab/AXP/releases) · [Managed tunnels](#managed-tunnels) · [Security](#security-and-identities) · [Measurements](#benchmarks) · [Tiếng Việt](#tiếng-việt)
+[Features](#features) · [Enterprise use cases](#enterprise-use-cases) · [Quick start](#quick-start) · [Managed tunnels](#managed-tunnels) · [Security](#security-and-identities) · [Measurements](#benchmarks) · [Roadmap](#roadmap) · [Releases](https://github.com/asterxlab/AXP/releases) · [Tiếng Việt](#tiếng-việt)
 
 ## Features
 
 | Area | Available in the current workspace |
 | --- | --- |
 | Application data | AXP Handoff accepts payloads in chunks of up to 16 KiB, durably acknowledges writes, and exposes a generation and committed byte offset for recovery. |
+| Durable handoff operations | A job uses an append-only journal with data and journal size limits. Operators can inspect the checkpoint, export committed bytes and resume using the same immutable source file. A new writer claims a new generation. |
+| SDK recovery on `main` | `Client::append_recovering` can check an uncertain append after one reconnect. It confirms an observed commit, retries at the unchanged checkpoint after an exact claim, or reports a conflict. The caller keeps the same authenticated job, journal and exclusive writer. |
 | Ordered delivery | AXP-IP over TCP with mutual TLS 1.3. IPv4 uses ALPN versions 0.1–0.4. Version 0.5 carries IPv4 and IPv6 with MTU and heartbeat negotiation. |
 | Independent delivery | AXP-IP over QUIC carries one IP packet per DATAGRAM or per unidirectional stream. The default path uses a stream when a DATAGRAM cannot admit the packet. |
 | DATAGRAM-only delivery | IPv4 profiles can require `axp-ip-quic-datagram/0.1`. Both peers must support the mode and a 1,100-byte QUIC DATAGRAM payload. The adapter uses a 1,100-byte MTU. Oversized packets and packets that cannot enter the DATAGRAM queue are dropped. |
@@ -32,8 +34,33 @@ AXP is a protocol project by **asterxlabs**. A developer can install the handoff
 | Authentication and observability | Certificate pinning or CA-based trust, DER revocation lists, authenticated probes, TLS group and signature reporting, adaptive endpoint selection and optional persisted quality scores. |
 | Post-quantum experiments | The opt-in `pqc-lab` build supports mandatory hybrid X25519MLKEM768 key exchange. The Lab verifies ML-DSA-65 mutual TLS with OpenSSL on both TCP and QUIC. |
 | WebSocket experiment | `axp websocket` runs a mutually authenticated IPv4 packet pipe over WSS. It uses binary stdin/stdout and the `axp-ip.0.1` WebSocket subprotocol. Clients can use `--host=AUTHORITY` for HTTP virtual-host routing and `SERVER_NAME` for TLS verification. |
+| gRPC experiment | The opt-in `grpc-lab` build echoes IPv4 packets through bidirectional gRPC streaming over HTTP/2. The lab covers mutual TLS, cancellation, deadlines, and resource use. [Implementation](src/bin/axp-grpc-lab.rs) |
+| Compatibility and operations | AXP negotiates wire capabilities, includes authenticated profile checks, and publishes signed checksum manifests for official packages. Compatibility jobs exercise historical peers and independent implementations for selected wire contracts. |
 
 Transport availability, configuration and tested platforms are detailed in the [AXP Core guide](axp-core/README.md). The implementation and acceptance status of each feature are tracked in [TASKS.md](TASKS.md).
+
+## Enterprise use cases
+
+| Scenario | How to use AXP | Deployment status |
+| --- | --- | --- |
+| File ingestion at branch offices, factories or edge sites | Install Handoff on Linux. Give each transfer an authorized client identity and a dedicated job. The uploader can resume an immutable file using the committed byte offset. | Released scope covers one client and one append-only job per service. Fleet provisioning, quotas across jobs and replicated storage are roadmap work. |
+| Controlled access to internal web, SSH or Remote Desktop | Route approved internal destinations through AXP-IP. Linux listeners can restrict destinations per peer. Windows clients can use a connected subnet through Wintun. | Configured evaluation deployments. The managed setup requires a reachable listener and provisioned trust. Automatic device enrollment and policy distribution are roadmap work. |
+| Connections between offices, lab networks or private infrastructure | Use a managed IP tunnel for selected subnets. Configure forwarding and private return routes where required. Use authenticated probes before activating the client. | Evaluation on supported Linux and Windows paths. Validate routing, DNS and recovery on the intended topology. |
+| Gateways for internet egress | Route default traffic to a controlled gateway, with a policy for DNS, IPv6 and tunnel failure. | Full-tunnel profile, operational lifecycle and comparison with OpenVPN are tracked in AXP-75. |
+| Remote access when both devices are behind NAT | Use a control plane to introduce authorized devices, validate a direct path and select an authenticated relay when needed. | Manually provisioned relay has been exercised in the Anetwork pilot. Automatic discovery, NAT traversal, relay selection and a two-network RDP acceptance run are tracked in AXP-76. |
+| Publish a single private service | Map a locally bound TCP port to an approved web, SSH or RDP service without installing a virtual adapter. | Planned in AXP-80. Existing AXP-IP tunnels route IP packets through an adapter. The experimental WSS pipe carries framed IPv4 packets. |
+| Datacenter replication, ingestion and mixed workloads | Evaluate Handoff for append-only data and AXP-IP for independent packet delivery. Use expiring datagrams for updates that lose value after a deadline. | The current primitives can be evaluated individually. A shared application session for short requests, bulk streams and expiring messages, plus writer failover across replicated state, is tracked in AXP-71 through AXP-73. |
+| Certificate-managed networks and migration planning | Evaluate pinned or CA-issued identities, revocation and rotation, then collect setup and recovery metrics on representative paths. | Managed peer controls exist today. Central policy auditing and the enterprise support matrix are roadmap work. Hybrid post-quantum key exchange and ML-DSA authentication remain lab features with separate evidence. |
+
+### Evaluate recovery for the workload
+
+| Failure | What AXP can do today | What remains deployment-dependent |
+| --- | --- | --- |
+| The network path changes or becomes unreachable | AXP-IP can migrate an active QUIC socket when the peer and new path allow it. Managed profiles can reconnect or try configured backup endpoints. | Measure time to the first delivered packet and application behavior across the outage. Packets in flight can be lost. |
+| An append acknowledgement is lost, or the server restarts with its journal intact | Handoff exposes the durable generation and byte offset. The source and journal can be reconciled before sending more data. | Preserve the original source and use the same authorized job. A journal contains committed byte data and its checkpoint. |
+| The server and its journal become unavailable | Operators can restore a verified backup and reconcile with the source from the restored checkpoint. | Automatic standby takeover with replicated checkpoints and stale-writer fencing is planned. Data acknowledged after the last surviving backup needs a surviving copy or a replay source. |
+
+For a pilot, pick one workload and record the operating system, AXP build, topology, trust model and failure scenarios. Use the [managed tunnel guide](#managed-tunnels) for network access, the [Handoff quick start](#quick-start) for file or app ingestion, and the [measured results](#benchmarks) when choosing a baseline. The release's Handoff scope does not imply production qualification of the tunnel or enterprise control plane.
 
 ## Quick start
 
@@ -73,7 +100,7 @@ sudo ./target/debug/examples/handoff_app 127.0.0.1:7443 /etc/axp-dev/demo-client
 
 The [Rust example](examples/handoff_app.rs) loads the client identity, opens a mutually authenticated session to `IP:PORT`, queries the checkpoint, claims write access against that exact checkpoint, and appends application bytes. Appends are limited to 16 KiB each. `COMMITTED` reports the new generation and total committed byte offset. Store the checkpoint and retain any unconfirmed payload so your app can reconcile after reconnecting. The sample appends on each invocation. For interrupted file transfers, use [`axp-handoff-upload`](#try-an-application-handoff) with the same immutable file so it can resume from the committed offset.
 
-Pass `--recover` to let the Rust example use `Client::append_recovering`. If an append loses its acknowledgement after the server commits it, the SDK reconnects once and checks the offset. If the checkpoint is unchanged, it makes an exact claim and retries the append once. If the job has moved to another checkpoint, it reports a conflict. This applies to one writer, the same authenticated job and the same journal. Keep the original checkpoint and payload if recovery returns an error. Rerunning the example as a new invocation starts a new append.
+When building the example from `main`, pass `--recover` to use `Client::append_recovering`. If an append loses its acknowledgement after the server commits it, the SDK reconnects once and checks the offset. If the checkpoint is unchanged, it makes an exact claim and retries the append once. If the job has moved to another checkpoint, it reports a conflict. This applies to one writer, the same authenticated job and the same journal. Keep the original checkpoint and payload if recovery returns an error. Rerunning the example as a new invocation starts a new append.
 
 ### Operate the service
 
@@ -296,6 +323,7 @@ These are measured lab workloads. Reproduce the comparisons on links and hardwar
 
 | Part | Contract | Implementation |
 | --- | --- | --- |
+| Handoff over TCP | ALPN `axp-handoff/0.1` or `axp-handoff/0.2`, with status, ownership claims and durable appends. Version 0.2 adds claims against an exact generation and offset. | [Wire contract](axp-core/README.md#job-handoff-frames) · [Rust SDK](src/transport_handoff.rs) · [Journal](src/handoff_journal.rs) |
 | Lab AXP/0.2 | An 11-byte frame header, up to four lanes and one outstanding probe per lane. OFFER/ACCEPT negotiates lane count, PROBE/ACK tracks per-lane sequence and FIN/CLOSED ends the exchange. | [Core constants](axp-core/src/lib.rs) · [Compatibility vectors](axp-core/src/compatibility.rs) |
 | AXP-IP over TCP | ALPN `axp-ip/0.1` through `axp-ip/0.5`, with a big-endian packet length and version-specific controls. | [Wire guide](axp-core/README.md#protocol-boundaries-and-version-selection) · [TCP adapter](src/transport_tcp.rs) |
 | AXP-IP over QUIC | ALPN `axp-ip-quic/0.1` or `axp-ip-quic-datagram/0.1`. One IP packet per DATAGRAM or unidirectional stream, with FIN marking the stream boundary. | [Core QUIC format](axp-core/src/ip_quic.rs) · [QUIC runtime](src/quic.rs) |
@@ -325,7 +353,7 @@ For a signing rehearsal, include `REHEARSAL.txt` and add `--rehearsal --package-
 
 ## Roadmap
 
-AXP Lab supports [append-only job handoff](axp-core/README.md#job-handoff-frames) over mutual TLS. A client can recover the committed offset and claim write access on a new connection after an acknowledgement is lost. Rust and an independent Python peer exercise this exchange in both roles. Current work includes queue scheduling across traffic classes, controlled comparisons with Xray and Hysteria, a continuous one-hour hybrid endurance run, independent conformance and security review, and a stable SDK. [Task list and acceptance criteria](TASKS.md)
+The product roadmap covers four workloads on AXP: private VPN, peer-to-peer connectivity with relay fallback, a tunnel for an approved service, and recoverable datacenter traffic. The enterprise backlog adds device lifecycle, policy and audit, high availability, observability, packaging and independent release qualification. Each task includes acceptance criteria. [Product roadmap](TASKS.md#roadmap-sản-phẩm-axp)
 
 ### Try an application handoff
 
@@ -375,6 +403,17 @@ Trên máy chủ Linux, chạy lệnh ở [Quick start](#quick-start). Mặc đ�
 
 **AXP** là dự án nghiên cứu giao thức mạng của **asterxlabs**. AXP-IP hỗ trợ truyền có thứ tự qua TCP/TLS, luồng độc lập và DATAGRAM qua QUIC. Khi đường mạng gián đoạn, client có thể giữ phiên nếu đường mới vẫn tới được máy chủ, bắt tay lại hoặc chuyển sang máy dự phòng. Các mốc trong nhật ký phân biệt lúc thiết lập kết nối với lúc gói IP đầu tiên thực sự được giao vào adapter.
 
-Bản hiện tại có client quản lý cho Linux và Windows, cùng máy chủ Linux quản lý nhiều peer, quyền đích và vòng đời chứng chỉ. Hỗ trợ X25519MLKEM768 và thử nghiệm chứng chỉ ML-DSA-65 thuộc bản dựng `pqc-lab`. API DATAGRAM ứng dụng có thể kiểm tra hạn ở cả hàng đợi phía gửi và lúc ứng dụng phía nhận lấy bản tin. Điều tiết hàng đợi theo lớp, bàn giao công việc và SDK ổn định vẫn nằm trong [roadmap](TASKS.md).
+Bản hiện tại có client quản lý cho Linux và Windows, cùng máy chủ Linux quản lý nhiều peer, quyền đích và vòng đời chứng chỉ. QUIC có hàng đợi ưu tiên thử nghiệm và API bản tin hết hạn. WSS có đường ống gói IPv4. gRPC có chế độ echo hai chiều trong lab. Bản dựng `pqc-lab` dùng để đánh giá X25519MLKEM768 và xác thực ML-DSA-65. [Bảng tính năng](#features)
 
-Bắt đầu ở [Quick start](#quick-start) để chạy kiểm thử cục bộ, hoặc [Managed tunnels](#managed-tunnels) để thử AXP-IP giữa thiết bị trong mạng riêng.
+### Ứng dụng trong doanh nghiệp
+
+| Nhu cầu | Cách áp dụng và phạm vi hiện tại |
+| --- | --- |
+| Đồng bộ dữ liệu chi nhánh, thiết bị edge và dây chuyền | Dùng Handoff để gửi log, tệp hoặc dữ liệu thu thập theo job. Khi mất kết nối, client đọc mốc đã ghi rồi tiếp tục với cùng nguồn dữ liệu. Phạm vi phát hành là một client và một job trên mỗi dịch vụ. |
+| Nhân viên hoặc đội vận hành truy cập mạng nội bộ | Dùng AXP-IP để đi tới subnet đã cấp quyền và truy cập SSH, web nội bộ hoặc RDP. Có thể thử với listener cấu hình sẵn. Cấp quyền từ tài khoản, tự nối thiết bị qua NAT và tự chọn relay còn trong backlog. |
+| Kết nối văn phòng và hạ tầng riêng | Thử split tunnel và probe xác thực trên các tuyến đã cấu hình. Khi chuyển tiếp tới mạng phía sau server, cần cấu hình đường đi và đường về phù hợp. VPN full tunnel qua gateway là mốc riêng. |
+| Mở riêng một dịch vụ nội bộ | Mốc AXP-80 sẽ cho phép cấp quyền theo dịch vụ TCP như web, SSH hoặc RDP, qua một cổng cục bộ. Tunnel theo dịch vụ chưa có trong bản hiện tại. |
+| Truyền dữ liệu và yêu cầu ngắn trong datacenter | Thử riêng Handoff, luồng QUIC và datagram hết hạn. Phiên SDK hỗn hợp, chuyển writer có sao chép journal và benchmark datacenter là các mốc cần triển khai. |
+| Quản lý danh tính và đường truyền | Đánh giá chứng chỉ ghim hoặc CA, thu hồi peer, xoay vòng chứng chỉ, probe có xác thực và số đo phục hồi. Phân quyền quản trị tập trung, audit và phạm vi hỗ trợ cho đội vận hành nằm trong backlog enterprise. |
+
+Bắt đầu ở [Quick start](#quick-start) để thử Handoff hoặc [Managed tunnels](#managed-tunnels) để thử AXP-IP. Xem [bảng triển khai enterprise](#enterprise-use-cases) và [danh sách task](TASKS.md#roadmap-sản-phẩm-axp) để chọn đúng phạm vi pilot.

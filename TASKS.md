@@ -557,6 +557,31 @@ VPN, P2P, tunnel dịch vụ và datacenter dùng chung AXP. AXP-IP mang gói m�
 
 ### P2 · Phát hành và công bố
 
-- [ ] **AXP-77 · Đặc tả và liên thông.** Luồng trạng thái, quy tắc nâng cấp, giới hạn tài nguyên và bộ mẫu tương thích giữa bản cũ, bản mới và các triển khai độc lập.
-- [ ] **AXP-78 · Hồ sơ hậu lượng tử.** Nghiệm thu cấu hình thư viện chuẩn, chính sách thương lượng và chi phí bắt tay theo nền tảng.
-- [ ] **AXP-79 · Bằng chứng datacenter.** Dùng GitHub Actions cho tương thích và ca lỗi tái lập. Đo riêng trên máy thử datacenter cho p99, thời gian phục hồi, byte gửi lại và chi phí CPU/RAM trước khi kết luận hiệu năng.
+- [ ] **AXP-77.1 · Đặc tả công khai.** Chốt framing, negotiation, trạng thái, giới hạn, xử lý lỗi, mô hình tin cậy và quy tắc thay đổi phiên bản cho từng hồ sơ. Liệt kê riêng tính năng ổn định và tính năng thử nghiệm.
+- [ ] **AXP-77.2 · Tương thích và SDK.** Giữ bộ mẫu wire, kiểm tra nâng cấp hai chiều và chạy peer độc lập. Công bố phiên bản API, ví dụ Network và Handoff, phân loại lỗi và cam kết tương thích trước khi gắn nhãn SDK ổn định.
+- [ ] **AXP-78.1 · Hồ sơ hậu lượng tử.** Dùng thư viện và thuật toán chuẩn, định nghĩa mode bắt buộc và cách từ chối peer thiếu hỗ trợ. Kiểm tra nhóm và thuật toán xác thực đã thương lượng trên từng cấu hình hỗ trợ.
+- [ ] **AXP-78.2 · Nghiệm thu hậu lượng tử theo nền tảng.** Đo thời gian và dung lượng bắt tay, CPU, RSS và khả năng vận hành khi mất gói. Giữ bằng chứng Linux x64, ARM64 và Windows riêng, chỉ mở rộng phạm vi khi nền tảng đạt ngưỡng tương ứng.
+- [ ] **AXP-79.1 · Thiết kế đối chứng datacenter.** Chốt khối lượng RPC và dữ liệu lớn, điều kiện lỗi và baseline có cùng yêu cầu lưu bền vững. Chạy biến thể tắt từng cơ chế để đo phần đóng góp riêng.
+- [ ] **AXP-79.2 · Artifact công bố.** Dùng GitHub Actions cho tương thích và lỗi tái lập. Đo riêng p50/p95/p99, thời gian phục hồi, byte gửi lại và CPU/RAM trên cụm thử. Công bố mã, cấu hình, dữ liệu thô, phiên bản và kết quả vượt hoặc hụt ngưỡng.
+
+### Enterprise · Điều kiện triển khai theo hồ sơ
+
+Các task dưới đây là hạng mục chưa nghiệm thu.
+
+| Task | Tính năng cần hoàn thiện | Tiêu chí nghiệm thu |
+| --- | --- | --- |
+| **AXP-81** | **Danh tính tổ chức và thiết bị.** Tích hợp đăng nhập tổ chức, vai trò quản trị, thu hồi phiên, đăng ký lại và vòng đời chứng chỉ. | Kiểm tra người dùng rời tổ chức, chứng chỉ hết hạn, xoay vòng khóa và thiết bị bị thu hồi trên cả lớp quản trị lẫn listener. |
+| **AXP-82** | **Chính sách truy cập tập trung.** Quản lý quyền theo nhóm thiết bị, subnet, dịch vụ và môi trường. Phân phối cấu hình có phiên bản và trạng thái áp dụng. | Kiểm tra mặc định từ chối, cách ly hai tổ chức, thu hồi phiên đang mở và quay lại một phiên bản chính sách hợp lệ. |
+| **AXP-83** | **Triển khai client và server.** Bộ cài ký số, cấu hình không tương tác cho đội CNTT, cập nhật theo nhóm và rollback trên nền tảng được chọn. | Máy sạch cài, đăng ký và chạy được. Nâng cấp rồi gỡ sạch adapter, route và thành phần dịch vụ theo quy trình hỗ trợ. |
+| **AXP-84** | **Vận hành gateway, relay và control plane.** Kiểm tra sức khỏe, giới hạn phiên, chuyển tuyến, drain và triển khai nhiều replica khi phù hợp. | Lặp lại kịch bản mất một instance ở từng vai trò. Ghi riêng tác động lên phiên đang mở, phiên mới và quyền truy cập. |
+| **AXP-85** | **Mạng doanh nghiệp và DNS.** Chuẩn hóa hồ sơ subnet nội bộ, mạng trùng dải, IPv4/IPv6, split DNS, MTU và đường về. | Kiểm tra cùng một hồ sơ trên hai site được cấp quyền, gồm xung đột tuyến, thay đổi DNS và khôi phục cấu hình sau sự cố. |
+| **AXP-86** | **Quan sát và nhật ký kiểm toán.** Chuẩn hóa sự kiện quản trị, truy cập, thiết lập kết nối, đổi đường, queue drop và checkpoint. | Truy được ai đổi chính sách, phiên nào bị ảnh hưởng và khi nào phục hồi. Báo cáo giữ nhãn môi trường, phiên bản, cửa sổ đo và dữ liệu nhạy cảm đã được lọc. |
+| **AXP-87** | **Giới hạn tài nguyên và định cỡ.** Đặt quota cho tổ chức, peer, session, job, journal và relay. Đo tải hỗn hợp và áp lực bộ đệm. | Tạo được bảng sức chứa với topology và ngưỡng cụ thể. Quá tải có phản hồi đo được và từng tổ chức vẫn chịu đúng quota riêng. |
+| **AXP-88** | **Sao lưu, phục hồi và vận hành Handoff nhiều job.** Bảo toàn danh tính, checkpoint và journal theo job. | Diễn tập khôi phục trên máy khác, kiểm tra checkpoint, tính toàn vẹn dữ liệu và thời gian hồi phục. Mọi cam kết chống mất dữ liệu ghi kèm cấu hình lưu trữ tương ứng. |
+| **AXP-89** | **Rà soát an toàn và chuỗi cung ứng.** Chốt mô hình đe dọa, kiểm tra cách ly quyền, quản lý bí mật, provenance và artifact của gói phát hành. | Có hồ sơ review, bản dựng và chữ ký xác minh được, danh sách vấn đề mở cùng tiêu chí chặn phát hành theo mức độ. |
+| **AXP-90** | **Tích hợp datacenter.** Template chạy dịch vụ Linux và môi trường điều phối, kiểm tra readiness, giới hạn lưu lượng và nâng cấp cuốn chiếu. | Thiết lập một pilot có version pin và rollback. Đo drain, gián đoạn và số yêu cầu cần gửi lại khi đổi bản trên cùng topology. |
+| **AXP-91** | **Nghiệm thu enterprise theo hồ sơ.** Chốt ma trận Handoff, VPN nội bộ, full tunnel, P2P, tunnel dịch vụ và datacenter theo nền tảng. | Mỗi hồ sơ có bản dựng, quy trình cài và khôi phục, giới hạn, bằng chứng từ môi trường triển khai và quyết định phát hành riêng. |
+| **AXP-92** | **Đánh giá UDP và tunnel ngược theo dịch vụ.** Hoàn tất TCP AXP-80 trước. Thiết kế quyền mở listener, định danh dịch vụ và giới hạn tài nguyên cho từng chiều. | Chứng minh mỗi cơ chế có ca sử dụng cụ thể, deny-by-default và tiêu chí riêng về mất gói, reconnect và thu hồi quyền. |
+| **AXP-93** | **Quyết định hỗ trợ transport thử nghiệm.** Đánh giá WSS và gRPC dựa trên proxy thực tế, tính tương thích, độ trễ, tài nguyên và khả năng vận hành. | Quyết định theo từng transport và nền tảng, kèm topology, cấu hình bảo mật, số liệu đối chứng và giới hạn hỗ trợ. |
+
+Đặt AXP-81 và AXP-82 cùng luồng triển khai VPN/P2P. Dùng AXP-83 đến AXP-89 làm điều kiện vận hành của từng hồ sơ đủ phạm vi, và AXP-90 cho pilot datacenter. AXP-91 chỉ nâng nhãn từng hồ sơ khi đủ bằng chứng. AXP-92 và AXP-93 mở rộng phạm vi theo nhu cầu đã xác nhận.
