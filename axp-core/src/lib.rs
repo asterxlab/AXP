@@ -92,3 +92,4 @@ mod conformance;
 pub mod expiring_datagram;
 pub mod handoff;
 pub mod ip;
+pub mod service_tunnel;

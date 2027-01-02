@@ -34,6 +34,7 @@ AXP is a protocol suite by **asterxlabs** for authenticated IP tunnels and recov
 | Authentication and observability | Certificate pinning or CA-based trust, DER revocation lists, authenticated probes, TLS group and signature reporting, adaptive endpoint selection and optional persisted quality scores. |
 | Post-quantum experiments | The opt-in `pqc-lab` build supports mandatory hybrid X25519MLKEM768 key exchange. The Lab verifies ML-DSA-65 mutual TLS with OpenSSL on both TCP and QUIC. |
 | WebSocket experiment | `axp websocket` runs a mutually authenticated IPv4 packet pipe over WSS. It uses binary stdin/stdout and the `axp-ip.0.1` WebSocket subprotocol. Clients can use `--host=AUTHORITY` for HTTP virtual-host routing and `SERVER_NAME` for TLS verification. |
+| TCP service tunnel on `main` | `axp service` forwards one approved TCP service over mutual TLS and QUIC without creating a virtual adapter. Each direction can close independently. [Pilot setup](#tunnel-one-tcp-service) |
 | gRPC experiment | The opt-in `grpc-lab` build echoes IPv4 packets through bidirectional gRPC streaming over HTTP/2. The lab covers mutual TLS, cancellation, deadlines, and resource use. [Implementation](src/bin/axp-grpc-lab.rs) |
 | Compatibility and operations | AXP negotiates wire capabilities, includes authenticated profile checks, and publishes signed checksum manifests for official packages. Compatibility jobs exercise historical peers and independent implementations for selected wire contracts. |
 
@@ -48,7 +49,7 @@ Transport availability, configuration and tested platforms are detailed in the [
 | Connections between offices, lab networks or private infrastructure | Use a managed IP tunnel for selected subnets. Configure forwarding and private return routes where required. Use authenticated probes before activating the client. | Evaluation on supported Linux and Windows paths. Validate routing, DNS and recovery on the intended topology. |
 | Gateways for internet egress | Route default traffic to a controlled gateway, with a policy for DNS, IPv6 and tunnel failure. | Full-tunnel profile, operational lifecycle and comparison with OpenVPN are tracked in AXP-75. |
 | Remote access when both devices are behind NAT | Use a control plane to introduce authorized devices, validate a direct path and select an authenticated relay when needed. | Manually provisioned relay has been exercised in the Anetwork pilot. Automatic discovery, NAT traversal, relay selection and a two-network RDP acceptance run are tracked in AXP-76. |
-| Publish a single private service | Map a locally bound TCP port to an approved web, SSH or RDP service without installing a virtual adapter. | Planned in AXP-80. Existing AXP-IP tunnels route IP packets through an adapter. The experimental WSS pipe carries framed IPv4 packets. |
+| Publish a single private service | Map a locally bound TCP port to an approved web, SSH or RDP service without installing a virtual adapter. | Experimental `axp service` pilot on `main` for one configured TCP service over QUIC. Automatic direct/relay selection and two-network acceptance remain in AXP-80. |
 | Datacenter replication, ingestion and mixed workloads | Evaluate Handoff for append-only data and AXP-IP for independent packet delivery. Use expiring datagrams for updates that lose value after a deadline. | The current primitives can be evaluated individually. A shared application session for short requests, bulk streams and expiring messages, plus writer failover across replicated state, is tracked in AXP-71 through AXP-73. |
 | Certificate-managed networks and migration planning | Evaluate pinned or CA-issued identities, revocation and rotation, then collect setup and recovery metrics on representative paths. | Managed peer controls exist today. Central policy auditing and the enterprise support matrix are roadmap work. Hybrid post-quantum key exchange and ML-DSA authentication remain lab features with separate evidence. |
 
@@ -185,6 +186,20 @@ Use `axp server console` for interactive `status` and `stop` commands. Stopping 
 Set an explicit session budget before running the Lab server as a service. The Linux package includes a systemd unit for a dedicated `axplab` user, with settings at `/etc/axp-lab/server.cfg` and identities at `/etc/axp-lab/keys`. Install the server binary and unit at the paths configured in the unit. Use `systemctl status axp-lab` and `journalctl -u axp-lab` to inspect it. [Linux systemd unit](axp-lab.service)
 
 On Windows, register `axp-server.exe service IDENTITY_DIR PORT --config FILE` with the Service Control Manager using absolute executable, identity and configuration paths. Grant read and execute access to the service account and keep the installation writable only by administrators. The service reports running after it loads the keys and binds the listener. Both platforms drain accepted sessions on a normal stop.
+
+## Tunnel one TCP service
+
+Build `axp` from `main`. Use `axp server init-peer server-id` and `axp client init-peer client-id` on the respective hosts, and exchange the public certificates over a trusted channel. Put `client.cert` in `server-id` and `server.cert` in `client-id`. Keep the private keys on their original hosts.
+
+```sh
+# Server with a TCP service listening locally on port 8080
+axp service serve server-id 192.168.1.20:9443 internal-web 127.0.0.1:8080
+
+# Client on a network that can reach the server's UDP port
+axp service connect client-id 192.168.1.20:9443 axp.test internal-web 127.0.0.1:18080
+```
+
+Use the server's actual address, then open `http://127.0.0.1:18080` on the client. The pilot forwards TCP in both directions through an authenticated QUIC connection. The client binds on loopback and the server has a fixed loopback TCP destination. The pilot handles one local TCP session at a time. An interrupted application connection must reconnect. [Wire contract](axp-core/README.md#experimental-tcp-service-tunnel)
 
 ## Managed tunnels
 
@@ -412,7 +427,7 @@ Bản hiện tại có client quản lý cho Linux và Windows, cùng máy chủ
 | Đồng bộ dữ liệu chi nhánh, thiết bị edge và dây chuyền | Dùng Handoff để gửi log, tệp hoặc dữ liệu thu thập theo job. Khi mất kết nối, client đọc mốc đã ghi rồi tiếp tục với cùng nguồn dữ liệu. Phạm vi phát hành là một client và một job trên mỗi dịch vụ. |
 | Nhân viên hoặc đội vận hành truy cập mạng nội bộ | Dùng AXP-IP để đi tới subnet đã cấp quyền và truy cập SSH, web nội bộ hoặc RDP. Có thể thử với listener cấu hình sẵn. Cấp quyền từ tài khoản, tự nối thiết bị qua NAT và tự chọn relay còn trong backlog. |
 | Kết nối văn phòng và hạ tầng riêng | Thử split tunnel và probe xác thực trên các tuyến đã cấu hình. Khi chuyển tiếp tới mạng phía sau server, cần cấu hình đường đi và đường về phù hợp. VPN full tunnel qua gateway là mốc riêng. |
-| Mở riêng một dịch vụ nội bộ | Mốc AXP-80 sẽ cho phép cấp quyền theo dịch vụ TCP như web, SSH hoặc RDP, qua một cổng cục bộ. Tunnel theo dịch vụ chưa có trong bản hiện tại. |
+| Mở riêng một dịch vụ nội bộ | Pilot `axp service` trên `main` chuyển tiếp một dịch vụ TCP cấu hình sẵn qua QUIC. Bản này dùng cặp chứng chỉ được cấp trước và cần kết nối được tới cổng UDP phía server. Tự chọn kết nối trực tiếp hoặc relay vẫn thuộc AXP-80. |
 | Truyền dữ liệu và yêu cầu ngắn trong datacenter | Thử riêng Handoff, luồng QUIC và datagram hết hạn. Phiên SDK hỗn hợp, chuyển writer có sao chép journal và benchmark datacenter là các mốc cần triển khai. |
 | Quản lý danh tính và đường truyền | Đánh giá chứng chỉ ghim hoặc CA, thu hồi peer, xoay vòng chứng chỉ, probe có xác thực và số đo phục hồi. Phân quyền quản trị tập trung, audit và phạm vi hỗ trợ cho đội vận hành nằm trong backlog enterprise. |
 

@@ -538,8 +538,9 @@ VPN, P2P, tunnel dịch vụ và datacenter dùng chung AXP. AXP-IP mang gói m�
 
 ### P0 · Mốc tunnel theo dịch vụ
 
-1. [ ] **AXP-80.1 · Đặc tả tunnel TCP theo dịch vụ.** Client yêu cầu một ID dịch vụ. Máy nhận ánh xạ ID qua danh sách đích do quản trị viên cấu hình và xác thực peer trước khi mở kết nối đích. Bản đầu xác định vòng đời mở, truyền hai chiều, đóng một chiều, đóng phiên và phản hồi khi đích không sẵn sàng.
+1. [x] **AXP-80.1 · Đặc tả tunnel TCP theo dịch vụ.** Đã có ALPN riêng, ID dịch vụ có giới hạn, xác thực peer, phản hồi mở tunnel, truyền hai chiều và đóng một chiều qua QUIC. [Đặc tả](axp-core/README.md#experimental-tcp-service-tunnel) · [Runtime](src/quic_service.rs)
 2. [ ] **AXP-80.2 · CLI và API chạy được.** Mở cổng cục bộ trên loopback rồi chuyển tiếp qua AXP tới một dịch vụ ở đầu kia. Dùng được từ trình duyệt, SSH hoặc RDP với phần mềm khách hiện có. Cấu hình một dịch vụ không cần TUN/Wintun hoặc thay đổi bảng định tuyến của máy. Giới hạn số phiên và bộ đệm.
+   - Có pilot `axp service serve` và `axp service connect` cho một dịch vụ TCP trên loopback. CLI xử lý một phiên tại một thời điểm. Còn nghiệm thu SSH/RDP và điều phối nhiều phiên.
 3. [ ] **AXP-80.3 · Quyền, chuyển đường và giới hạn phục hồi.** Xác minh peer chỉ truy cập được dịch vụ đã cấp, yêu cầu đích ngoài danh sách bị từ chối, và phiên mới có thể mở sau khi đường AXP được khôi phục hoặc đổi sang relay. Kiểm chứng riêng nếu triển khai giữ được phiên TCP đang chạy; ứng dụng nhận lỗi rõ ràng khi cần tự kết nối lại.
 4. [ ] **AXP-80.4 · Nghiệm thu hai chế độ.** Dùng GitHub Actions hiện có để xác minh chuyển tiếp hai chiều qua tunnel và từ chối peer sai quyền. Chạy thêm hai máy qua hai mạng thật cho tunnel trực tiếp và relay. UDP theo dịch vụ và tunnel ngược được đánh giá riêng sau bản TCP đầu tiên.
 

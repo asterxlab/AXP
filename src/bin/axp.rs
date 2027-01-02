@@ -1,5 +1,7 @@
 //! Unified command-line entry point for the native AXP tools.
 use std::{env, io, process::Command};
+#[path = "service/service_tunnel.rs"]
+mod service_tunnel;
 #[cfg(windows)]
 #[path = "service/tun_windows.rs"]
 mod windows;
@@ -12,6 +14,7 @@ const HELP: &str = "Usage: axp <command> [arguments]
   server     Configure or run an AXP server
   lab        Run experiments and protocol checks
   websocket  Run the experimental mutually authenticated WebSocket packet pipe
+  service    Forward a configured TCP service over mutual TLS and QUIC
   connect PROFILE     Start a Linux or Windows tunnel in the foreground
   check-profile PROFILE  Validate tunnel settings and identity offline
   probe-profile PROFILE  Check authenticated reachability without changing networking
@@ -104,6 +107,11 @@ fn run() -> io::Result<i32> {
                 .map_err(|e| io::Error::other(e.to_string()));
         }
         Some("cert") => return certificate(args.collect()),
+        Some("service") => {
+            return service_tunnel::run(args.collect())
+                .map(|()| 0)
+                .map_err(|error| io::Error::other(error.to_string()));
+        }
         Some("websocket") => {
             return axp_lab::websocket::command(args.collect())
                 .map(|()| 0)

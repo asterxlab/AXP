@@ -12,6 +12,19 @@ AXP Core is the Rust implementation of the AXP/0.2 wire protocol used by the AXP
 | [error](src/error.rs) | Classify protocol errors |
 | [compatibility](src/compatibility.rs) | Check wire-level interoperability against fixed byte sequences |
 | [handoff](src/handoff.rs) | Track write generations and committed offsets |
+| [service_tunnel](src/service_tunnel.rs) | Validate service IDs and encode tunnel open requests and replies |
+
+## Experimental TCP service tunnel
+
+`axp-service/0.1` uses a separate ALPN on a mutually authenticated QUIC connection. The server authorizes each service request using the authenticated client certificate and a server-owned mapping to a TCP destination. A client supplies a service ID and waits for acceptance before forwarding application bytes.
+
+| Direction | Encoding |
+| --- | --- |
+| Client open request | One byte containing the service ID length, followed by exactly that many ASCII bytes. IDs are 1–64 bytes, start with a lowercase letter, and contain lowercase letters, digits or hyphens. |
+| Server reply | One byte. `0` accepts an established TCP connection to the service, `1` denies the request, and `2` indicates an unavailable target. Unknown codes or invalid requests terminate the stream. |
+| Accepted stream | Raw TCP bytes flow in both directions on the same QUIC bidirectional stream. QUIC FIN ends one sending direction and maps to TCP write shutdown. A stream or connection error terminates the forwarding session. |
+
+The CLI pilot uses one provisioned certificate pair and one loopback TCP target per listener. Each accepted local TCP session opens a new QUIC connection. The receiver selects the address from local configuration. The pilot has a serial accept loop and requires a reachable UDP listener. Automatic discovery, relay selection and restoration of an interrupted TCP connection are separate work.
 
 ## Job handoff frames
 

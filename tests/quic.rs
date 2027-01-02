@@ -7,10 +7,80 @@ use axp_lab::{
     quic, tls,
 };
 use std::{
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
+
+#[tokio::test(flavor = "current_thread")]
+async fn service_tunnel_rejects_unlisted_service_and_preserves_tcp_half_close() -> Result<()> {
+    use quic::service;
+
+    let target = TcpListener::bind("127.0.0.1:0")?;
+    let target_address = target.local_addr()?;
+    let (client_tls, server_tls) = tls::configs(false, false)?;
+    let address = "127.0.0.1:0".parse()?;
+    let server = service::server(address, server_tls)?;
+    let client = service::client(address, client_tls)?;
+    let dial = client.connect(server.local_addr()?, "axp.test")?;
+    let accept = async { server.accept().await.unwrap().await };
+    let (client_conn, server_conn) = tokio::try_join!(dial, accept)?;
+
+    let (denied, served) = tokio::join!(
+        service::open(&client_conn, "unlisted"),
+        service::serve_stream(&server_conn, |leaf, name| {
+            assert!(!leaf.is_empty());
+            assert_eq!(name, "unlisted");
+            None
+        }),
+    );
+    served?;
+    let error = denied.expect_err("unlisted service must be denied");
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    let target = tokio::net::TcpListener::from_std({
+        target.set_nonblocking(true)?;
+        target
+    })?;
+    let exchange = async {
+        let (mut send, mut receive) = service::open(&client_conn, "echo").await?;
+        send.write_all(b"request").await?;
+        send.finish()?;
+        assert_eq!(receive.read_to_end(64).await?, b"response");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let tcp_service = async {
+        let (stream, _) = target.accept().await?;
+        let blocking = stream.into_std()?;
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            blocking.set_nonblocking(false)?;
+            blocking.set_read_timeout(Some(Duration::from_secs(3)))?;
+            blocking.set_write_timeout(Some(Duration::from_secs(3)))?;
+            let mut stream = blocking;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes)?;
+            assert_eq!(bytes, b"request");
+            stream.write_all(b"response")
+        })
+        .await??;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    timeout(Duration::from_secs(12), async {
+        tokio::try_join!(
+            exchange,
+            service::serve_stream(&server_conn, |_, name| {
+                (name == "echo").then_some(target_address)
+            }),
+            tcp_service,
+        )
+    })
+    .await??;
+    Ok(())
+}
 
 async fn pair(
     bad_client: bool,

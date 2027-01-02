@@ -26,6 +26,8 @@ use tokio::{sync::oneshot, task::JoinSet, time::timeout};
 pub mod expiry;
 #[path = "quic_send_queue.rs"]
 mod send_queue;
+#[path = "quic_service.rs"]
+pub mod service;
 use send_queue::SendQueue;
 #[cfg(windows)]
 #[path = "quic_windows_ready.rs"]
